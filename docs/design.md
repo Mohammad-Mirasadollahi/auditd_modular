@@ -134,6 +134,10 @@ parent's event ID, pid, comm and exe only ([laurel(8) v0.8.2](https://github.com
 `[enrich] pid`, `ppid-verbose`, `spawned-by`). `scripts/enrich.py` (service `auditd-modular-enrich`, user `_laurel`)
 follows Laurel's log and fills it in:
 
+0. Fast path: only exec events are parsed as JSON. For other events the parent's event ID is found with a pattern
+   and the cached `,"ARGV":[...],"ARGV_STR":"..."` fragment is inserted into the original line, so the other bytes
+   are unchanged. Lines of an unexpected shape take the full parse (`--slow` forces it; same fields, verified on
+   179 641 lab events).
 1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 100 000, least recently used dropped first;
    the 20 000 most recent are kept across restarts).
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
@@ -169,7 +173,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | CPU, all modules (steady state) | auditd ≈ 1.1%, Laurel ≈ 1.8% of one core |
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
-| Enricher | ≈ 40 MB RAM; output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
+| Enricher | ≈ 30–40 MB RAM (the cgroup also counts its log's page cache, up to `MemoryMax`); 4–6% of a core at 3 000 events/s; output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
 | Reboot with `-e 2` | Rules, lock and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron

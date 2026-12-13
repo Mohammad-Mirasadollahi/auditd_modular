@@ -95,6 +95,10 @@ Optional: `--enrich` installs the command-line enricher, which adds each event's
 (`SYSCALL.PPID.ARGV`, like Sysmon's `ParentCommandLine`). Then point the SIEM at `/var/log/auditd-modular/audit.log`
 instead of Laurel's log. Details: [docs/design.md](docs/design.md#command-line-enricher-optional).
 
+Per-host capacity knobs: `--backlog N`, `--raw-log yes|no`, `--no-enrich`. Measure a host's ceiling with
+`python3 tests/perf/stress.py --capacity` and its busiest second with `sh scripts/measure.sh 3600`
+([docs/performance.md](docs/performance.md#capacity-of-each-server)).
+
 `--host-rules` runs `scripts/gen-host-rules.sh`, which writes `32-persistence-host.rules` for this host's users and
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
 modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.

@@ -40,6 +40,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -49,7 +50,8 @@ POLL = 0.2
 
 
 class ArgvCache:
-    """Event ID -> (argv list, source); least recently used entries are dropped first."""
+    """Event ID -> [argv list, source, JSON fragment or None]; least recently used entries are dropped first.
+    The fragment (',"ARGV":[...],"ARGV_STR":"..."') is built once and spliced into every event that refers to it."""
 
     def __init__(self, limit):
         self.limit = limit
@@ -62,7 +64,7 @@ class ArgvCache:
         return v
 
     def put(self, eid, argv, source):
-        self.d[eid] = (argv, source)
+        self.d[eid] = [argv, source, None]
         self.d.move_to_end(eid)
         while len(self.d) > self.limit:
             self.d.popitem(last=False)
@@ -74,6 +76,20 @@ class ArgvCache:
     def load(self, rows):
         for k, argv, src in rows:
             self.put(k, argv, src)
+
+
+SLOW = object()
+RE_ID = re.compile(rb'^\{"ID":"([^"\\]+)"')
+RE_OBJS = [
+    ("PPID", re.compile(rb'"PPID":\{"EVENT_ID":"([^"\\]+)"\}'), b'"PPID":{'),
+    ("SPAWNED_BY", re.compile(rb'"SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"([^{}]*)\}'), b'"SPAWNED_BY":{'),
+    # "PID" cannot match inside "PPID": the key must start right after a quote
+    ("PID", re.compile(rb'"PID":\{"EVENT_ID":"([^"\\]+)"\}'), b'"PID":{'),
+]
+# First occurrences after '"SYSCALL":{' are SYSCALL's own fields (they come before the enrichment objects)
+RE_PIDNUM = re.compile(rb'"pid":(\d+)')
+RE_PPIDNUM = re.compile(rb'"ppid":(\d+)')
+RE_COMM = re.compile(rb'"comm":("(?:[^"\\]|\\.)*")')
 
 
 def event_time(eid):
@@ -119,15 +135,108 @@ class Enricher:
         return None
 
     def lookup(self, eid, pid, comm, recent):
+        """Cache entry [argv, source, fragment] for an event ID, or None. pid and comm may be callables, so the
+        fast path only decodes them when the cache misses."""
         hit = self.cache.get(eid)
         if hit is not None:
             return hit
+        if recent:
+            pid = pid() if callable(pid) else pid
+            comm = comm() if callable(comm) else comm
         if recent and pid is not None:
             argv = read_proc(pid, comm)
             if argv is not None:
                 self.cache.put(eid, argv, "proc")
-                return argv, "proc"
+                return self.cache.get(eid)
         return None
+
+    @staticmethod
+    def fragment(entry):
+        if entry[2] is None:
+            argv, src = entry[0], entry[1]
+            f = (',"ARGV":' + json.dumps(argv, ensure_ascii=False, separators=(",", ":")) +
+                 ',"ARGV_STR":' + json.dumps(" ".join(argv), ensure_ascii=False))
+            if src != "exec":
+                f += ',"ARGV_SOURCE":' + json.dumps(src)
+            entry[2] = f.encode()
+        return entry[2]
+
+    def enrich_line(self, ln):
+        """Fast path on the raw line: returns the new line, None when nothing changes, or SLOW when the line has
+        a shape the patterns do not cover (then enrich() on the parsed event is used). Only exec events are
+        parsed (to learn their command line); other events get the cached fragment spliced into the original
+        bytes. A JSON string cannot contain an unescaped quote, so '"PPID":{"EVENT_ID":"' can only be a key."""
+        m = RE_ID.match(ln)
+        i = ln.find(b'"SYSCALL":{')
+        if not m or i < 0:
+            return None
+        eid = m.group(1).decode()
+        is_exec = b'"EXECVE":{' in ln
+        if is_exec:
+            try:
+                argv = self.own_argv(json.loads(ln))
+            except ValueError:
+                return SLOW
+            if argv is not None:
+                self.cache.put(eid, argv, "exec")
+        objs = {}
+        for name, rx, key in RE_OBJS:
+            mm = rx.search(ln, i)
+            if mm is None and ln.find(key, i) >= 0:
+                return SLOW
+            objs[name] = mm
+        pp, sb, pd = objs["PPID"], objs["SPAWNED_BY"], objs["PID"]
+        if pp is None and sb is None and pd is None:
+            return None
+        def sb_obj():
+            # decoded only when the cache misses; a bad shape returns {} (no /proc guard -> no /proc read)
+            try:
+                return json.loads(b'{"EVENT_ID":"' + sb.group(1) + b'"' + sb.group(2) + b"}")
+            except ValueError:
+                return {}
+
+        def sb_pid():
+            return sb_obj().get("pid") if sb is not None else None
+
+        def sb_comm():
+            return sb_obj().get("comm") if sb is not None else None
+        same = pp is not None and sb is not None and pp.group(1) == sb.group(1)
+        recent = (time.time() - event_time(eid)) < self.a.proc_max_age
+
+        def num(rx):
+            def f():
+                mm = rx.search(ln, i)
+                return int(mm.group(1)) if mm else None
+            return f
+
+        def comm_of_syscall():
+            cm = RE_COMM.search(ln, i)
+            try:
+                return json.loads(cm.group(1)) if cm else None
+            except ValueError:
+                return ""
+        inserts = []
+        if pp is not None:
+            res = self.lookup(pp.group(1).decode(), sb_pid if same else num(RE_PPIDNUM),
+                              sb_comm if same else None, recent)
+            self.stats["hit_PPID" if res else "miss_PPID"] += 1
+            if res:
+                inserts.append((pp.end() - 1, self.fragment(res)))
+        if sb is not None and not same:
+            res = self.lookup(sb.group(1).decode(), sb_pid, sb_comm, recent)
+            self.stats["hit_SPAWNED_BY" if res else "miss_SPAWNED_BY"] += 1
+            if res:
+                inserts.append((sb.end() - 1, self.fragment(res)))
+        if pd is not None and not is_exec and pd.group(1).decode() != eid:
+            res = self.lookup(pd.group(1).decode(), num(RE_PIDNUM), comm_of_syscall, recent)
+            self.stats["hit_PID" if res else "miss_PID"] += 1
+            if res:
+                inserts.append((pd.end() - 1, self.fragment(res)))
+        if not inserts:
+            return None
+        for pos, frag in sorted(inserts, reverse=True):
+            ln = ln[:pos] + frag + ln[pos:]
+        return ln
 
     def enrich(self, ev):
         eid = ev.get("ID")
@@ -163,7 +272,7 @@ class Enricher:
             if res is None:
                 self.stats["miss_" + field] += 1
                 continue
-            argv, src = res
+            argv, src = res[0], res[1]
             o["ARGV"] = argv
             o["ARGV_STR"] = " ".join(argv)
             if src != "exec":
@@ -179,11 +288,13 @@ class RotatingWriter:
     def __init__(self, path, size, generations):
         self.path, self.size, self.gens = path, size, generations
         self.f = open(path, "ab")
+        self.pos = self.f.tell()
         os.chmod(path, 0o640)
 
     def write(self, data):
         self.f.write(data)
-        if self.f.tell() >= self.size:
+        self.pos += len(data)  # no tell(): it costs a syscall per event
+        if self.pos >= self.size:
             self.rotate()
 
     def rotate(self):
@@ -193,6 +304,7 @@ class RotatingWriter:
             if os.path.exists(src):
                 os.replace(src, f"{self.path}.{i}")
         self.f = open(self.path, "ab")
+        self.pos = 0
         os.chmod(self.path, 0o640)
 
     def flush(self):
@@ -278,6 +390,8 @@ def main():
     p.add_argument("--proc-max-age", type=float, default=10.0,
                    help="read /proc only for events younger than this many seconds")
     p.add_argument("--once", action="store_true", help="process what is there now, then exit (tests)")
+    p.add_argument("--slow", action="store_true",
+                   help="parse and rewrite every event as JSON (the reference path; slower, same fields)")
     a = p.parse_args()
 
     en = Enricher(a)
@@ -300,10 +414,11 @@ def main():
         # old events (the SIEM has them)
         def learn(lines):
             for ln in lines:
-                try:
-                    en.enrich(json.loads(ln))
-                except ValueError:
-                    pass
+                if en.enrich_line(ln.rstrip(b"\n")) is SLOW:
+                    try:
+                        en.enrich(json.loads(ln))
+                    except ValueError:
+                        pass
         for i in range(a.generations, 0, -1):
             try:
                 with open(f"{a.input}.{i}", "rb") as f:
@@ -331,15 +446,18 @@ def main():
         n = 0
         for ln in src.lines():
             n += 1
-            try:
-                ev = json.loads(ln)
-            except ValueError:
-                out.write(ln + b"\n")
-                continue
-            if isinstance(ev, dict) and en.enrich(ev):
-                out.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
-            else:
-                out.write(ln + b"\n")  # unchanged: copy the original bytes
+            res = SLOW if a.slow else en.enrich_line(ln)
+            if res is SLOW:
+                en.stats["slow"] += 1
+                try:
+                    ev = json.loads(ln)
+                except ValueError:
+                    ev = None
+                if isinstance(ev, dict) and en.enrich(ev):
+                    res = json.dumps(ev, ensure_ascii=False, separators=(",", ":")).encode()
+                else:
+                    res = None
+            out.write((ln if res is None else res) + b"\n")  # unchanged lines keep their original bytes
             if stop:
                 break
         if n:

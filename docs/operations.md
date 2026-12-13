@@ -90,7 +90,8 @@ lab host: [performance.md](performance.md).
 
 Capacity of each server: measure the busiest second with `sh scripts/measure.sh 3600` (`peak_events_per_s`) at peak
 time, and the ceiling off-peak with `python3 tests/perf/stress.py --capacity --secs 15` (twice, take the lower). Keep
-the peak below half of the ceiling; [performance.md](performance.md#capacity-of-each-server) explains what to do if not.
+the peak below half of the ceiling. To raise one host's ceiling: `deploy.sh --raw-log no`, `--no-enrich` or
+`--backlog N` (per host; measured effects in [performance.md](performance.md#raising-the-ceiling)).
 
 ## 4. Tune
 Collect noise for several days of normal workload before changing anything:

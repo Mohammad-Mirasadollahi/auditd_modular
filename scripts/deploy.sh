@@ -4,6 +4,7 @@
 #
 # Usage:
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
+#                        [--backlog N] [--raw-log yes|no] [--no-enrich]
 #     --rules LIST     rule modules by numeric prefix (default: all except 99)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
@@ -11,12 +12,18 @@
 #     --integrity      install the integrity check (scripts/integrity.sh) and its 15-minute systemd timer
 #     --enrich         install the command-line enricher (scripts/enrich.py, service auditd-modular-enrich):
 #                      writes /var/log/auditd-modular/audit.log with parent command lines; point the SIEM there
+#   Capacity knobs for this host only (docs/performance.md, "Raising the ceiling"):
+#     --backlog N      kernel queue size, written to 01-host-backlog.rules (overrides -b of 00-base.rules);
+#                      helps with bursts, not with sustained load. Locked hosts: applies after reboot.
+#     --raw-log yes|no auditd's own raw log (write_logs). Laurel writes the JSON log either way; "no" saves auditd
+#                      CPU and disk, but ausearch/aureport then have nothing to read. Needs: systemctl restart auditd
+#     --no-enrich      stop and disable the command-line enricher (point the SIEM back at Laurel's log)
 #     --apply          actually change the system (otherwise dry run)
 # When the integrity check is installed, every --apply ends by recording a new baseline.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0
+APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -26,6 +33,11 @@ while [ $# -gt 0 ]; do
     --host-rules) DO_HOST=1 ;;
     --integrity) DO_INTEG=1 ;;
     --enrich) DO_ENRICH=1 ;;
+    --backlog) shift; BACKLOG="$1"
+      case "$BACKLOG" in ''|*[!0-9]*) echo "--backlog needs a number" >&2; exit 2 ;; esac ;;
+    --raw-log) shift; RAWLOG="$1"
+      case "$RAWLOG" in yes|no) ;; *) echo "--raw-log needs yes or no" >&2; exit 2 ;; esac ;;
+    --no-enrich) NO_ENRICH=1 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -129,6 +141,36 @@ if [ "$DO_ENRICH" -eq 1 ]; then
   run systemctl daemon-reload
   run systemctl enable auditd-modular-enrich.service
   run systemctl restart auditd-modular-enrich.service
+fi
+
+if [ -n "$BACKLOG" ]; then
+  echo "== Kernel queue for this host: -b $BACKLOG (01-host-backlog.rules)"
+  [ "$BACKLOG" -lt 8192 ] && echo "WARNING: below 8192; bursts will drop records sooner"
+  f=/etc/audit/rules.d/01-host-backlog.rules
+  [ -f "$f" ] && run cp -p "$f" "$BACKUP/"
+  if [ "$APPLY" -eq 1 ]; then
+    printf '%s\n' "## 01-host-backlog.rules - written by deploy.sh --backlog (host-specific; overrides 00-base.rules)" \
+      "-b $BACKLOG" > "$f"; chmod 0640 "$f"
+  else echo "DRY-RUN: write $f with -b $BACKLOG"; fi
+fi
+
+if [ -n "$RAWLOG" ]; then
+  echo "== auditd raw log: write_logs = $RAWLOG"
+  conf=/etc/audit/auditd.conf
+  cur=$(awk -F= '{gsub(/ /,"",$1)} $1=="write_logs" {gsub(/ /,"",$2); print $2}' "$conf")
+  if [ "$cur" = "$RAWLOG" ]; then echo "unchanged: write_logs = $RAWLOG"
+  else
+    run cp -p "$conf" "$BACKUP/"
+    if grep -qE '^\s*write_logs\s*=' "$conf"; then run sed -i "s|^\s*write_logs\s*=.*|write_logs = $RAWLOG|" "$conf"
+    elif [ "$APPLY" -eq 1 ]; then echo "write_logs = $RAWLOG" >> "$conf"; else echo "DRY-RUN: append 'write_logs = $RAWLOG'"; fi
+    echo "NOTE: takes effect after: systemctl restart auditd"
+  fi
+fi
+
+if [ "$NO_ENRICH" -eq 1 ]; then
+  echo "== Command-line enricher: disable"
+  run systemctl disable --now auditd-modular-enrich.service
+  echo "NOTE: point the SIEM back at /var/log/laurel/audit.log"
 fi
 
 if [ "$DO_HOST" -eq 1 ]; then
