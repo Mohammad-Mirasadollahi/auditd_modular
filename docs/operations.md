@@ -85,6 +85,9 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
+Load test (per module, with a backlog guard): `python3 tests/perf/stress.py --noauid`. Results and capacity of the
+lab host: [performance.md](performance.md).
+
 ## 4. Tune
 Collect noise for several days of normal workload before changing anything:
 
@@ -141,6 +144,10 @@ The result is written into the audit trail as a `USER` record (`auditctl -m`), t
 `auditd-modular-integrity OK: ...` or `auditd-modular-integrity ALERT: changed: kernel-rules, file /etc/...`,
 and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down).
 - SIEM: alert on `ALERT`, and on no `OK` message for more than 30 minutes (timer stopped or host silent).
+- `ALERT: lost N audit records since the last check` means the kernel queue was full and records were dropped
+  (`--backlog_wait_time 0` drops instead of stalling the host): a flood (possibly an attempt to hide activity) or
+  sustained overload. Look at the top keys/exe of that window (`scripts/measure.sh`) and the kernel log
+  (`audit: backlog limit exceeded`).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`. Locked hosts: run it after the reboot that loads new rules.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,

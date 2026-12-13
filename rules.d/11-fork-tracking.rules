@@ -4,9 +4,15 @@
 ## used for process tracking. Measured cost on the lab host: +0.4 pp of one core per daemon.
 
 # Drop thread creation (clone with CLONE_VM). Must come before the always rules.
--a never,exit -F arch=b32 -S clone -F a2&0x100
--a never,exit -F arch=b64 -S clone -F a2&0x100
+# The flags are the FIRST argument of the raw clone syscall on x86_64 and i386 (a0); clone(2), VERSIONS
+# https://man7.org/linux/man-pages/man2/clone.2.html . laurel-audit-rules(7) v0.8.2 uses a2 (parent_tid, a pointer):
+# measured on the lab host, that filter let through 5 274 CLONE_VM clones in 20 minutes (load test, docs/performance.md).
+-a never,exit -F arch=b32 -S clone -F a0&0x100
+-a never,exit -F arch=b64 -S clone -F a0&0x100
 
-# x86_64 only: ARM64 has no fork/vfork. Kernels < 5.3 have no clone3.
--a always,exit -F arch=b32 -S fork,vfork,clone,clone3 -k fork_tracking
--a always,exit -F arch=b64 -S fork,vfork,clone,clone3 -k fork_tracking
+# clone3 is not tracked: its flags are inside struct clone_args (clone(2): "clone3(struct clone_args *cl_args, size_t
+# size)"), so audit cannot tell threads from processes. Lab-observed: glibc creates threads with clone3 (500 threads ->
+# 500 clone3 events) and forks with clone; a clone3 child that later execs is still seen through its execve.
+# x86_64 only: ARM64 has no fork/vfork.
+-a always,exit -F arch=b32 -S fork,vfork,clone -k fork_tracking
+-a always,exit -F arch=b64 -S fork,vfork,clone -k fork_tracking

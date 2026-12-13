@@ -9,7 +9,9 @@
 #   - the rules loaded in the kernel (auditctl -l) and the enabled flag (auditctl -s)
 #   - rule and config files: /etc/audit/rules.d/*.rules, auditd.conf, plugins.d/laurel.conf, /etc/laurel/config.toml
 #   - binaries: auditd, auditctl, augenrules, laurel; the command-line enricher and its unit, when installed
-#   - auditd and laurel are running (and the enricher, when installed); the kernel's "lost" counter
+#   - auditd and laurel are running (and the enricher, when installed)
+#   - the kernel's "lost" counter: ALERT when it rose since the previous run. With --backlog_wait_time 0
+#     (00-base.rules) a full queue drops records instead of stalling the host, so this is the flood/overload signal.
 # The result goes into the audit trail itself as a USER record (auditctl -m, text starts with
 # "auditd-modular-integrity"), and to syslog (logger, tag auditd-modular-integrity) in case auditd is down.
 # The SIEM alerts on "ALERT" and on a missing OK message (every 15 minutes).
@@ -23,6 +25,7 @@ set -u
 
 DIR=/var/lib/auditd-modular
 BASE=$DIR/integrity.baseline
+LOSTF=$DIR/lost.last
 TAG=auditd-modular-integrity
 
 files() {
@@ -48,6 +51,7 @@ report() { # report <OK|ALERT> <text>
 if [ "${1:-}" = "--baseline" ]; then
   mkdir -p "$DIR"; chmod 700 "$DIR"
   state > "$BASE.new" && mv "$BASE.new" "$BASE"; chmod 600 "$BASE"
+  auditctl -s | awk '$1=="lost"{print $2}' > "$LOSTF"; chmod 600 "$LOSTF"
   echo "baseline written: $BASE ($(grep -c . "$BASE") entries)"
   auditctl -m "$TAG BASELINE: new baseline recorded" 2>/dev/null || true
   exit 0
@@ -73,6 +77,11 @@ if [ -f /etc/systemd/system/auditd-modular-enrich.service ] && systemctl is-enab
   systemctl is-active --quiet auditd-modular-enrich.service || add "enricher not running"
 fi
 lost=$(auditctl -s | awk '$1=="lost"{print $2}')
+prev=$(cat "$LOSTF" 2>/dev/null); echo "${lost:-0}" > "$LOSTF"; chmod 600 "$LOSTF"
+# First run, or the counter restarted at boot: nothing to compare
+if [ -n "$prev" ] && [ "${lost:-0}" -gt "$prev" ] 2>/dev/null; then
+  add "lost $((lost - prev)) audit records since the last check (queue full: flood or overload)"
+fi
 
 if [ -n "$problems" ]; then
   report ALERT "$problems (lost=$lost)"; exit 1

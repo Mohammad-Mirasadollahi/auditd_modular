@@ -34,11 +34,11 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 
 | File | Covers | Registry |
 | :--- | :--- | :--- |
-| `00-base.rules` | `-D`, buffer (`-b`), failure mode (`-f 1`), `--backlog_wait_time`, `-c` | — |
+| `00-base.rules` | `-D`, buffer (`-b 32768`), failure mode (`-f 1`), `--backlog_wait_time 0` (never block), `-c` | — |
 | `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10) | DET-068 |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |
 | `10-process-tree.rules` | `execve`/`execveat` (b64 and b32) | DET-001 |
-| `11-fork-tracking.rules` | fork/vfork/clone/clone3, threads excluded | DET-002 |
+| `11-fork-tracking.rules` | fork/vfork/clone, threads (`CLONE_VM` in `a0`) excluded, `clone3` not tracked | DET-002 |
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit/Laurel tampering | DET-003..007 |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill | DET-008..014 |
 | `26-evasion-extended.rules` | root CA store, sysctl config, journald config, root shell history, doas | DET-055..061 |
@@ -119,6 +119,10 @@ Laurel reads `/etc/laurel/config.toml` only at start: after a config change run 
 | `PROCTITLE.ARGV` | Command line **truncated to 128 bytes by the kernel** |
 
 SIEM notes:
+- DET-066 (`tactic_evasion_proc_name`): threads are renamed all the time. Alert only on masquerading: `SYSCALL.comm`
+  (the new name) matches
+  `^(\[?k(worker|threadd|softirqd|swapd|auditd)|migration/|rcu_|watchdog/|cpuhp/|idle_inject|(systemd|sshd|cron|crond|rsyslogd|dbus-daemon|agetty|login|polkitd|udevd|init|bash|sh|dash|zsh)$)`
+  and differs from the first 15 bytes of the basename of `SYSCALL.exe`. Extend the name list with the host's own daemons.
 - SUID/SGID: alert on `SYSCALL.ARGV[2] & 0xC00` for chmod-family events, not on every chmod.
 - `truncate -s0 <log>` appears as `ftruncate` without a path: correlate with the `truncate` exec event's `ARGV_STR`.
 - Searching the audit log with `grep <pattern>` puts the pattern into the log (grep itself is audited); exclude

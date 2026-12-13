@@ -211,6 +211,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |
 | `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
 | `tests/acceptance/run.sh` | Non-destructive acceptance tests |
+| `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)) |
 
 ## Documentation
 
@@ -218,6 +219,7 @@ key to its detection, MITRE technique and sources.
 | :--- | :--- |
 | [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
+| [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check, optional lock) and roll back in detail |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).

@@ -1,0 +1,159 @@
+# Performance and load tests
+
+Measured on 2026-12-13 on the second lab host (Ubuntu 26.04 LTS, kernel 7.0, x86_64, **2 vCPU, 7.4 GB RAM**,
+auditd 4.1.2, Laurel 0.8.2, all modules loaded and locked, command-line enricher running). Tool:
+[`tests/perf/stress.py`](../tests/perf/stress.py). Raw results are not tracked; re-run the tool to reproduce them.
+
+## Method
+- One **scenario per module**: a worker process repeats the syscall that the module audits (exec, fork, thread,
+  memfd, kill, writes in watched directories, `/etc/shadow` read, file create/rename/truncate/utime/unlink, chmod,
+  chown, setresuid, `O_TMPFILE`, connect, bind). `--list` shows the mapping.
+- Each scenario runs **20 s at 100 operations/s** (a busy server) and **10 s as fast as one process can** (stress).
+- Scenarios whose rules filter on `auid!=unset` also run in a systemd service (auid unset), where the rules do not
+  match. The difference is the cost of the audit records themselves.
+- Measured: worker throughput and µs per operation; CPU of auditd, Laurel and the enricher (100% = one core); their
+  memory; the kernel backlog (read over netlink, so the measurement adds no exec events); lost records; events and
+  bytes written; drain time (a marker sent after the load until it leaves the enricher).
+- **Safety guard:** the load stops when the backlog passes 25% of `backlog_limit` (4 096). With the guard in a
+  separate thread only, one process still reached 15 844 of 16 384 (the thread was starved); the worker now also
+  checks every 256 operations, and the same test stopped at 4 442.
+- Background noise on the idle host: ≈ 13 events/s, so "events/op" is ≈ 0.13 higher than the scenario alone.
+
+## Results per module
+| Scenario | Modules | Events/op | 100/s: auditd / Laurel / enricher CPU % | Max: ops/s | Max: µs/op | Max: backlog | Stopped by guard |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `control_getppid` | none (control) | 0.15 | 0.4 / 0.7 / 1.2 | 403,339 | 2.5 | 0 | no |
+| `exec` | 10 (+04/05 checked, no match) | 1.13 | 3.8 / 6.2 / 2.4 | 298 | 3361.0 | 6 | no |
+| `exec_tmp` | 05 + 10 | 1.13 | 3.6 / 5.9 / 2.3 | 425 | 2355.0 | 7 | no |
+| `exec_setuid` | 04 + 10 + 11 + 40 | 3.21 | 6.2 / 11.1 / 4.4 | 160 | 6236.8 | 6 | no |
+| `fork` | 11 | 0.13 | 2.0 / 1.5 / 0.8 | 540 | 1852.1 | 3 | no |
+| `thread` | 11 + 45 (see findings 1, 2) | 1.19 | 3.4 / 4.0 / 1.1 | 2,341 | 427.1 | 1,609 | no |
+| `memfd` | 20 | 1.13 | 2.9 / 3.3 / 1.1 | 51,638 | 19.4 | 11,549 | yes |
+| `kill_sigterm` | 25 | 1.13 | 3.0 / 3.5 / 1.3 | 18,622 | 53.7 | 15,844 | yes |
+| `watch_cron_d` | 30 (watch) | 1.13 | 3.5 / 4.5 / 1.5 | 2,237 | 447.1 | 477 | no |
+| `watch_profile_d` | 30 (watch) | 1.14 | 3.0 / 3.7 / 1.2 | 2,807 | 356.2 | 979 | no |
+| `watch_systemd` | 30 (watch) | 1.13 | 2.9 / 3.9 / 1.6 | 2,874 | 347.9 | 770 | no |
+| `shadow_read` | 40 (watch r) | 1.13 | 3.1 / 3.3 / 1.6 | 16,906 | 59.2 | 6,938 | yes |
+| `file_churn` | 35 | 4.13 | 5.8 / 7.4 / 4.2 | 3,539 | 282.6 | 5,353 | yes |
+| `var_log_trunc` | 35 (/var/log) | 2.13 | 3.7 / 4.5 / 2.4 | 5,538 | 180.6 | 4,368 | yes |
+| `chmod_chown` | 40 + 45 | 2.13 | 3.7 / 5.6 / 2.1 | 9,733 | 102.7 | 6,947 | yes |
+| `chmod_setuid` | 34 + 40 | 2.13 | 4.0 / 4.9 / 2.2 | 11,260 | 88.8 | 6,862 | yes |
+| `setresuid` | 40 | 2.13 | 3.0 / 4.3 / 1.9 | 9,243 | 108.2 | 4,104 | yes |
+| `tmpfile` | 45 | 1.13 | 3.2 / 3.5 / 1.9 | 11,146 | 89.7 | 4,913 | yes |
+| `connect_tcp_lo` | 50 (Laurel drops loopback) | 0.13 | 2.3 / 2.4 / 0.6 | 7,042 | 142.0 | 3,476 | no |
+| `connect_udp` | 50 | 1.13 | 3.2 / 3.3 / 1.1 | 28,320 | 35.3 | 7,796 | yes |
+| `bind_udp` | 50 | 1.13 | 3.0 / 3.5 / 1.8 | 13,302 | 75.2 | 6,556 | yes |
+
+Lost records: **0** in every run. Drain time after the load: **0.05–0.7 s** in every run. The "Max" CPU columns are
+left out: the guard stopped most of those runs within seconds, so their CPU averages are not comparable.
+
+Cost of the audit record for the calling process (same operation, rules matching or not):
+
+| Scenario | Max ops/s, auid set (audited) | Max ops/s, auid unset (not audited) | µs/op set / unset |
+| :--- | ---: | ---: | ---: |
+| `kill_sigterm` | 18,622 | 279,139 | 53.7 / 3.6 |
+| `file_churn` | 3,539 | 9,018 | 282.6 / 110.9 |
+| `chmod_chown` | 9,733 | 51,355 | 102.7 / 19.5 |
+| `setresuid` | 9,243 | 10,151 | 108.2 / 98.5 |
+| `tmpfile` | 11,146 | 41,946 | 89.7 / 23.8 |
+
+An audited syscall costs the caller roughly **40–80 µs** more on this host (2 vCPU shared with auditd and Laurel).
+Operations that are already slow (exec ≈ 3 ms) are barely affected; cheap syscalls in tight loops are slowed down
+2–15×. `rm -rf` of a large tree or `tar x` as a logged-in user is the realistic case (`file_churn`: 2.5× slower).
+
+## Pipeline capacity
+One worker at fixed rates of audited, written events (`connect_udp`, 1 event each), 20 s each:
+
+| Events/s | Max backlog | auditd / Laurel / enricher CPU % | Result |
+| ---: | ---: | ---: | :--- |
+| 500 | 4 | 11.3 / 13.3 / 4.5 | steady |
+| 1 000 | 4 | 17.6 / 18.9 / 7.3 | steady |
+| 2 000 | 1 590 | 27.5 / 31.2 / 18.1 | queue grows slowly |
+| 3 000 | 3 897 | 30.6 / 39.5 / 24.2 | queue grows (full in ≈ 80 s) |
+| 4 500 | > 4 096 | 35.5 / 45.8 / 30.3 | stopped by guard |
+
+**Sustained capacity on this host: ≈ 1 500–2 000 events/s.** Above it the backlog grows; it is not CPU-bound in the
+daemons (each stays under 50% of a core) but limited by the auditd → Laurel hand-off on 2 vCPUs.
+
+## Combined load and soak
+All scenarios below ran at the same time (one worker each). Busy mix per second: 30 exec, 30 fork, 50 threads,
+50 file create/rename/truncate/delete, 100 UDP connects, 20 chmod+chown, 10 shadow reads, 5 cron.d writes, 10 SIGTERM.
+
+| Run | Ops/s | Events/s | auditd / Laurel / enricher CPU % | Max backlog | Lost | Drain | Laurel log | Enricher log |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Busy mix, 60 s | 305 | 456 | 7.3 / 8.7 / 3.6 | 24 | 0 | 0.2 s | 38.6 MB | 60.1 MB |
+| Heavy mix (3×), 60 s | 915 | 1 333 | 16.1 / 20.1 / 10.3 | 28 | 0 | 0.05 s | 112.7 MB | 176.5 MB |
+| Busy mix, 300 s soak | 305 | 457 | 7.9 / 9.2 / 3.7 | 41 | 0 | 0.1 s | 191.5 MB | 299.1 MB |
+
+Memory during the soak: auditd 2.6 → 2.6 MB, Laurel 18.4 → 18.4 MB (flat), enricher 76 → 84 MB (its command-line
+cache filling up; bounded at 100 000 entries, systemd `MemoryMax=512M`).
+
+## Findings
+1. **Thread creation was audited (module 11).** The thread filter `-F a2&0x100` (from laurel-audit-rules(7) v0.8.2)
+   tests `a2`, but the raw `clone` syscall has its flags in `a0` on x86_64 (lab data: forks `a0=0x1200011`, threads
+   `a0=0xd0f00`). In 20 minutes, 5 274 thread clones were logged. glibc also creates threads with `clone3`, whose flags
+   are inside a struct that audit cannot read (500 Python threads → 500 `clone3` events). Laurel drops these events,
+   but the kernel, auditd and Laurel still process them. **Fixed in `rules.d/11-fork-tracking.rules`** (`a0&0x100`,
+   and `clone3` no longer tracked). Lab tested after a reboot: see "After the fixes" below.
+2. **Thread names trigger DET-066 (module 45).** Python 3.14 names each new thread with `prctl(PR_SET_NAME)`, so a
+   logged-in user's multithreaded program writes one `tactic_evasion_proc_name` event per thread (300 threads → 300
+   events). Audit cannot tell a thread from its process, so this is solved in the SIEM: alert only when the new name
+   looks like a system process or kernel thread and is not `exe`'s name (logic in design.md, SIEM notes). **Fixed:**
+   0 alerts in 63 553 lab events; simulated `kworker/0:1` and `sshd` renames both alerted.
+3. **One process can fill the audit queue in under a second.** Any cheap audited syscall in a tight loop
+   (`kill` on one's own process with auid set, `memfd_create`, UDP `connect`, `/etc/shadow` reads) produces 17 000–50 000
+   records/s against a capacity of ≈ 2 000/s. The tests ran as root; signalling one's own process needs no privilege
+   ([kill(2)](https://man7.org/linux/man-pages/man2/kill.2.html)), so any logged-in user can do the same (inferred, not run as a non-root user). With `-f 1` and `--backlog_wait_time 60000`,
+   once the queue is full **every audited syscall on the host waits up to 60 s** before its record is dropped: the
+   "auditd hang". The guard kept the tests below 30% of the queue, so the full-queue state itself was not entered.
+   **Fixed in `rules.d/00-base.rules`:** `--backlog_wait_time 0` (never block: a record that does not fit is dropped
+   and counted in `lost`, which the SIEM alerts on, so a flood is itself visible) and `-b 32768` (twice the burst
+   headroom: ≈ 16 s at 2 000 events/s above capacity). Not chosen: `-r` (a fixed kernel rate limit an attacker could
+   use to hide events). Verified after reboot: see "After the fixes" below.
+4. **Local retention under load is minutes, not hours.** At the heavy mix, Laurel and the enricher each rotated
+   50 MB about every 50 s, so 10 × 50 MB holds ≈ 8–10 minutes. Ship to the SIEM in near real time (already
+   required) or raise `generations`.
+5. **Enricher output is ≈ 1.55× Laurel's log** under the mixed load (lab host with long shell command lines).
+6. Not a problem: auditd and Laurel memory are flat; drain after any burst is under 1 s; no records were lost.
+
+## After the fixes (rebooted, rules locked, `-b 32768`, `--backlog_wait_time 0`, fixed module 11)
+**Threads:** 500 Python threads → 0 fork-tracking events (before: 500); 20 forks → 20 events. Since boot: no
+`clone3` and no `CLONE_VM` clone recorded. In the per-module test, `thread` reached 3 237 threads/s (before: 2 341)
+with a maximum backlog of 6 (before: 1 609). The one event per thread that remains is the `PR_SET_NAME` record
+(DET-066), filtered by the SIEM logic of finding 2.
+
+**Full queue, on purpose** (guard off, 2 flooding processes, one per vCPU: `kill` and `memfd_create`, 8 s):
+
+| Measurement | Result |
+| :--- | :--- |
+| Flood rate | 103 693 audited syscalls/s |
+| Queue | full (32 768) for 7 s |
+| Records dropped (`lost`) | 843 415, kernel log `audit: backlog limit exceeded` |
+| Latency of an audited syscall in another process (UDP connect) | p99 1.5 ms, max 5.5 ms (with the old setting: up to 60 s per call) |
+| Latency of an unaudited syscall (getppid) | p99 0.1 ms, max 0.8 ms |
+| `backlog_wait_time_actual` | 0 (the kernel never waited) |
+| Queue empty again after the flood | 1.1 s; auditd, Laurel and the enricher kept running |
+| Integrity check | `ALERT: lost 233461 audit records since the last check` after a second 2 s flood, then `OK` |
+
+**Per-module test, repeated** (guard 8 192 = 25% of the new limit): lost 0 in every run; CPU at 100/s per module
+1–6% (auditd), 1–7% (Laurel), 1–5% (enricher). Combined load:
+
+| Run | Ops/s | Events/s | auditd / Laurel / enricher CPU % | Max backlog | Lost | Drain |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Busy mix, 60 s | 305 | 440 | 6.6 / 7.1 / 3.6 | 24 | 0 | 0.2 s |
+| Heavy mix (3×), 60 s | 915 | 1 322 | 13.9 / 16.7 / 10.2 | 18 | 0 | 0.2 s |
+
+Memory: auditd 10.7 MB (the larger queue), Laurel 18.1 MB, enricher 49–52 MB, all flat during the runs.
+
+**Acceptance tests 1–61:** 97 checks pass, 0 fail (#60 skipped: rules locked). Test #9 now checks for records lost
+during the run instead of the boot-time counter, which a load test raises on purpose.
+
+## Run it
+```sh
+python3 tests/perf/stress.py --list                         # scenarios and modules
+python3 tests/perf/stress.py --noauid                       # all modules, 100/s then max (≈ 15 min)
+python3 tests/perf/stress.py --rate 2000 --max-secs 0 connect_udp           # capacity at one rate
+python3 tests/perf/stress.py --secs 300 mix:exec:30,thread:50,file_churn:50  # concurrent soak
+```
+Run from an SSH session as root, on a test host first. Writes only dot-files that cron, systemd and profile.d ignore,
+and removes them at the end. The load raises the SIEM's ingest volume for the duration of the test.

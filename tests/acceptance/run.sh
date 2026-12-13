@@ -11,6 +11,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 CAP="$REPO/captures"; mkdir -p "$CAP"
 TAG="acc$(date +%s)$$"
 PASS=0; FAIL=0
+LOST0=$(auditctl -s | awk '$1=="lost"{print $2}')
 
 [ -f "$LOG" ] || { echo "no $LOG â€” is Laurel running?" >&2; exit 1; }
 # Fresh capture files for the tests in this run
@@ -60,8 +61,11 @@ t6() { f=/tmp/$TAG-t6; mkfifo "$f"; rm -f "$f"; check 6 DET-010 tactic_execution
 t7() { LD_PRELOAD=/nonexistent-$TAG-t7 /bin/sleep 0.5 2>/dev/null; check 7 DET-001 tactic_execution "nonexistent-$TAG-t7"; }
 t8() { pkill -HUP -x auditd; sleep 2; [ -f /var/log/laurel/state ] && echo "PASS  #8 state file present" || echo "FAIL  #8 no state file"
        pgrep -x laurel >/dev/null && echo "PASS  #8 laurel running after HUP" || echo "FAIL  #8 laurel not running"; }
+# The kernel counter only resets at boot (and a load test can raise it on purpose): compare with the run's start
 t9() { lost=$(auditctl -s | awk '$1=="lost"{print $2}'); en=$(auditctl -s | awk '$1=="enabled"{print $2}')
-       echo "INFO  #9 enabled=$en lost=$lost"; [ "$lost" = "0" ] && echo "PASS  #9 lost=0" || echo "FAIL  #9 lost=$lost"; }
+       echo "INFO  #9 enabled=$en lost=$lost (at start of run: $LOST0)"
+       if [ "$lost" = "$LOST0" ]; then echo "PASS  #9 no records lost during this run"; PASS=$((PASS + 1))
+       else echo "FAIL  #9 $((lost - LOST0)) records lost during this run"; FAIL=$((FAIL + 1)); fi; }
 
 # ---- Module 20. Syscalls are called with invalid arguments so they fail harmlessly
 # (nothing is loaded, traced or created); failed calls are still audited (no success filter).
