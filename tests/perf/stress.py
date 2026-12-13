@@ -21,6 +21,7 @@ Scenarios that use "auid" rules can also run with --noauid: the same worker in a
 where those rules do not match. The difference is the cost of the audit records themselves.
 
 Usage: python3 tests/perf/stress.py [--list] [--rate 100] [--secs 20] [--max-secs 10] [--noauid] [scenario ...]
+       python3 tests/perf/stress.py --capacity --secs 15      (this host's sustained events/s: step ramp)
        python3 tests/perf/stress.py --secs 300 mix:exec:50,thread:50,file_churn:50   (concurrent workers, soak)
 Sources: audit_status / AUDIT_GET / AUDIT_USER in linux/audit.h
          https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h
@@ -512,6 +513,46 @@ def cleanup():
     shutil.rmtree(WORK, ignore_errors=True)
 
 
+CAP_STEPS = [250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2500, 3000, 3500, 4000, 5000, 6000, 8000, 10000,
+             12500, 15000, 20000, 25000, 30000, 40000, 50000]
+
+
+def capacity(secs, guard, out):
+    """Raise the rate of audited, written events (UDP connect, 1 event each) step by step. A step is steady when
+    the rate was reached, nothing was lost, and the queue never held more than 0.1 s of events (min 200).
+    A failed step is repeated once (background spikes). Capacity = the last steady step."""
+    print("rate_ev_s\treached_ev_s\tbacklog_max\tlost\tauditd_cpu\tlaurel_cpu\tenrich_cpu\tsteady", flush=True)
+    last = None
+    r = None
+    steady = False
+    for r in CAP_STEPS:
+        n = -(-r // 5000)  # one worker per 5 000 ops/s
+        spec = "mix:" + ",".join(f"connect_udp:{r // n}" for _ in range(n))
+        for attempt in (1, 2):
+            res = measure(spec, 0, secs, guard)
+            reached = res["ops_s"]
+            steady = (res["lost"] == 0 and not res["guard_stop"] and reached >= 0.95 * r
+                      and res["backlog_max"] <= max(200, r // 10))
+            print(f"{r}\t{reached:.0f}\t{res['backlog_max']}\t{res['lost']}\t{res['auditd_cpu']}\t{res['laurel_cpu']}\t"
+                  f"{res['enrich_cpu']}\t{'yes' if steady else 'no'}{'' if attempt == 1 else ' (retry)'}", flush=True)
+            if out:
+                with open(out, "a") as f:
+                    f.write(json.dumps(res | {"capacity_step": r, "steady": steady}) + "\n")
+            time.sleep(3)
+            if steady:
+                break
+        if not steady:
+            break
+        last = r
+    if last is None:
+        print("CAPACITY: below 250 events/s (or the background load is already high)")
+    elif steady:
+        print(f"CAPACITY: at least {last} events/s (highest step tested)")
+    else:
+        print(f"CAPACITY: {last} events/s sustained (not steady at {r}); compare with the peak of scripts/measure.sh")
+    return last
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("scenarios", nargs="*")
@@ -523,6 +564,8 @@ def main():
     p.add_argument("--guard", type=int, default=0, help="stop load above this backlog (default 25%% of limit)")
     p.add_argument("--out", help="append JSON results here")
     p.add_argument("--worker")
+    p.add_argument("--capacity", action="store_true",
+                   help="find the sustained events/s of this host's pipeline (step ramp, --secs per step)")
     a = p.parse_args()
     if a.list:
         for k, v in SCENARIOS.items():
@@ -537,6 +580,13 @@ def main():
     st = audit_status()
     guard = a.guard or st["backlog_limit"] // 4
     os.environ["PERF_TAG"] = TAG
+    if a.capacity:
+        print(f"# tag {TAG}  backlog_limit={st['backlog_limit']} guard={guard} cpus={os.cpu_count()}", flush=True)
+        try:
+            capacity(a.secs, guard, a.out)
+        finally:
+            cleanup()
+        return
     names = a.scenarios or list(SCENARIOS)
     print(f"# tag {TAG}  enabled={st['enabled']} failure={st['failure']} backlog_limit={st['backlog_limit']} "
           f"guard={guard}  daemons={ {k: v for k, v in daemons().items()} }", flush=True)

@@ -72,8 +72,13 @@ One worker at fixed rates of audited, written events (`connect_udp`, 1 event eac
 | 3 000 | 3 897 | 30.6 / 39.5 / 24.2 | queue grows (full in ≈ 80 s) |
 | 4 500 | > 4 096 | 35.5 / 45.8 / 30.3 | stopped by guard |
 
-**Sustained capacity on this host: ≈ 1 500–2 000 events/s.** Above it the backlog grows; it is not CPU-bound in the
-daemons (each stays under 50% of a core) but limited by the auditd → Laurel hand-off on 2 vCPUs.
+**Sustained capacity on this host before the fixes: ≈ 1 500–2 000 events/s.** Above it the backlog grows; it is not
+CPU-bound in the daemons (each stays under 50% of a core) but limited by the auditd → Laurel hand-off on 2 vCPUs.
+
+After the fixes and a reboot, the automatic ramp (`--capacity`, 15 s per step) gave **6 000** and **4 000 events/s**
+in two runs on the same host (next steps not steady: 8 000 and 5 000). The daemons stayed under 50% of a core each.
+How much of the gain comes from the thread fix and how much from the reboot was not separated. The spread between
+runs is why a host's capacity is taken as the lowest of at least two runs.
 
 ## Combined load and soak
 All scenarios below ran at the same time (one worker each). Busy mix per second: 30 exec, 30 fork, 50 threads,
@@ -148,11 +153,27 @@ Memory: auditd 10.7 MB (the larger queue), Laurel 18.1 MB, enricher 49–52 MB, 
 **Acceptance tests 1–61:** 97 checks pass, 0 fail (#60 skipped: rules locked). Test #9 now checks for records lost
 during the run instead of the boot-time counter, which a load test raises on purpose.
 
+## Capacity of each server
+The ceiling depends on CPU count and speed, the kernel, and what else runs on the host, so measure it per server:
+
+1. **Peak load:** at the busiest time of day (backups, deploys, batch jobs), run `sh scripts/measure.sh 3600`.
+   `peak_events_per_s` is the busiest second; the average (`per_s`) hides bursts (lab: average 12.6, peak 107).
+2. **Capacity:** off-peak, run `python3 tests/perf/stress.py --capacity --secs 15` at least twice and take the
+   lowest result. The test runs on top of the host's real load, so the result is the headroom that is left. It writes
+   events at the tested rates (here up to ≈ 8 000/s for 15 s), which also reach the SIEM; the guard stops it at 25% of
+   the queue and, with `--backlog_wait_time 0`, nothing on the host can stall.
+3. **Rule of thumb:** keep the peak below **half** of the capacity. The kernel queue (`-b 32768`) absorbs short bursts
+   above it: ≈ 16 s at 2 000 events/s over the capacity.
+4. **If the host needs more:** first remove noise (the top keys and programs in `measure.sh`, Laurel filters and
+   labels, docs/operations.md section 4); then more vCPUs; a larger `-b` helps only with bursts, not with sustained load.
+   Not yet measured: `write_logs = no` in auditd.conf (Laurel already writes the log, so auditd's raw copy is extra I/O).
+
 ## Run it
 ```sh
 python3 tests/perf/stress.py --list                         # scenarios and modules
 python3 tests/perf/stress.py --noauid                       # all modules, 100/s then max (≈ 15 min)
-python3 tests/perf/stress.py --rate 2000 --max-secs 0 connect_udp           # capacity at one rate
+python3 tests/perf/stress.py --capacity --secs 15            # this host's sustained events/s (run twice)
+python3 tests/perf/stress.py --rate 2000 --max-secs 0 connect_udp           # one fixed rate
 python3 tests/perf/stress.py --secs 300 mix:exec:30,thread:50,file_churn:50  # concurrent soak
 ```
 Run from an SSH session as root, on a test host first. Writes only dot-files that cron, systemd and profile.d ignore,

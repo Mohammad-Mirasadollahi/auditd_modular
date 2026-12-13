@@ -1,6 +1,7 @@
 #!/bin/sh
 # Measure audit pipeline cost over a time window (run ON the server as root).
-# Reports: events/s written by Laurel (audit.log, filtered.log), bytes/s, CPU % of auditd and laurel
+# Reports: events/s written by Laurel (audit.log, filtered.log; average and the busiest second), bytes/s, CPU % of
+# auditd and laurel
 # (one core = 100%), max backlog seen, lost delta, and the top keys in the window.
 # Usage: sh scripts/measure.sh [seconds]   (default 120)
 set -u
@@ -32,6 +33,10 @@ pct() { awk -v t="$1" -v w="$WIN" -v k="$TCK" 'BEGIN{printf "%.2f", t/k/w*100}';
 echo "window_s=$WIN rules=$(auditctl -l | grep -vc '^No rules')"
 echo "auditd_cpu_pct=$(pct $((a1 - a0))) laurel_cpu_pct=$(pct $((l1 - l0)))"
 echo "audit_log_lines=$(d "$n0" "$n1") per_s=$(awk -v n="$(d "$n0" "$n1")" -v w="$WIN" 'BEGIN{printf "%.1f", n/w}') bytes=$(d "$b0" "$b1")"
+# Busiest second: events per event-ID timestamp second. Compare with the host's capacity
+# (python3 tests/perf/stress.py --capacity, docs/performance.md); keep the peak well below it.
+peak=$(tail -n "+$((n0 + 1))" "$L" 2>/dev/null | grep -o '^{"ID":"[0-9]*' | cut -d'"' -f4 | sort | uniq -c | sort -rn | head -n 1)
+echo "peak_events_per_s=$(echo "$peak" | awk '{print $1+0}') at $(echo "$peak" | awk '{print $2}' | xargs -r -I{} date -d @{} +%T)"
 echo "filtered_log_lines=$(d "$f0" "$f1") bytes=$(d "$fb0" "$fb1")"
 echo "backlog_max=$maxbl lost_delta=$((lost1 - lost0))"
 echo "top keys in window (audit.log):"

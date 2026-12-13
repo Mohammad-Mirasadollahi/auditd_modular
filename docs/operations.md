@@ -88,6 +88,10 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 Load test (per module, with a backlog guard): `python3 tests/perf/stress.py --noauid`. Results and capacity of the
 lab host: [performance.md](performance.md).
 
+Capacity of each server: measure the busiest second with `sh scripts/measure.sh 3600` (`peak_events_per_s`) at peak
+time, and the ceiling off-peak with `python3 tests/perf/stress.py --capacity --secs 15` (twice, take the lower). Keep
+the peak below half of the ceiling; [performance.md](performance.md#capacity-of-each-server) explains what to do if not.
+
 ## 4. Tune
 Collect noise for several days of normal workload before changing anything:
 
