@@ -58,7 +58,7 @@ t6() { f=/tmp/$TAG-t6; mkfifo "$f"; rm -f "$f"; check 6 DET-010 tactic_execution
 # Laurel reads the environment from the live process (inferred from lab behavior): a process that exits
 # within ~1 ms can lose ENV (2/40 misses for /bin/true, 0/40 for sleep 0.2). The test uses a 0.5 s process.
 t7() { LD_PRELOAD=/nonexistent-$TAG-t7 /bin/sleep 0.5 2>/dev/null; check 7 DET-001 tactic_execution "nonexistent-$TAG-t7"; }
-t8() { pkill -HUP auditd; sleep 2; [ -f /var/log/laurel/state ] && echo "PASS  #8 state file present" || echo "FAIL  #8 no state file"
+t8() { pkill -HUP -x auditd; sleep 2; [ -f /var/log/laurel/state ] && echo "PASS  #8 state file present" || echo "FAIL  #8 no state file"
        pgrep -x laurel >/dev/null && echo "PASS  #8 laurel running after HUP" || echo "FAIL  #8 laurel not running"; }
 t9() { lost=$(auditctl -s | awk '$1=="lost"{print $2}'); en=$(auditctl -s | awk '$1=="enabled"{print $2}')
        echo "INFO  #9 enabled=$en lost=$lost"; [ "$lost" = "0" ] && echo "PASS  #9 lost=0" || echo "FAIL  #9 lost=$lost"; }
@@ -315,6 +315,37 @@ t60() { ic=/usr/local/sbin/auditd-modular-integrity
         "$ic" >/dev/null && { echo "PASS  #60 DET-078 OK after removal"; PASS=$((PASS + 1)); } \
           || { echo "FAIL  #60 DET-078 still ALERT after removal"; FAIL=$((FAIL + 1)); }
         nat 60 DET-078 CONFIG_CHANGE "\"key\":\"$k\""; }
+
+# Command-line enricher: the parent's command line must be added to the child's exec event.
+#   a) parent is a logged exec (bash -c that forks)      -> SYSCALL.PPID.ARGV
+#   b) parent is a forked subshell without exec          -> SYSCALL.PPID.ARGV, ARGV_SOURCE "proc"
+#   c) bash execs its last command without forking       -> SYSCALL.SPAWNED_BY.ARGV (the replaced bash)
+# The child's own argv (sleep 0.3n) does not contain the marker, so a match can only come from the enrichment.
+t61() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] || { echo "SKIP  #61 enricher not installed (deploy.sh --enrich)"; return; }
+        es=$(wc -l < "$elog"); rm -f "$CAP/ENRICH-test61.json"
+        bash -c ": $TAG-t61a; /bin/sleep 0.31; true"
+        bash -c ": $TAG-t61b; ( /bin/sleep 0.32; true )"
+        bash -c ": $TAG-t61c; /bin/sleep 0.33"
+        sleep 4
+        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+import json, sys
+tag, cap = sys.argv[1], sys.argv[2]
+want = {"0.31": ("a", "PPID", "exec"), "0.32": ("b", "PPID", "proc"), "0.33": ("c", "SPAWNED_BY", "exec")}
+found = set()
+for ln in sys.stdin:
+    if tag not in ln:
+        continue
+    e = json.loads(ln); a = e.get("EXECVE", {}).get("ARGV", [])
+    if a[:1] != ["/bin/sleep"] or len(a) < 2 or a[1] not in want:
+        continue
+    part, field, src = want[a[1]]; o = e["SYSCALL"].get(field, {})
+    if any(tag + "-t61" + part in x for x in o.get("ARGV", [])) and o.get("ARGV_SOURCE", "exec") == src:
+        found.add(part); open(cap, "a").write(ln)
+for part, field, src in sorted(want.values()):
+    print(("PASS" if part in found else "FAIL") + "  #61 enrich " + part + ": " + field + ".ARGV (source " + src + ")")
+sys.exit(len(want) - len(found))' "$TAG" "$CAP/ENRICH-test61.json"
+        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done

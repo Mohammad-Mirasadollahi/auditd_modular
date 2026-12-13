@@ -8,8 +8,8 @@
 # What is compared (SHA-256):
 #   - the rules loaded in the kernel (auditctl -l) and the enabled flag (auditctl -s)
 #   - rule and config files: /etc/audit/rules.d/*.rules, auditd.conf, plugins.d/laurel.conf, /etc/laurel/config.toml
-#   - binaries: auditd, auditctl, augenrules, laurel
-#   - auditd and laurel are running; the kernel's "lost" counter
+#   - binaries: auditd, auditctl, augenrules, laurel; the command-line enricher and its unit, when installed
+#   - auditd and laurel are running (and the enricher, when installed); the kernel's "lost" counter
 # The result goes into the audit trail itself as a USER record (auditctl -m, text starts with
 # "auditd-modular-integrity"), and to syslog (logger, tag auditd-modular-integrity) in case auditd is down.
 # The SIEM alerts on "ALERT" and on a missing OK message (every 15 minutes).
@@ -27,7 +27,8 @@ TAG=auditd-modular-integrity
 
 files() {
   ls /etc/audit/rules.d/*.rules 2>/dev/null
-  for f in /etc/audit/auditd.conf /etc/audit/plugins.d/laurel.conf /etc/laurel/config.toml; do [ -f "$f" ] && echo "$f"; done
+  for f in /etc/audit/auditd.conf /etc/audit/plugins.d/laurel.conf /etc/laurel/config.toml \
+           /usr/local/sbin/auditd-modular-enrich /etc/systemd/system/auditd-modular-enrich.service; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 
@@ -68,6 +69,9 @@ en=$(auditctl -s | awk '$1=="enabled"{print $2}')
 pid=$(auditctl -s | awk '$1=="pid"{print $2}')
 [ "${pid:-0}" = "0" ] && add "auditd not running (pid 0)"
 pgrep -x laurel >/dev/null || add "laurel not running"
+if [ -f /etc/systemd/system/auditd-modular-enrich.service ] && systemctl is-enabled --quiet auditd-modular-enrich.service 2>/dev/null; then
+  systemctl is-active --quiet auditd-modular-enrich.service || add "enricher not running"
+fi
 lost=$(auditctl -s | awk '$1=="lost"{print $2}')
 
 if [ -n "$problems" ]; then

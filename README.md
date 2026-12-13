@@ -10,6 +10,8 @@ sources and test status in the [detection registry](docs/detection-registry.md).
 ```
 kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laurel/audit.log (one JSON line per event) ──▶ your SIEM
                   rules.d/*.rules         process tree, labels, exe hash, decoded argv
+                                                   │ optional enricher: + parent command line (ParentCommandLine)
+                                                   └──▶ /var/log/auditd-modular/audit.log ──▶ your SIEM
 ```
 
 ## Requirements
@@ -19,7 +21,7 @@ kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laure
 | Linux | x86_64 with systemd. Tested on Ubuntu 24.04 (kernel 6.8) and Ubuntu 26.04 (kernel 7.0) |
 | auditd | 3.1 or newer from the distribution (tested 3.1.2 and 4.1.2) |
 | Laurel | v0.8.2 ([release](https://github.com/threathunters-io/laurel/releases/tag/v0.8.2)) |
-| python3 | used by the host rule generator and the acceptance tests |
+| python3 | used by the host rule generator, the acceptance tests and the optional command-line enricher |
 | Access | root on the server |
 
 The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures need review first.
@@ -89,6 +91,10 @@ sh scripts/deploy.sh --laurel --auditd-conf --host-rules --apply    # all module
 systemctl restart auditd                                            # starts Laurel with its config
 ```
 
+Optional: `--enrich` installs the command-line enricher, which adds each event's parent command line
+(`SYSCALL.PPID.ARGV`, like Sysmon's `ParentCommandLine`). Then point the SIEM at `/var/log/auditd-modular/audit.log`
+instead of Laurel's log. Details: [docs/design.md](docs/design.md#command-line-enricher-optional).
+
 `--host-rules` runs `scripts/gen-host-rules.sh`, which writes `32-persistence-host.rules` for this host's users and
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
 modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.
@@ -99,7 +105,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 60)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 61)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -143,7 +149,7 @@ auditctl -s | grep enabled                # after reboot: enabled 2
 ### Roll back
 
 ```sh
-sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/
+sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer and the enricher
 ```
 
 Unlocked, the rollback is immediate; locked (`enabled 2`), reboot to apply it.
@@ -196,8 +202,9 @@ key to its detection, MITRE technique and sources.
 | `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
+| `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
-| `scripts/rollback.sh` | Disable Laurel and remove this project's rules |
+| `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer and the enricher |
 | `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |

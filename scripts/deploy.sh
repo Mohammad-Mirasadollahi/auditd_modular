@@ -3,18 +3,20 @@
 # Default is a dry run: shows what would change and touches nothing.
 #
 # Usage:
-#   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity]
+#   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #     --rules LIST     rule modules by numeric prefix (default: all except 99)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
 #     --host-rules     generate 32-persistence-host.rules for this host (scripts/gen-host-rules.sh)
 #     --integrity      install the integrity check (scripts/integrity.sh) and its 15-minute systemd timer
+#     --enrich         install the command-line enricher (scripts/enrich.py, service auditd-modular-enrich):
+#                      writes /var/log/auditd-modular/audit.log with parent command lines; point the SIEM there
 #     --apply          actually change the system (otherwise dry run)
 # When the integrity check is installed, every --apply ends by recording a new baseline.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0
+APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
     --auditd-conf) DO_CONF=1 ;;
     --host-rules) DO_HOST=1 ;;
     --integrity) DO_INTEG=1 ;;
+    --enrich) DO_ENRICH=1 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -111,6 +114,23 @@ if [ "$DO_INTEG" -eq 1 ]; then
   run systemctl enable auditd-modular-integrity.timer
 fi
 
+if [ "$DO_ENRICH" -eq 1 ]; then
+  echo "== Command-line enricher (auditd-modular-enrich)"
+  command -v python3 >/dev/null || echo "WARNING: python3 not found; the enricher needs it"
+  id _laurel >/dev/null 2>&1 || echo "WARNING: user _laurel not found (create it as in README, Laurel step)"
+  for pair in "scripts/enrich.py:/usr/local/sbin/auditd-modular-enrich:0755" \
+              "auditd/systemd/auditd-modular-enrich.service:/etc/systemd/system/auditd-modular-enrich.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-enrich.service
+  run systemctl restart auditd-modular-enrich.service
+fi
+
 if [ "$DO_HOST" -eq 1 ]; then
   echo "== Host rules (32-persistence-host.rules)"
   [ -f /etc/audit/rules.d/32-persistence-host.rules ] && run cp -p /etc/audit/rules.d/32-persistence-host.rules "$BACKUP/"
@@ -120,7 +140,7 @@ fi
 echo "== Load"
 if [ "$APPLY" -eq 1 ]; then
   if ! augenrules --load; then echo "ERROR: augenrules reported a failure — read the output above" >&2; fi
-  pkill -HUP auditd || true
+  pkill -HUP -x auditd || true
   sleep 2
   auditctl -s
   if [ -x /usr/local/sbin/auditd-modular-integrity ]; then
@@ -130,6 +150,6 @@ if [ "$APPLY" -eq 1 ]; then
   fi
   echo "Backup: $BACKUP"
 else
-  echo "DRY-RUN: augenrules --load && pkill -HUP auditd"
+  echo "DRY-RUN: augenrules --load && pkill -HUP -x auditd"
   [ -x /usr/local/sbin/auditd-modular-integrity ] || [ "$DO_INTEG" -eq 1 ] && echo "DRY-RUN: auditd-modular-integrity --baseline"
 fi

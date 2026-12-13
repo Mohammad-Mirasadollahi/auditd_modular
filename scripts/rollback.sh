@@ -1,6 +1,7 @@
 #!/bin/sh
 # Emergency rollback (docs/operations.md). Run ON the server as root.
 # Disables the Laurel plugin and moves this project's rule modules out of /etc/audit/rules.d.
+# Also removes the integrity timer and the command-line enricher service.
 # If rules are locked (enabled 2), files are changed but take effect only after a reboot.
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -25,6 +26,13 @@ if [ -f /etc/systemd/system/auditd-modular-integrity.timer ]; then
   echo "integrity check timer removed"
 fi
 
+if [ -f /etc/systemd/system/auditd-modular-enrich.service ]; then
+  systemctl disable --now auditd-modular-enrich.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-enrich.service /usr/local/sbin/auditd-modular-enrich "$BACKUP/" 2>/dev/null || true
+  systemctl daemon-reload
+  echo "command-line enricher removed (its log /var/log/auditd-modular is kept)"
+fi
+
 for m in $MODULES; do
   f=/etc/audit/rules.d/$m.rules
   [ -f "$f" ] && mv "$f" "$BACKUP/" && echo "moved $f"
@@ -39,7 +47,7 @@ fi
 # (found in a rollback drill).
 auditctl -D
 augenrules --load || true
-pkill -HUP auditd || true
+pkill -HUP -x auditd || true
 echo "rules now loaded:"; auditctl -l
 sleep 2
 auditctl -s

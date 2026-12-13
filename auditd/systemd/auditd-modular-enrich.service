@@ -1,0 +1,34 @@
+[Unit]
+Description=Auditd-Modular command-line enricher: adds parent command lines to Laurel events
+Documentation=file:///usr/local/sbin/auditd-modular-enrich
+After=auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/auditd-modular-enrich
+Restart=always
+RestartSec=5
+# Same unprivileged user as Laurel: reads /var/log/laurel, reads /proc/<pid>/cmdline of other users
+User=_laurel
+Group=_laurel
+UMask=0027
+LogsDirectory=auditd-modular
+LogsDirectoryMode=0750
+StateDirectory=auditd-modular-enrich
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

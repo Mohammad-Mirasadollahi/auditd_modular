@@ -11,6 +11,7 @@ session) keeps working across exploits. Each layer has one job:
 | :--- | :--- |
 | auditd rules (`rules.d/`) | Sensor: record the syscalls and file changes an attacker has to make |
 | Laurel (`laurel/config.toml`) | Context: process tree, labels, environment, hashes, JSON; drop known noise |
+| Enricher (`scripts/enrich.py`, optional) | Parent and acting-process command lines (Sysmon `ParentCommandLine`) |
 | SIEM | Correlate events into detections; tune per server role |
 
 Noise is reduced per server role (labels and filters), not by deleting sensor coverage.
@@ -19,9 +20,12 @@ Every detection is traceable to its sources: see [detection-registry.md](detecti
 ## Pipeline
 ```
 kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log/laurel/audit.log (JSON lines) ──> SIEM
-                   │
+                   │                                         │
+                   │                    (optional) auditd-modular-enrich ──> /var/log/auditd-modular/audit.log ──> SIEM
                    └──> /var/log/audit/audit.log (raw, optional: write_logs)
 ```
+With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
+the same events, in the same order, with command lines added (see below).
 - auditd uses `log_format = RAW`; Laurel does the translation (`[translate] universal`, `user-db`).
 - Laurel runs as the unprivileged user `_laurel` and keeps process state in `/var/log/laurel/state`.
 
@@ -101,9 +105,14 @@ Laurel reads `/etc/laurel/config.toml` only at start: after a config change run 
 | `SYSCALL.SYSCALL`, `.exit`, `.exe`, `.key`, `.auid`, `.uid` | Syscall record |
 | `SYSCALL.ARGV` | Syscall arguments a0–a3 as **hex strings** |
 | `SYSCALL.SPAWNED_BY` | Parent: `EVENT_ID` (or `START_TIME` for processes started before auditing), `pid`, `comm`, `exe` |
+| `SYSCALL.PPID.EVENT_ID` | Event in which the parent (`ppid`) was last exec'd (lab-observed); join key to its `EXECVE` |
+| `SYSCALL.PPID.ARGV`, `.ARGV_STR` | Enricher: parent command line (Sysmon `ParentCommandLine`) |
+| `SYSCALL.SPAWNED_BY.ARGV`, `.ARGV_STR` | Enricher: only when `SPAWNED_BY` differs from `PPID` (the image replaced by an exec without fork) |
+| `SYSCALL.PID.ARGV`, `.ARGV_STR` | Enricher, non-exec events: command line of the acting process (who connected, wrote, deleted) |
+| `...ARGV_SOURCE` | Enricher: `"proc"` when read from `/proc/<pid>/cmdline` instead of a logged exec |
 | `SYSCALL.LABELS` | Laurel labels of the process |
 | `SYSCALL.EXE_HASH` | SHA-256 of the executable |
-| `EXECVE.ARGV`, `EXECVE.ARGV_STR` | Full command line (use this, not `PROCTITLE`) |
+| `EXECVE.ARGV`, `EXECVE.ARGV_STR` | Full command line (use this, not `PROCTITLE`). `ARGV_STR` joins arguments with spaces and drops quoting: `bash -c "a b"` and `bash -c a b` look the same; `ARGV` is exact |
 | `EXECVE.ENV.<NAME>` | Captured environment variables |
 | `PATH[].name`, `CWD.cwd` | File paths |
 | `SOCKADDR[].SADDR` | `{saddr_fam, addr, port}` |
@@ -114,6 +123,31 @@ SIEM notes:
 - `truncate -s0 <log>` appears as `ftruncate` without a path: correlate with the `truncate` exec event's `ARGV_STR`.
 - Searching the audit log with `grep <pattern>` puts the pattern into the log (grep itself is audited); exclude
   `"comm":"grep"` or pass patterns with `grep -f`.
+
+## Command-line enricher (optional)
+Laurel v0.8.2 has no option that adds the parent's command line: its `PPID` and `SPAWNED_BY` enrichments give the
+parent's event ID, pid, comm and exe only ([laurel(8) v0.8.2](https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md),
+`[enrich] pid`, `ppid-verbose`, `spawned-by`). `scripts/enrich.py` (service `auditd-modular-enrich`, user `_laurel`)
+follows Laurel's log and fills it in:
+
+1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 100 000, least recently used dropped first;
+   the 20 000 most recent are kept across restarts).
+2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
+   which the process was last exec'd (lab-observed; laurel(8) says only "the first event ID referring to the parent
+   process or its start time"), and every successful exec is logged (module 10), so most lookups hit.
+3. A process that forked without exec (shell subshells, `$(...)`) or was started before Laurel has no exec event.
+   For events younger than 10 s, the enricher reads `/proc/<pid>/cmdline` of the still-running process
+   ([proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html)) and marks it `ARGV_SOURCE: "proc"`; a forked child
+   inherits its parent's command line. When `/proc/<pid>/comm` is known from the event it must match (pid reuse).
+4. Otherwise no `ARGV` is added.
+
+Ordering is kept and nothing is dropped; lines that are not JSON are copied unchanged. The read position is saved every
+30 s, so a crash can repeat up to 30 s of events but does not skip any, unless Laurel rotated its log more than once
+while the service was stopped. Laurel's heartbeat passes through, so the telemetry watchdog (DET-032) also notices a
+stopped enricher; the integrity check (DET-078) reports `enricher not running`.
+
+Lab result (acceptance test 61, and 2 354 live events): `PPID.ARGV` present in 94% of events that have `PPID`;
+5% of those hits came from `/proc`. Misses are mostly processes started before the enricher's history and already gone.
 
 ## Tested environment
 Reference lab host: Ubuntu 24.04.4, kernel 6.8, x86_64, HZ=1000, AppArmor, auditd 3.1.2, Laurel 0.8.2 (glibc build),
@@ -131,6 +165,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | CPU, all modules (steady state) | auditd ≈ 1.1%, Laurel ≈ 1.8% of one core |
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
+| Enricher | ≈ 40 MB RAM; output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
 | Reboot with `-e 2` | Rules, lock and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron
@@ -148,4 +183,7 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
    that exits within about 1 ms can lose `EXECVE.ENV` (2 of 40 runs of `/bin/true`). `/etc/ld.so.preload` is watched separately.
 7. **`PROCTITLE` is truncated** at 128 bytes; use `EXECVE.ARGV_STR`.
 8. **Local retention is short** without off-host shipping (10 × 50 MB ≈ 11 h at 1.1 GB/day). Ship logs to the SIEM.
-9. Device paths (`/dev/sda`) and syscall numbers (452) in the rules are host/architecture-specific; check them per host.
+9. **The enricher is outside the kernel and Laurel.** If it stops, the SIEM stops receiving events (Laurel's log keeps
+   them); the integrity check and the heartbeat watchdog alert on it. Its `/proc` fallback can miss processes that
+   exited before it ran, and it cannot verify a parent whose comm is not in the event against pid reuse.
+10. Device paths (`/dev/sda`) and syscall numbers (452) in the rules are host/architecture-specific; check them per host.

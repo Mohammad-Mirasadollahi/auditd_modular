@@ -34,6 +34,18 @@ sh scripts/gen-host-rules.sh                    # print what would be generated
 sh scripts/deploy.sh --rules 31 --host-rules --apply
 ```
 
+Optional, for Sysmon-style `ParentCommandLine` ([design](design.md#command-line-enricher-optional)): install the
+command-line enricher and point the SIEM at its log, `/var/log/auditd-modular/audit.log`, instead of Laurel's:
+
+```sh
+sh scripts/deploy.sh --rules 99 --enrich --apply   # --rules 99 only to avoid touching other modules; any selection works
+systemctl status auditd-modular-enrich
+```
+
+On its first start it reads Laurel's existing logs to learn command lines, then writes only new events (the SIEM
+already has the old ones). If the SIEM agent does not run as root, give it read access to `/var/log/auditd-modular`
+(group `_laurel`, mode 0640 files in a 0750 directory).
+
 Recommended order: `00,10` with Laurel first, then add one module at a time (`11`, `04`, `05`, `20`, `25`, `26`, `30`, `31` + host rules, `34`, `35`, `40`, `45`, `50`),
 measuring cost and noise after each (`sh scripts/measure.sh 120`) and running its acceptance tests.
 `99` (lock) comes last.
@@ -69,6 +81,7 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 58 | native records `ANOM_ABEND`, `BPRM_FCAPS`, `ADD_GROUP` (no rule) |
 | 59 | Laurel `execve-env` (`GLIBC_TUNABLES`, `GCONV_PATH`) |
 | 60 | integrity check (`deploy.sh --integrity`; skipped when locked or not installed) |
+| 61 | command-line enricher (`deploy.sh --enrich`; skipped when not installed): `PPID.ARGV` from an exec and from `/proc`, `SPAWNED_BY.ARGV` |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
@@ -143,7 +156,8 @@ To stop locking: delete `/etc/audit/rules.d/99-finalize.rules` and reboot.
 
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
-`/root/auditd-modular-backup/rollback-<timestamp>/`.
+`/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer and the
+command-line enricher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
 - **Unlocked:** the script also runs `auditctl -D` and reloads, so the change is immediate. With an empty `rules.d`,
   `augenrules --load` alone does not clear the kernel rules.
 - **Locked (`enabled 2`):** the kernel keeps every rule until reboot. Reboot to apply the rollback.
