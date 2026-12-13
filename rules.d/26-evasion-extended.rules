@@ -1,0 +1,51 @@
+## 26-evasion-extended.rules — defense impairment and stealth: configuration of security controls (paths)
+## Registry: DET-055..DET-061. ATT&CK v20.1 splits the former Defense Evasion tactic into TA0005 Stealth and
+## TA0112 Defense Impairment. Elastic rules cited below still use pre-v20 IDs (T1562.x, T1070.002); the registry
+## gives the v20.1 mapping.
+## Sorts before 30/35: path rules here win over the generic delete/truncate keys of module 35.
+## Optional paths (ufw, firewalld, AppArmor/SELinux, rsyslog, RHEL CA store, users' history) are generated per host
+## by scripts/gen-host-rules.sh (module 32). A watch needs its parent directory to exist.
+
+# DET-055 Root certificate installation — T1553.004 https://attack.mitre.org/techniques/T1553/004/
+# update-ca-certificates(8): local CAs in /usr/local/share/ca-certificates, selection in /etc/ca-certificates.conf
+#   https://manpages.debian.org/bookworm/ca-certificates/update-ca-certificates.8.en.html
+# Elastic "Root Certificate Installation"
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_root_certificate_installation.toml
+-w /usr/local/share/ca-certificates/ -p wa -k tactic_evasion_root_cert
+-w /etc/ca-certificates.conf -p wa -k tactic_evasion_root_cert
+
+# DET-058 Kernel parameter configuration (ASLR, ptrace_scope, kptr_restrict...) — T1685 (inferred)
+# https://attack.mitre.org/techniques/T1685/
+# sysctl.d(5) https://man7.org/linux/man-pages/man5/sysctl.d.5.html
+# Elastic "Suspicious Kernel Feature Activity"
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_sysctl_kernel_feature_activity.toml
+# Runtime writes to /proc/sys cannot be watched; "sysctl -w" is visible in the exec event (DET-001).
+-w /etc/sysctl.conf -p wa -k tactic_evasion_sysctl
+-w /etc/sysctl.d/ -p wa -k tactic_evasion_sysctl
+-w /usr/lib/sysctl.d/ -p wa -k tactic_evasion_sysctl
+
+# DET-059 Logging configuration (journald) — T1685 ("logging infrastructure (e.g., syslog)")
+# https://attack.mitre.org/techniques/T1685/
+# journald.conf(5) https://man7.org/linux/man-pages/man5/journald.conf.5.html
+# Elastic "Linux Journald Service Disabled"
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_linux_journald_service_disabled.toml
+-w /etc/systemd/journald.conf -p wa -k tactic_evasion_log_config
+-w /etc/systemd/journald.conf.d -p wa -k tactic_evasion_log_config
+
+# DET-060 Shell history tampering (root; users in module 32) — T1070.003, T1690
+# https://attack.mitre.org/techniques/T1070/003/  https://attack.mitre.org/techniques/T1690/
+# bash(1) HISTFILE, default ~/.bash_history https://man7.org/linux/man-pages/man1/bash.1.html
+# Elastic "Shell History Clearing via Environment Variables" (env vars: see laurel/config.toml execve-env)
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_shell_history_clearing_via_environment_variables.toml
+# Records delete, rename, link/symlink (e.g. "ln -sf /dev/null") and truncate(path). Not covered: "> ~/.bash_history"
+# (open with O_TRUNC, the same as bash saving history) and "history -c" (no syscall).
+# bash renames the file when it rewrites history ("history -w", or at exit without histappend; Ubuntu's .bashrc sets
+# histappend, so a normal logout appends). Lab: exe-based exclusions of bash did not suppress it on kernel 7.0.
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.bash_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.zsh_history -k tactic_evasion_history
+
+# DET-061 doas configuration — T1548.003 https://attack.mitre.org/techniques/T1548/003/
+# doas.conf(5) https://manpages.debian.org/bookworm/opendoas/doas.conf.5.en.html
+# Elastic "Potential Defense Evasion via Doas"
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_doas_configuration_creation_or_rename.toml
+-w /etc/doas.conf -p wa -k tactic_privesc_sudo

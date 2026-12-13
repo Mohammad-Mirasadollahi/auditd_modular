@@ -5,7 +5,7 @@
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
-MODULES="00-base 10-process-tree 11-fork-tracking 20-execution-evasion 25-evasion-advanced 30-persistence 31-persistence-extended 32-persistence-host 35-file-delete-timestomp 40-cred-privesc 50-network-c2 99-finalize"
+MODULES="00-base 05-exec-tmpdir 10-process-tree 11-fork-tracking 20-execution-evasion 25-evasion-advanced 26-evasion-extended 30-persistence 31-persistence-extended 32-persistence-host 35-file-delete-timestomp 40-cred-privesc 45-evasion-syscalls 50-network-c2 99-finalize"
 BACKUP=/root/auditd-modular-backup/rollback-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP"
 

@@ -1,13 +1,20 @@
 ## 30-persistence.rules — server persistence paths
-## Registry: DET-015..DET-021. Source for -w syntax: auditctl(8).
+## Registry: DET-015..DET-021. -w syntax: auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
+## Threat references for all persistence modules: Elastic Security Labs Linux persistence series
+##   https://www.elastic.co/security-labs/primer-on-persistence-mechanisms (parts 1-5, see the registry)
+## and Pepe Berba "Hunting for Persistence in Linux"
+##   https://pberba.github.io/security/2021/11/22/linux-threat-hunting-for-persistence-sysmon-auditd-webshell/
 
-# DET-015 systemd services — T1543.002
+# DET-015 systemd services — T1543.002 https://attack.mitre.org/techniques/T1543/002/
+# systemd.unit(5) https://man7.org/linux/man-pages/man5/systemd.unit.5.html
 # /lib is a symlink to /usr/lib on the lab host, so only the /usr/lib path is watched.
 -w /etc/systemd/system/ -p wa -k tactic_persistence_systemd
 -w /usr/lib/systemd/system/ -p wa -k tactic_persistence_systemd
+# rc.local — T1037.004 https://attack.mitre.org/techniques/T1037/004/ (description names rc.local)
 -w /etc/rc.local -p wa -k tactic_persistence_init
 
-# DET-016 Cron — T1053.003
+# DET-016 Cron — T1053.003 https://attack.mitre.org/techniques/T1053/003/
+# cron(8) https://manpages.debian.org/bookworm/cron/cron.8.en.html ; crontab(5) https://man7.org/linux/man-pages/man5/crontab.5.html
 -w /etc/crontab -p wa -k tactic_persistence_cron
 -w /etc/cron.d/ -p wa -k tactic_persistence_cron
 -w /etc/cron.daily/ -p wa -k tactic_persistence_cron
@@ -16,22 +23,28 @@
 -w /etc/cron.monthly/ -p wa -k tactic_persistence_cron
 -w /var/spool/cron/ -p wa -k tactic_persistence_cron
 
-# DET-017 Dynamic linker hijacking — T1574.006. Source: ld.so(8)
+# DET-017 Dynamic linker hijacking — T1574.006 https://attack.mitre.org/techniques/T1574/006/
+# ld.so(8) https://man7.org/linux/man-pages/man8/ld.so.8.html
 -w /etc/ld.so.preload -p wa -k tactic_persistence_ldpreload
 -w /etc/ld.so.conf -p wa -k tactic_persistence_ldpreload
 -w /etc/ld.so.conf.d/ -p wa -k tactic_persistence_ldpreload
 
-# DET-018 SSH — T1098.004. sshd_config includes sshd_config.d/*.conf (verified on host)
+# DET-018 SSH — T1098.004 https://attack.mitre.org/techniques/T1098/004/
+# sshd_config(5) https://man7.org/linux/man-pages/man5/sshd_config.5.html ; sshd_config includes sshd_config.d/*.conf (verified on host)
 -w /etc/ssh/sshd_config -p wa -k tactic_persistence_ssh
 -w /etc/ssh/sshd_config.d/ -p wa -k tactic_persistence_ssh
 -w /root/.ssh/ -p wa -k tactic_persistence_ssh
 
-# DET-019 PAM — T1556.003. Source: pam(8)
+# DET-019 PAM — T1556.003 https://attack.mitre.org/techniques/T1556/003/
+# pam(8) https://man7.org/linux/man-pages/man8/pam.8.html
 -w /etc/pam.d/ -p wa -k tactic_persistence_pam
 
-# DET-020 Accounts — T1136.001 / DET-021 Shell profiles — T1546.004
+# DET-020 Accounts — T1136.001 https://attack.mitre.org/techniques/T1136/001/
+# passwd(5) https://man7.org/linux/man-pages/man5/passwd.5.html ; group(5) https://man7.org/linux/man-pages/man5/group.5.html
 -w /etc/passwd -p wa -k tactic_persistence_account
 -w /etc/group -p wa -k tactic_persistence_account
+# DET-021 Shell profiles — T1546.004 https://attack.mitre.org/techniques/T1546/004/
+# bash(1) INVOCATION https://man7.org/linux/man-pages/man1/bash.1.html
 -w /etc/profile -p wa -k tactic_persistence_shell
 -w /etc/profile.d/ -p wa -k tactic_persistence_shell
 

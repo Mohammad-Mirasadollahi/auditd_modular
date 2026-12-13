@@ -1,19 +1,25 @@
 ## 20-execution-evasion.rules — fileless, kernel modules, ptrace, eBPF, audit tampering
 ## Registry: DET-003..DET-007.
 
-# DET-003 Fileless execution in RAM — T1620. Source: memfd_create(2)
+# DET-003 Fileless execution in RAM — T1620 https://attack.mitre.org/techniques/T1620/
+# memfd_create(2) https://man7.org/linux/man-pages/man2/memfd_create.2.html
 -a always,exit -F arch=b64 -S memfd_create -k tactic_evasion_fileless
 
-# DET-004 Kernel module load/unload — T1547.006. Sources: init_module(2), delete_module(2)
+# DET-004 Kernel module load/unload — T1547.006 https://attack.mitre.org/techniques/T1547/006/ (also T1014 Rootkit)
+# init_module(2) https://man7.org/linux/man-pages/man2/init_module.2.html
+# delete_module(2) https://man7.org/linux/man-pages/man2/delete_module.2.html
 -a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k tactic_persistence_rootkit
 
-# DET-005 ptrace injection — T1055.008. Source: ptrace(2)
+# DET-005 ptrace injection — T1055.008 https://attack.mitre.org/techniques/T1055/008/
+# ptrace(2) https://man7.org/linux/man-pages/man2/ptrace.2.html
 -a always,exit -F arch=b64 -S ptrace -k tactic_evasion_injection
 
-# DET-006 eBPF program load — T1205.002 (partial). Source: bpf(2)
+# DET-006 eBPF program load — T1205.002 (partial) https://attack.mitre.org/techniques/T1205/002/
+# bpf(2) https://man7.org/linux/man-pages/man2/bpf.2.html
 -a always,exit -F arch=b64 -S bpf -k tactic_evasion_ebpf
 
-# DET-007 Audit / Laurel tampering — T1685.004. Source: auditctl(8)
+# DET-007 Audit / Laurel tampering — T1685.004 https://attack.mitre.org/techniques/T1685/004/
+# T1685.004 names /etc/audit/audit.rules and audit.conf; auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
 -w /var/log/audit/ -p wa -k tactic_evasion_tamper
 -w /var/log/laurel/ -p wa -k tactic_evasion_tamper
 -w /etc/audit/ -p wa -k tactic_evasion_tamper

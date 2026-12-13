@@ -3,22 +3,30 @@
 ## Only paths whose parent directory exists on any systemd server are here; a watch whose parent is missing
 ## fails to load. Host-specific paths (users' homes, Python, PAM, polkit, D-Bus, dispatchers, RHEL paths) are
 ## generated per host by scripts/gen-host-rules.sh into 32-persistence-host.rules.
-## A watch (-w) on a directory is recursive; on a path that does not exist yet it catches its creation (auditctl(8)).
+## A watch (-w) on a directory is recursive; on a path that does not exist yet it catches its creation.
+##   auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
 ## Order: this file sorts after 30 and before 35/40, so these keys win over the generic delete/chmod keys.
 
-# DET-033 systemd user units and runtime units — T1543.002 (timers: T1053.006). Source: systemd.unit(5)
+# DET-033 systemd user units and runtime units — T1543.002 https://attack.mitre.org/techniques/T1543/002/
+# (timers: T1053.006 https://attack.mitre.org/techniques/T1053/006/)
+# systemd.unit(5) https://man7.org/linux/man-pages/man5/systemd.unit.5.html
+# systemd.timer(5) https://man7.org/linux/man-pages/man5/systemd.timer.5.html ; Elastic part 1 https://www.elastic.co/security-labs/primer-on-persistence-mechanisms
 -w /etc/systemd/user/ -p wa -k tactic_persistence_systemd
 -w /usr/lib/systemd/user/ -p wa -k tactic_persistence_systemd
 # /run/systemd/system is written by systemd itself (auid unset); only session writes are recorded
 -a always,exit -F arch=b64 -F dir=/run/systemd/system -F perm=wa -F auid!=unset -k tactic_persistence_systemd
 
-# DET-034 systemd generators (run by systemd at boot and on daemon-reload) — T1543.002. Source: systemd.generator(7)
+# DET-034 systemd generators (run by systemd at boot and on daemon-reload) — T1543.002 https://attack.mitre.org/techniques/T1543/002/
+# systemd.generator(7) https://man7.org/linux/man-pages/man7/systemd.generator.7.html
+# Berba part 5 https://pberba.github.io/security/2022/02/07/linux-threat-hunting-for-persistence-systemd-generators/
 -w /etc/systemd/system-generators/ -p wa -k tactic_persistence_generator
 -w /etc/systemd/user-generators -p wa -k tactic_persistence_generator
 -w /usr/lib/systemd/system-generators/ -p wa -k tactic_persistence_generator
 -w /usr/lib/systemd/user-generators/ -p wa -k tactic_persistence_generator
 
-# DET-035 SysV init scripts and runlevel links — T1037 / T1037.004. Sources: Elastic part 2, Berba part 4
+# DET-035 SysV init scripts and runlevel links — T1037 https://attack.mitre.org/techniques/T1037/ / T1037.004 https://attack.mitre.org/techniques/T1037/004/
+# Elastic part 2 https://www.elastic.co/security-labs/sequel-on-persistence-mechanisms
+# Berba part 4 https://pberba.github.io/security/2022/02/06/linux-threat-hunting-for-persistence-initialization-scripts-and-shell-configuration/
 -w /etc/init.d/ -p wa -k tactic_persistence_init
 -w /etc/rc0.d/ -p wa -k tactic_persistence_init
 -w /etc/rc1.d/ -p wa -k tactic_persistence_init
@@ -29,7 +37,9 @@
 -w /etc/rc6.d/ -p wa -k tactic_persistence_init
 -w /etc/rcS.d/ -p wa -k tactic_persistence_init
 
-# DET-036 at / anacron / cron access files — T1053.002, T1053.003. Sources: at(1), anacrontab(5), crontab(1)
+# DET-036 at / anacron / cron access files — T1053.002 https://attack.mitre.org/techniques/T1053/002/ , T1053.003 https://attack.mitre.org/techniques/T1053/003/
+# at(1) https://manpages.debian.org/bookworm/at/at.1.en.html ; anacrontab(5) https://man7.org/linux/man-pages/man5/anacrontab.5.html
+# crontab(1) https://manpages.debian.org/bookworm/cron/crontab.1.en.html
 # (/var/spool/cron/, which holds crontabs and atjobs on Debian, is already watched in module 30)
 -w /etc/at.allow -p wa -k tactic_persistence_cron
 -w /etc/at.deny -p wa -k tactic_persistence_cron
@@ -37,23 +47,30 @@
 -w /etc/cron.allow -p wa -k tactic_persistence_cron
 -w /etc/cron.deny -p wa -k tactic_persistence_cron
 
-# DET-037 MOTD scripts (run as root by pam_motd at every login) — T1037 (inferred). Source: update-motd(5)
+# DET-037 MOTD scripts (run as root by pam_motd at every login) — T1037 (inferred) https://attack.mitre.org/techniques/T1037/
+# update-motd(5) https://manpages.ubuntu.com/manpages/noble/man5/update-motd.5.html ; Elastic part 2 https://www.elastic.co/security-labs/sequel-on-persistence-mechanisms
 -w /etc/update-motd.d/ -p wa -k tactic_persistence_motd
 
-# DET-038 udev rules (RUN+= executes commands on device events) — T1546.017. Source: udev(7)
+# DET-038 udev rules (RUN+= executes commands on device events) — T1546.017 https://attack.mitre.org/techniques/T1546/017/
+# udev(7) https://man7.org/linux/man-pages/man7/udev.7.html
 -w /etc/udev/rules.d/ -p wa -k tactic_persistence_udev
 -w /usr/lib/udev/rules.d/ -p wa -k tactic_persistence_udev
 -w /run/udev/rules.d/ -p wa -k tactic_persistence_udev
 
-# DET-042 Kernel module autoload configuration (modprobe.d "install" runs any shell command) — T1547.006.
-# Sources: modules-load.d(5), modprobe.d(5), modules(5). Module loading itself is DET-004 (module 20).
+# DET-042 Kernel module autoload configuration (modprobe.d "install" runs any shell command) — T1547.006
+# https://attack.mitre.org/techniques/T1547/006/
+# modules-load.d(5) https://man7.org/linux/man-pages/man5/modules-load.d.5.html
+# modprobe.d(5) https://manpages.debian.org/bookworm/kmod/modprobe.d.5.en.html ; modules(5) https://manpages.debian.org/bookworm/kmod/modules.5.en.html
+# Elastic part 3 https://www.elastic.co/security-labs/continuation-on-persistence-mechanisms . Module loading itself is DET-004 (module 20).
 -w /etc/modules -p wa -k tactic_persistence_kmod_conf
 -w /etc/modules-load.d/ -p wa -k tactic_persistence_kmod_conf
 -w /usr/lib/modules-load.d/ -p wa -k tactic_persistence_kmod_conf
 -w /etc/modprobe.d/ -p wa -k tactic_persistence_kmod_conf
 -w /usr/lib/modprobe.d/ -p wa -k tactic_persistence_kmod_conf
 
-# DET-043 Shell and login environment — T1546.004. Sources: bash(1), pam_env(8); zsh files from T1546.004
+# DET-043 Shell and login environment — T1546.004 https://attack.mitre.org/techniques/T1546/004/ (names the zsh files)
+# bash(1) https://man7.org/linux/man-pages/man1/bash.1.html ; Debian bash(1) https://manpages.debian.org/bookworm/bash/bash.1.en.html
+# pam_env(8) https://man7.org/linux/man-pages/man8/pam_env.8.html
 -w /etc/bash.bashrc -p wa -k tactic_persistence_shell
 -w /etc/bash.bash_logout -p wa -k tactic_persistence_shell
 -w /etc/bashrc -p wa -k tactic_persistence_shell
@@ -79,26 +96,32 @@
 -w /etc/skel/ -p wa -k tactic_persistence_shell
 
 # DET-020 (extended) Login shells list: making /usr/sbin/nologin a valid shell enables system-user backdoors
-# (Elastic part 3, "System User Backdoors")
+# Elastic part 3 "System User Backdoors" https://www.elastic.co/security-labs/continuation-on-persistence-mechanisms
 -w /etc/shells -p wa -k tactic_persistence_account
 
-# DET-050 Boot chain: GRUB configuration, initramfs-tools hooks/scripts, /boot — T1542 (inferred).
-# Sources: GNU GRUB manual "Simple configuration", initramfs-tools(7), Elastic part 5
+# DET-050 Boot chain: GRUB configuration, initramfs-tools hooks/scripts, /boot — T1542 (inferred) https://attack.mitre.org/techniques/T1542/
+# GNU GRUB manual https://www.gnu.org/software/grub/manual/grub/html_node/Simple-configuration.html
+# initramfs-tools(7) https://manpages.debian.org/bookworm/initramfs-tools-core/initramfs-tools.7.en.html
+# Elastic part 5 https://www.elastic.co/security-labs/the-grand-finale-on-linux-persistence
 -w /etc/default/grub -p wa -k tactic_persistence_boot
 -w /etc/default/grub.d/ -p wa -k tactic_persistence_boot
 -w /etc/grub.d/ -p wa -k tactic_persistence_boot
 -w /etc/initramfs-tools/ -p wa -k tactic_persistence_boot
 -w /boot/ -p wa -k tactic_persistence_boot
 
-# DET-051 System binary replacement — T1554. Sessions only (package installs from a session are labeled
+# DET-051 System binary replacement — T1554 https://attack.mitre.org/techniques/T1554/ . Elastic part 2 https://www.elastic.co/security-labs/sequel-on-persistence-mechanisms
+# Sessions only (package installs from a session are labeled
 # software_mgmt by Laurel). perm=w (not a): chmod/SUID on these files must reach module 40 (tactic_privesc_perm).
 -a always,exit -F arch=b64 -F dir=/usr/bin -F perm=w -F auid!=unset -k tactic_persistence_binary
 -a always,exit -F arch=b64 -F dir=/usr/sbin -F perm=w -F auid!=unset -k tactic_persistence_binary
 -a always,exit -F arch=b64 -F dir=/usr/local/bin -F perm=w -F auid!=unset -k tactic_persistence_binary
 -a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=w -F auid!=unset -k tactic_persistence_binary
 
-# DET-052 File capabilities (setcap writes the security.capability xattr) — T1548. Sources: capabilities(7),
-# xattr(7), Neo23x0 perm_mod rule, Elastic part 2 "process capabilities"
+# DET-052 File capabilities (setcap writes the security.capability xattr) — T1548 https://attack.mitre.org/techniques/T1548/
+# Also every other xattr change: ACLs via setfacl (system.posix_acl_*) — T1222.002 https://attack.mitre.org/techniques/T1222/002/
+# and payloads hidden in xattrs — T1564.014 https://attack.mitre.org/techniques/T1564/014/
+# capabilities(7) https://man7.org/linux/man-pages/man7/capabilities.7.html ; xattr(7) https://man7.org/linux/man-pages/man7/xattr.7.html
+# Neo23x0 perm_mod https://github.com/Neo23x0/auditd/blob/master/audit.rules ; Elastic part 2 https://www.elastic.co/security-labs/sequel-on-persistence-mechanisms
 # Lab: the per-user systemd manager runs with the user's auid and removes xattrs on cgroupfs every time a user
 # service restarts (572 events in 10 minutes). cgroupfs holds no executables, so it is excluded first.
 -a never,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F dir=/sys/fs/cgroup

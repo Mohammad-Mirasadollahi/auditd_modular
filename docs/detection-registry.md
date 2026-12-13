@@ -108,7 +108,7 @@ DET-017 and DET-027.
 | DET-009 | io_uring use | `tactic_evasion_iouring` / 25 | none found | io_uring_setup(2) | Lab tested (#16), telemetry only | No ATT&CK technique describes io_uring audit evasion. Hunting telemetry, not an alert. |
 | DET-010 | Named pipe / device node | `tactic_execution_pipe` / 25 | [T1559](https://attack.mitre.org/techniques/T1559/) Inter-Process Communication | mknod(2), mkfifo(3) | Lab tested (#6) | Partial fit. `mkfifo` calls `mknodat` (strace). |
 | DET-011 | Namespace manipulation | `tactic_privesc_namespace` / 25 | [T1611](https://attack.mitre.org/techniques/T1611/) Escape to Host | unshare(2), setns(2) | Lab tested (#17) | T1611 names `unshare`; setns is not named. |
-| DET-012 | Mount manipulation | `tactic_evasion_mount` / 25 | [T1611](https://attack.mitre.org/techniques/T1611/) Escape to Host | mount(2), move_mount(2), umount(2) | Lab tested (#18) | |
+| DET-012 | Mount manipulation | `tactic_evasion_mount` / 25 | [T1611](https://attack.mitre.org/techniques/T1611/) Escape to Host; [T1564.013](https://attack.mitre.org/techniques/T1564/013/) Bind Mounts (hiding `/proc/<pid>`, per its description) | mount(2), move_mount(2), umount(2) | Lab tested (#18) | |
 | DET-013 | Raw memory/disk read | `tactic_cred_raw_mem`, `tactic_cred_raw_disk` / 25 | none (T1006 is not a Linux technique) | S-AUDITCTL | Lab tested (#19), telemetry only | Disk device names are host-specific (`/dev/sda`, `/dev/nvme0n1`, ...). |
 | DET-014 | Process kill (SIGKILL/SIGTERM) | `tactic_evasion_kill` / 25 | [T1685](https://attack.mitre.org/techniques/T1685/) Disable or Modify Tools | kill(2), tkill(2) (incl. tgkill) | Lab tested (#20) | The signal is argument `a1` for kill/tkill and `a2` for tgkill (confirmed with real events). |
 | DET-015 | systemd/init persistence | `tactic_persistence_systemd`, `tactic_persistence_init` / 30 | [T1543.002](https://attack.mitre.org/techniques/T1543/002/) Systemd Service | S-AUDITCTL | Lab tested (#21) | `/etc/rc.local` maps to [T1037.004](https://attack.mitre.org/techniques/T1037/004/) RC Scripts (description names `rc.local`, M-STIX). |
@@ -123,7 +123,7 @@ DET-017 and DET-027.
 | DET-024 | Log wipe | `tactic_evasion_log_wipe` / 35 | [T1685.006](https://attack.mitre.org/techniques/T1685/006/) | S-AUDITCTL (`dir`), open(2) (`O_TRUNC`) | Lab tested (#29 #30) | Covers delete, truncate and `> file` (open with `O_TRUNC`) under `/var/log`. |
 | DET-025 | shadow/gshadow access | `tactic_cred_access` / 40 | [T1003.008](https://attack.mitre.org/techniques/T1003/008/) /etc/passwd and /etc/shadow | S-AUDITCTL | Lab tested (#31) | |
 | DET-026 | sudoers modification | `tactic_privesc_sudo` / 40 | [T1548.003](https://attack.mitre.org/techniques/T1548/003/) Sudo and Sudo Caching | sudoers(5) | Lab tested (#32) | |
-| DET-027 | Permission change (chmod/SUID) | `tactic_privesc_perm` / 40 | [T1548.001](https://attack.mitre.org/techniques/T1548/001/) Setuid and Setgid | chmod(2) | Lab tested (#33) | `fchmodat2` is audited by number (452 on x86_64) because auditd 3.1.2 does not know its name. |
+| DET-027 | Permission change (chmod/SUID) | `tactic_privesc_perm` / 40 | [T1548.001](https://attack.mitre.org/techniques/T1548/001/) Setuid and Setgid; [T1222.002](https://attack.mitre.org/techniques/T1222/002/) (names chmod) | chmod(2) | Lab tested (#33) | `fchmodat2` is audited by number (452 on x86_64) because auditd 3.1.2 does not know its name. |
 | DET-028 | UID/GID change | `tactic_privesc_uid` / 40 | [T1548](https://attack.mitre.org/techniques/T1548/) Abuse Elevation Control Mechanism | setuid(2), setreuid(2), setresuid(2) | Lab tested (#34) | |
 | DET-029 | Outbound connection | `tactic_c2_network_out` / 50 | [T1071](https://attack.mitre.org/techniques/T1071/) Application Layer Protocol | connect(2), S-AUDITCTL (`saddr_fam`) | Lab tested (#5) | No success filter: non-blocking connects return EINPROGRESS. |
 | DET-030 | Listening port (bind) | `tactic_c2_network_bind` / 50 | [T1571](https://attack.mitre.org/techniques/T1571/) Non-Standard Port | bind(2) | Lab tested (#5) | Moderate fit. |
@@ -155,7 +155,7 @@ per-user files). Lab-tested with acceptance tests #36–#42 (22/22 pass, full re
 | DET-049 | Network dispatcher scripts | `tactic_persistence_netdispatch` / 32 | none found (telemetry) | NetworkManager-dispatcher(8), networkd-dispatcher(8) | E5, PANIX (network_manager) | Lab tested (#40) | No ATT&CK technique (M-STIX). networkd-dispatcher (used on Ubuntu servers) is the systemd-networkd equivalent; it is an inferred addition. |
 | DET-050 | Boot chain: GRUB, initramfs, dracut, /boot | `tactic_persistence_boot` / 31, 32 | [T1542](https://attack.mitre.org/techniques/T1542/) Pre-OS Boot (inferred) | GNU GRUB manual, initramfs-tools(7) | E5, PANIX (grub, initramfs), S-NEO (`/boot` writes) | Lab tested (#38) | T1542 does not name GRUB or initramfs; mapping follows E5. Kernel updates write here (labeled `software_mgmt`). |
 | DET-051 | System binary replacement | `tactic_persistence_binary` / 31 | [T1554](https://attack.mitre.org/techniques/T1554/) Compromise Host Software Binary | S-AUDITCTL (`dir`, `perm`) | E2, PANIX (system_binary_backdoor), S-NEO (`/usr` writes) | Lab tested (#39) | Session writes to `/usr/{,local/}{bin,sbin}`. `perm=w` only, so chmod/SUID still reaches DET-027. |
-| DET-052 | File capabilities (setcap) | `tactic_persistence_capability` / 31 | [T1548](https://attack.mitre.org/techniques/T1548/) (inferred) | capabilities(7), setxattr(2) | E2, PANIX (cap_backdoor), S-NEO (perm_mod) | Lab tested (#39) | T1548's description does not mention capabilities (M-STIX); mapping follows E2. All session xattr writes are recorded; the SIEM should alert on `security.capability`. Lab: the per-user systemd manager removes xattrs on cgroupfs at every user-service restart (572 events in 10 min); `/sys/fs/cgroup` is excluded with a `never` rule (takes effect after the next reboot). |
+| DET-052 | File capabilities and other xattrs (setcap, setfacl, hidden data) | `tactic_persistence_capability` / 31 | [T1548](https://attack.mitre.org/techniques/T1548/) (inferred); [T1222.002](https://attack.mitre.org/techniques/T1222/002/) (ACLs, `system.posix_acl_*`); [T1564.014](https://attack.mitre.org/techniques/T1564/014/) Extended Attributes | capabilities(7), xattr(7), setxattr(2) | E2, PANIX (cap_backdoor), S-NEO (perm_mod) | Lab tested (#39) | T1548's description does not mention capabilities (M-STIX); mapping follows E2. All session xattr writes are recorded; the SIEM should alert on `security.capability`. Lab: the per-user systemd manager removes xattrs on cgroupfs at every user-service restart (572 events in 10 min); `/sys/fs/cgroup` is excluded with a `never` rule (takes effect after the next reboot). |
 | DET-053 | Web roots | `tactic_persistence_webshell` / 32 | [T1505.003](https://attack.mitre.org/techniques/T1505/003/) Web Shell | S-AUDITCTL | B1, E3, PANIX (web_shell) | Sources verified | Generated only if `/var/www` exists; other web roots must be added per role. |
 
 Also added in module 31 for existing entries: `/etc/shells` (DET-020; E3 "System User Backdoors"), `/etc/skel` (DET-043).
@@ -166,8 +166,90 @@ Not covered, by design:
 - **Kernel module files in `/usr/lib/modules`**: loading is caught by DET-004 instead.
 - **Upstart** (`/etc/init/`, E2): obsolete.
 
+### Defense evasion extension (modules 05, 26, 45 and 32)
+ATT&CK v20.1 has no single Defense Evasion tactic: the techniques are under **TA0005 Stealth** and **TA0112 Defense
+Impairment**. All Linux techniques of both tactics (98, from M-STIX) were reviewed; this section adds what auditd
+can see as a syscall or file event. Lab-tested on the main server (Ubuntu 26.04, kernel 7.0, auditd 4.1.2):
+acceptance tests #43–#53, 79/79 with the full regression; no system noise on the new keys in the first 8.6 minutes.
+
+Sources for this section (checked 2026-12-13):
+
+| ID | Source | URL |
+| :--- | :--- | :--- |
+| EL | Elastic detection-rules, Linux `defense_evasion_*` rules (71 files; the rule used is named per entry). They still use pre-v20 IDs (T1562.x, T1070.002); the mapping below is v20.1. | https://github.com/elastic/detection-rules/tree/main/rules/linux |
+| M-STIX | ATT&CK v20.1 technique descriptions | https://github.com/mitre-attack/attack-stix-data |
+| update-ca-certificates(8) | Debian CA store | https://manpages.debian.org/bookworm/ca-certificates/update-ca-certificates.8.en.html |
+| update-ca-trust(8) | RHEL CA store (`/etc/pki/ca-trust/source/anchors/`) | https://www.mankier.com/8/update-ca-trust |
+| ufw-framework(8) | ufw files (`/etc/ufw`, `/etc/default/ufw`, `user.rules`) | https://manpages.ubuntu.com/manpages/noble/man8/ufw-framework.8.html |
+| firewalld | configuration directories (`/etc/firewalld`) | https://firewalld.org/documentation/configuration/directories.html |
+| apparmor(7), apparmor_parser(8) | `/etc/apparmor.d`; apparmorfs at `/sys/kernel/security/apparmor` | https://manpages.debian.org/bookworm/apparmor/apparmor.7.en.html, https://manpages.debian.org/bookworm/apparmor/apparmor_parser.8.en.html |
+| selinux_config(5) | `/etc/selinux/config` | https://man7.org/linux/man-pages/man5/selinux_config.5.html |
+| sysctl.d(5) | `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d`, `/usr/lib/sysctl.d` | https://man7.org/linux/man-pages/man5/sysctl.d.5.html |
+| journald.conf(5), rsyslog.conf(5) | logging configuration | https://man7.org/linux/man-pages/man5/journald.conf.5.html, https://manpages.debian.org/bookworm/rsyslog/rsyslog.conf.5.en.html |
+| bash(1) | `HISTFILE`, `~/.bash_history` | https://man7.org/linux/man-pages/man1/bash.1.html |
+| doas.conf(5) | `/etc/doas.conf` | https://manpages.debian.org/bookworm/opendoas/doas.conf.5.en.html |
+| chown(2) | ownership syscalls | https://man7.org/linux/man-pages/man2/chown.2.html |
+| ioctl_iflags(2), chattr(1) | `FS_IOC_SETFLAGS`, `FS_IMMUTABLE_FL` | https://man7.org/linux/man-pages/man2/ioctl_iflags.2.html, https://man7.org/linux/man-pages/man1/chattr.1.html |
+| socket(7) | `SO_ATTACH_FILTER`, `SO_ATTACH_BPF` | https://man7.org/linux/man-pages/man7/socket.7.html |
+| syslog(2), dmesg(1) | `SYSLOG_ACTION_READ_CLEAR (4)`, `SYSLOG_ACTION_CLEAR (5)` | https://man7.org/linux/man-pages/man2/syslog.2.html, https://man7.org/linux/man-pages/man1/dmesg.1.html |
+| PR_SET_NAME(2const) | process name (`comm`) | https://man7.org/linux/man-pages/man2/PR_SET_NAME.2const.html |
+| open(2) | `O_TMPFILE` | https://man7.org/linux/man-pages/man2/open.2.html |
+
+Constants were read from the lab host's kernel headers: `FS_IOC_SETFLAGS` 0x40086602, `SO_ATTACH_FILTER` 26,
+`SO_ATTACH_BPF` 50, `SOL_SOCKET` 1, `PR_SET_NAME` 15, `__O_TMPFILE` 0x400000.
+
+| ID | Name | Key / module | MITRE (v20.1) | Technical sources | Threat references | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| DET-054 | Execution from `/tmp`, `/var/tmp`, `/dev/shm` | `tactic_execution_tmp` / 05 | [T1027.011](https://attack.mitre.org/techniques/T1027/011/) Fileless Storage (names `/dev/shm`; `/tmp`, `/var/tmp` inferred) | S-AUDITCTL (`dir`) | EL "Process Execution Followed by Self-Deletion" | Lab tested (#43) | Sorts before module 10 and replaces `tactic_execution` for these execs (search the key prefix `tactic_execution`). One key per rule: Laurel writes several keys as one string `a%01b` (lab). |
+| DET-055 | Root certificate stores | `tactic_evasion_root_cert` / 26, 32 | [T1553.004](https://attack.mitre.org/techniques/T1553/004/) Install Root Certificate | update-ca-certificates(8), update-ca-trust(8) | EL "Root Certificate Installation", "SSL Certificate Deletion" | Lab tested (#44) | `/etc/ssl/certs` changes on every CA package update (labeled `software_mgmt`). |
+| DET-056 | Firewall configuration and rule changes | `tactic_evasion_firewall` / 32; kernel `NETFILTER_CFG` | [T1686](https://attack.mitre.org/techniques/T1686/) Disable or Modify System Firewall | ufw-framework(8), firewalld directories; `/etc/nftables.conf` read by `nftables.service` (verified on the lab host); `/etc/iptables` (iptables-persistent, inferred) | EL "Linux UFW Configuration File Modification", "Attempt to Disable IPTables or Firewall" | Lab tested (#51, #52) | The kernel writes a `NETFILTER_CFG` record for every nftables/iptables table change **without any rule** (no key; table, family, op, comm). The SIEM should alert on it. |
+| DET-057 | Mandatory access control policy (AppArmor, SELinux) | `tactic_evasion_mac` / 32 | [T1685](https://attack.mitre.org/techniques/T1685/) Disable or Modify Tools | apparmor(7), apparmor_parser(8), selinux_config(5) | EL "AppArmor Policy Interface Access" (`.load`, `.replace`, `.remove`), "SELinux Configuration Creation or Renaming", "Potential Disabling of AppArmor" | Lab tested (#51) | auditd accepts watches on apparmorfs files (lab). Expect events when snap or package updates load profiles. |
+| DET-058 | Kernel parameter configuration | `tactic_evasion_sysctl` / 26 | [T1685](https://attack.mitre.org/techniques/T1685/) (inferred) | sysctl.d(5) | EL "Suspicious Kernel Feature Activity" (ASLR, ptrace_scope, sysrq...) | Lab tested (#44) | Runtime writes to `/proc/sys` cannot be watched; `sysctl -w` is in the exec event (DET-001). |
+| DET-059 | Logging configuration (journald, rsyslog) | `tactic_evasion_log_config` / 26, 32 | [T1685](https://attack.mitre.org/techniques/T1685/) (description: "logging infrastructure (e.g., syslog)") | journald.conf(5), rsyslog.conf(5) | EL "Linux Journald Service Disabled", "Attempt to Disable Syslog Service" | Lab tested (#44, #51) | Stopping the services is visible in the exec event (DET-001). |
+| DET-060 | Shell history tampering | `tactic_evasion_history` / 26 (root), 32 (users); Laurel `execve-env` | [T1070.003](https://attack.mitre.org/techniques/T1070/003/) Clear Command History; [T1690](https://attack.mitre.org/techniques/T1690/) Prevent Command History Logging | bash(1) | EL "Shell History Clearing via Environment Variables" | Lab tested (#45, #53) | Records delete, rename, link/symlink (`ln -sf /dev/null`) and `truncate`. Exported `HISTFILE`, `HISTSIZE`, `HISTFILESIZE`, `HISTCONTROL` and `HISTIGNORE` appear in every exec event's `ENV`. bash itself renames the file on `history -w` (and at exit without `histappend`); exe-based exclusions did not work on kernel 7.0 (lab). |
+| DET-061 | doas configuration | `tactic_privesc_sudo` / 26 | [T1548.003](https://attack.mitre.org/techniques/T1548/003/) | doas.conf(5) | EL "Potential Defense Evasion via Doas" | Sources verified | Not tested: doas is not installed on the lab hosts. |
+| DET-062 | Ownership changes (chown family) | `tactic_evasion_perm` / 45 | [T1222.002](https://attack.mitre.org/techniques/T1222/002/) (names chown and chmod) | chown(2) | EL "Access Control List Modification via setfacl" (ACLs: DET-052) | Lab tested (#46) | Sessions only. Package installs from a session also chown (labeled `software_mgmt`). chmod is DET-027. |
+| DET-063 | Inode flags (chattr +i / +a) | `tactic_evasion_immutable` / 45 | [T1222.002](https://attack.mitre.org/techniques/T1222/002/) | ioctl_iflags(2), chattr(1) | EL "File made Immutable by Chattr" | Lab tested (#46) | The flag value is in memory, so every flag change is recorded; the chattr argv (DET-001) shows which flag. |
+| DET-064 | Socket filters (classic BPF / eBPF on a socket) | `tactic_evasion_socket_filter` / 45 | [T1205.002](https://attack.mitre.org/techniques/T1205/002/) Socket Filters | socket(7) | T1205.002 description (backdoors activated by a filter) | Lab tested (#47) | No auid filter: implants run as daemons. DHCP clients and packet capture tools also attach filters; tune per host. |
+| DET-065 | Kernel ring buffer cleared | `tactic_evasion_log_wipe` / 45 | [T1685.006](https://attack.mitre.org/techniques/T1685/006/) | syslog(2), dmesg(1) | EL "Attempt to Clear Kernel Ring Buffer" | Lab tested (#48) | The test calls `SYSLOG_ACTION_CLEAR` as `nobody` (EPERM), so the buffer is not cleared. |
+| DET-066 | Process name change (`PR_SET_NAME`) | `tactic_evasion_proc_name` / 45 | [T1036](https://attack.mitre.org/techniques/T1036/) Masquerading (inferred) | PR_SET_NAME(2const) | EL "Potential Process Name Stomping with Prctl" (auditd `prctl`, `a0 == f`) | Lab tested (#49) | Sessions only. T1036.011 covers overwriting argv in memory, which needs no syscall and is not visible to auditd. |
+| DET-067 | Unnamed temporary files (`O_TMPFILE`) | `tactic_evasion_fileless` / 45 | [T1027.011](https://attack.mitre.org/techniques/T1027/011/) (inferred) | open(2) | EL "Potential Fileless Execution via O_TMPFILE" | Lab tested (#50) | Sessions only. Same key as memfd (DET-003). |
+
+Mappings added to existing entries: DET-012 also T1564.013 Bind Mounts; DET-027 also T1222.002; DET-052 also
+T1222.002 (ACLs via `setfacl` write `system.posix_acl_*`, xattr(7)) and T1564.014 Extended Attributes.
+Already covered before: T1620 (DET-003), T1014/T1547.006 (DET-004), T1055.008 (DET-005), T1205.002 eBPF (DET-006),
+T1685.004 (DET-007), T1055 (DET-008), T1685 kill (DET-014), T1070.006 (DET-022), T1070.004 (DET-023),
+T1685.006 (DET-024), T1574.006 (DET-017), T1542 (DET-050), T1556.003 (DET-019, DET-045).
+
+SIEM detections over the exec telemetry (DET-001, full argv and `ENV` from Laurel); auditd cannot filter on
+arguments, so these need no extra rule:
+
+| Behavior | MITRE (v20.1) | Elastic rule (EL) |
+| :--- | :--- | :--- |
+| `systemctl stop/disable/mask` of auditd, apparmor, journald, rsyslog, security agents | T1685, T1685.004 | "Attempt to Disable Auditd Service", "Potential Disabling of AppArmor", "Linux Journald Service Disabled", "Attempt to Disable Syslog Service" |
+| `setenforce 0` | T1685 | "Potential Disabling of SELinux" |
+| `ufw disable`, `iptables -F`, `nft flush ruleset` | T1686 | "Attempt to Disable IPTables or Firewall" (the change itself is also a `NETFILTER_CFG` record) |
+| `journalctl --vacuum-*`, `dmesg -C` | T1685.006 | "Attempt to Clear Logs via Journalctl", "Attempt to Clear Kernel Ring Buffer" |
+| `base64 -d`, `xxd -r`, hex/base32 payloads | T1140 | "Unusual Base64 Encoding/Decoding Activity", "Potential Hex Payload Execution via Command-Line" |
+| `bpftool prog/map/link` changes | T1014 | "BPF Program Tampering via bpftool" |
+| `mount` over `/proc/<pid>` or onto `/tmp`, `/dev/shm`, home dirs | T1564.013 | "Suspicious Path Mounted" (the syscall is DET-012) |
+| Hidden files created in `/tmp`, `/var/tmp`, `/dev/shm` | T1564.001 | "Creation of Hidden Files and Directories via CommandLine" |
+| Exec followed by deletion of the same binary | T1070.004 | "Process Execution Followed by Self-Deletion" (DET-054 + DET-023) |
+| `LD_PRELOAD` on the command line or in `ENV` | T1574.006 | "Unusual Preload Environment Variable Process Execution" |
+
+Not covered by auditd, by design:
+- **Writes to `/proc/<pid>/mem`, `/proc/<pid>/maps`** (T1055.009) and **`/proc/sys`**: procfs cannot be watched.
+- **Hidden files by name** (T1564.001): auditd cannot match file names with wildcards; use the exec query above.
+- **`> ~/.bash_history`, `history -c`, `unset HISTFILE`**: an `O_TRUNC` open is what bash does itself when saving
+  history; the others are shell builtins with no syscall.
+- **Editing `utmp`/`wtmp` in place** (T1070.007): logins write these files all the time; deletion and truncation
+  are DET-024.
+- **Argv overwrite in memory** (T1036.011), **obfuscation** (T1027.x), **sandbox and debugger checks** (T1497, T1622):
+  no distinctive syscall.
+
 ## Open items
 - DET-032 needs a SIEM implementation.
+- DET-061 (doas) has no lab test.
 - DET-036 (at/cron access files) and DET-041 (dpkg maintainer scripts) have no acceptance test yet; DET-053 is not generated on the lab host (no `/var/www`).
-- DET-052: confirm after the next reboot that the cgroupfs exclusion removes the systemd noise.
+- DET-052: the cgroupfs exclusion is confirmed on the main server (no systemd xattr events); the old lab host loads it at its next reboot.
 - DET-050: `grub-editenv` writes `/boot/grub/grubenv` at every boot (about 3 events, auid unset); expected.

@@ -42,11 +42,14 @@ spawned-by = true
 exe-hash = true
 exe-hash-size-limit = 10_000_000
 exe-hash-cache-entries = 2048
+# HIST*: exported history settings (HISTFILE=/dev/null, HISTSIZE=0...) — T1690 / DET-060. Source: Elastic "Shell
+# History Clearing via Environment Variables" (process.env_vars). Only exported variables reach child processes.
 execve-env = [
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
     "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
     "BASH_ENV", "ENV", "PROMPT_COMMAND",
-    "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"
+    "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",
+    "HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE"
 ]
 container = true
 systemd = true

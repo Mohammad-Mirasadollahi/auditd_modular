@@ -1,5 +1,8 @@
 ## 10-process-tree.rules — process execution (DET-001)
-## MITRE T1059. Sources: execve(2), laurel-audit-rules(7).
+## T1059 https://attack.mitre.org/techniques/T1059/
+## Sources: execve(2) https://man7.org/linux/man-pages/man2/execve.2.html
+##          laurel-audit-rules(7) https://github.com/threathunters-io/laurel/blob/master/man/laurel-audit-rules.7.md
+## Execs from /tmp, /var/tmp and /dev/shm are keyed tactic_execution_tmp by 05-exec-tmpdir.rules (first match wins).
 
 -a always,exit -F arch=b64 -S execve,execveat -F success=1 -k tactic_execution
 -a always,exit -F arch=b32 -S execve,execveat -F success=1 -k tactic_execution

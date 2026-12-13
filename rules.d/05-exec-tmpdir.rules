@@ -1,0 +1,17 @@
+## 05-exec-tmpdir.rules — process execution from temporary and shared-memory directories (DET-054)
+## Must sort before 10-process-tree.rules: audit uses the first matching exit rule, so these execs get
+## tactic_execution_tmp instead of tactic_execution. Search process creation as key prefix "tactic_execution".
+## One key per rule: Laurel writes several keys as one string ("a%01b"), which breaks exact key searches (lab).
+##
+## Sources:
+##   T1027.011 Fileless Storage ("/dev/shm ... mapped directly to RAM") https://attack.mitre.org/techniques/T1027/011/
+##   Elastic "Process Execution Followed by Self-Deletion" (executables in /tmp, /var/tmp, /dev/shm)
+##     https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_execution_followed_by_self_deletion.toml
+##   auditctl(8) "dir" field (recursive) https://man7.org/linux/man-pages/man8/auditctl.8.html
+
+-a always,exit -F arch=b64 -S execve,execveat -F success=1 -F dir=/tmp -k tactic_execution_tmp
+-a always,exit -F arch=b64 -S execve,execveat -F success=1 -F dir=/var/tmp -k tactic_execution_tmp
+-a always,exit -F arch=b64 -S execve,execveat -F success=1 -F dir=/dev/shm -k tactic_execution_tmp
+-a always,exit -F arch=b32 -S execve,execveat -F success=1 -F dir=/tmp -k tactic_execution_tmp
+-a always,exit -F arch=b32 -S execve,execveat -F success=1 -F dir=/var/tmp -k tactic_execution_tmp
+-a always,exit -F arch=b32 -S execve,execveat -F success=1 -F dir=/dev/shm -k tactic_execution_tmp

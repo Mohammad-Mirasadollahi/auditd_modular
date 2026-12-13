@@ -2,16 +2,22 @@
 ## Registry: DET-008..DET-014.
 ## auid!=unset = any logged-in session, root included; daemons (auid unset) are excluded.
 
-# DET-008 Cross-process memory access — T1055. Source: process_vm_readv(2)
+# DET-008 Cross-process memory access — T1055 https://attack.mitre.org/techniques/T1055/
+# process_vm_readv(2) https://man7.org/linux/man-pages/man2/process_vm_readv.2.html
 -a always,exit -F arch=b64 -S process_vm_writev,process_vm_readv -k tactic_evasion_mem_access
 
-# DET-009 io_uring use (hunting telemetry, no MITRE mapping). Source: io_uring_setup(2)
+# DET-009 io_uring use (hunting telemetry, no MITRE mapping)
+# io_uring_setup(2) https://man7.org/linux/man-pages/man2/io_uring_setup.2.html
 -a always,exit -F arch=b64 -S io_uring_setup -F auid!=unset -k tactic_evasion_iouring
 
-# DET-010 Named pipes / device nodes — T1559 (partial). mkfifo uses mknodat (verified with strace).
+# DET-010 Named pipes / device nodes — T1559 (partial) https://attack.mitre.org/techniques/T1559/
+# mknod(2) https://man7.org/linux/man-pages/man2/mknod.2.html ; mkfifo uses mknodat (verified with strace)
 -a always,exit -F arch=b64 -S mknod,mknodat -k tactic_execution_pipe
 
-# DET-011 / DET-012 Namespace and mount manipulation — T1611. Sources: unshare(2), setns(2), mount(2), move_mount(2)
+# DET-011 / DET-012 Namespace and mount manipulation — T1611 https://attack.mitre.org/techniques/T1611/
+# Mounts also cover T1564.013 Bind Mounts (hiding /proc/<pid>) https://attack.mitre.org/techniques/T1564/013/
+# unshare(2) https://man7.org/linux/man-pages/man2/unshare.2.html ; setns(2) https://man7.org/linux/man-pages/man2/setns.2.html
+# mount(2) https://man7.org/linux/man-pages/man2/mount.2.html ; move_mount(2) https://man7.org/linux/man-pages/man2/move_mount.2.html
 -a always,exit -F arch=b64 -S unshare,setns -F auid!=unset -k tactic_privesc_namespace
 -a always,exit -F arch=b64 -S mount,umount2,move_mount -F auid!=unset -k tactic_evasion_mount
 
@@ -21,7 +27,8 @@
 -w /dev/sda -p r -k tactic_cred_raw_disk
 -w /dev/sdb -p r -k tactic_cred_raw_disk
 
-# DET-014 SIGKILL / SIGTERM from sessions — T1685. Sources: kill(2), tkill(2)
+# DET-014 SIGKILL / SIGTERM from sessions — T1685 https://attack.mitre.org/techniques/T1685/
+# kill(2) https://man7.org/linux/man-pages/man2/kill.2.html ; tkill(2) https://man7.org/linux/man-pages/man2/tkill.2.html
 # kill(pid,sig) and tkill(tid,sig): signal in a1. tgkill(tgid,tid,sig): signal in a2.
 -a always,exit -F arch=b64 -S kill,tkill -F a1=9 -F auid!=unset -k tactic_evasion_kill
 -a always,exit -F arch=b64 -S kill,tkill -F a1=15 -F auid!=unset -k tactic_evasion_kill
