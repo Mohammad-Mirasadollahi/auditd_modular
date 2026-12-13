@@ -1,0 +1,27 @@
+# Lab / environment-specific files (contain internal hosts)
+inventory/
+inventory*.ini
+inventory*.yml
+hosts
+hosts.ini
+lab/
+*.local
+*.local.*
+.env
+.env.*
+
+# Output captured from test servers (reports, Laurel JSON samples)
+reports/
+captures/
+*.log
+
+# Claude Code (local instructions and settings)
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# Credentials and keys
+*.pem
+*.key
+id_rsa*
+id_ed25519*

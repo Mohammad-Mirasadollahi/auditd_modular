@@ -1,0 +1,200 @@
+# Auditd-Modular
+
+Behavior-based (TTP-focused) telemetry for Linux servers, built on **auditd + [Laurel](https://github.com/threathunters-io/laurel)**,
+in the modular spirit of [sysmon-modular](https://github.com/olafhartong/sysmon-modular).
+
+Rules target what an attacker has to do (execute from a service, persist, escalate, tamper, talk to C2),
+not specific exploits. Each rule module maps to MITRE ATT&CK techniques, and every detection is listed with its
+sources and test status in the [detection registry](docs/detection-registry.md).
+
+```
+kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laurel/audit.log (one JSON line per event) ──▶ your SIEM
+                  rules.d/*.rules         process tree, labels, exe hash, decoded argv
+```
+
+## Requirements
+
+| Item | Version / note |
+| :--- | :--- |
+| Linux | x86_64 with systemd. Tested on Ubuntu 24.04 (kernel 6.8) and Ubuntu 26.04 (kernel 7.0) |
+| auditd | 3.1 or newer from the distribution (tested 3.1.2 and 4.1.2) |
+| Laurel | v0.8.2 ([release](https://github.com/threathunters-io/laurel/releases/tag/v0.8.2)) |
+| python3 | used by the host rule generator and the acceptance tests |
+| Access | root on the server |
+
+The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures need review first.
+
+## Installation
+
+All commands run **on the server as root**. Steps 1–6 leave the rules unlocked, so mistakes can be corrected
+without a reboot. Lock the rules (step 8) only after tuning.
+
+### 1. Get the repository
+
+```sh
+cd /opt
+git clone https://github.com/Mohammad-Mirasadollahi/auditd_modular.git auditd-modular
+cd /opt/auditd-modular
+```
+
+The repository uses Git's SHA-256 object format; if your Git is too old to clone it, download the ZIP from GitHub
+instead. Optional, but recommended: `sh scripts/discover.sh` prints a read-only summary of the host (kernel, auditd,
+NSS, AppArmor/SELinux, services, disks) that the next steps refer to.
+
+### 2. Install auditd
+
+```sh
+apt-get install -y auditd          # Debian / Ubuntu
+# dnf install -y audit             # RHEL / Fedora
+```
+
+### 3. Install Laurel
+
+Pick the build: use **glibc** if `/etc/nsswitch.conf` lists `systemd`, `sss` or `ldap` for `passwd`/`group`
+(Ubuntu does), otherwise the static **musl** build is fine. Verify the SHA-256 against the digest shown on the
+release page.
+
+```sh
+cd /tmp
+curl -fsSLO https://github.com/threathunters-io/laurel/releases/download/v0.8.2/laurel-0.8.2-x86_64-glibc.tar.gz
+echo "c9b495acf67e9941760b24308145b513b2ee2a0a5bfe0a5bd70d5133c27c6e6c  laurel-0.8.2-x86_64-glibc.tar.gz" | sha256sum -c
+tar -xzf laurel-0.8.2-x86_64-glibc.tar.gz
+install -m 0755 laurel-0.8.2-x86_64-glibc/bin/laurel /usr/local/sbin/laurel
+useradd --system --home-dir /var/log/laurel --create-home _laurel
+laurel --version
+```
+
+### 4. Prepare the host
+
+```sh
+# The distribution's default rules contain -D and would load after our 00-base; move them away
+mkdir -p /root/auditd-modular-backup/distro-default
+mv /etc/audit/rules.d/audit.rules /root/auditd-modular-backup/distro-default/ 2>/dev/null || true
+```
+
+Check the host-specific values before deploying:
+- `rules.d/25-evasion-advanced.rules` watches raw reads of `/dev/sda` and `/dev/sdb`; change them to your disks
+  (`lsblk -d`), for example `/dev/vda` or `/dev/nvme0n1`.
+- `laurel/config.toml` labels known services (`label-exe`); add the ones this server runs.
+
+### 5. Deploy
+
+`deploy.sh` is a **dry run** unless `--apply` is given, and backs up every file it replaces to
+`/root/auditd-modular-backup/<timestamp>/`.
+
+```sh
+cd /opt/auditd-modular
+sh scripts/deploy.sh --laurel --auditd-conf --host-rules            # dry run: shows what would change
+sh scripts/deploy.sh --laurel --auditd-conf --host-rules --apply    # all modules except 99 (the lock)
+systemctl restart auditd                                            # starts Laurel with its config
+```
+
+`--host-rules` runs `scripts/gen-host-rules.sh`, which writes `32-persistence-host.rules` for this host's users and
+installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
+modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.
+
+### 6. Verify
+
+```sh
+auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
+auditctl -l | wc -l                              # number of loaded rules
+sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
+sh tests/acceptance/run.sh $(seq 1 42)           # run from an SSH session (the tests need a login auid)
+tail -n 1 /var/log/laurel/audit.log              # one JSON event
+```
+
+The tests are non-destructive: they use invalid arguments, their own temporary files, and dot-files that the target
+programs ignore. Matching events are saved to `captures/` (not tracked by git).
+
+### 7. Tune
+
+Collect noise for a few days of normal workload, then tune with Laurel labels and filters first:
+
+```sh
+sh scripts/noise-install.sh          # hourly summary → /var/lib/auditd-modular/noise/
+sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, argv and path
+```
+
+Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
+commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
+
+### 8. Lock
+
+```sh
+sh scripts/deploy.sh --rules 99 --apply   # -e 2: rules become immutable until reboot
+reboot
+auditctl -s | grep enabled                # after reboot: enabled 2
+```
+
+Once locked, rule changes take effect **only after a reboot**; Laurel-only changes need `systemctl restart auditd`.
+
+### Roll back
+
+```sh
+sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/
+```
+
+Unlocked, the rollback is immediate; locked (`enabled 2`), reboot to apply it.
+
+### From a Windows workstation
+
+`scripts/remote.ps1` copies the repository to `/root/auditd-modular` on a host over SSH (normalizing line endings)
+and runs one script there:
+
+```powershell
+.\scripts\remote.ps1 -TargetHost <host> -Script scripts/deploy.sh -Arguments '--laurel --auditd-conf --host-rules'
+.\scripts\remote.ps1 -TargetHost <host> -Script scripts/health.sh
+```
+
+## Rule modules
+
+| File | Covers |
+| :--- | :--- |
+| `00-base.rules` | Buffer, failure mode, error handling |
+| `10-process-tree.rules` | `execve`/`execveat` |
+| `11-fork-tracking.rules` | fork/clone for Laurel's process tree (dropped by Laurel) |
+| `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit tampering |
+| `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill |
+| `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles |
+| `31-persistence-extended.rules` | generators, user units, init.d, at/anacron, MOTD, udev, module autoload, boot chain, binaries, capabilities |
+| `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks |
+| `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
+| `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
+| `50-network-c2.rules` | outbound connect, bind, raw sockets |
+| `99-finalize.rules` | `-e 2` lock (deploy last, after tuning) |
+
+Every event carries its rule key (for example `tactic_persistence_systemd`) in `SYSCALL.key`; the registry maps each
+key to its detection, MITRE technique and sources.
+
+## Layout
+
+| Path | Content |
+| :--- | :--- |
+| `rules.d/` | auditd rule modules, loaded in numeric order by `augenrules` |
+| `laurel/config.toml` | Laurel enrichment, labels and filters (Laurel v0.8.2) |
+| `auditd/` | auditd plugin file for Laurel and the `auditd.conf` keys to set |
+| `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
+| `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
+| `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
+| `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
+| `scripts/rollback.sh` | Disable Laurel and remove this project's rules |
+| `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
+| `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
+| `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |
+| `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |
+| `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
+| `tests/acceptance/run.sh` | Non-destructive acceptance tests |
+
+## Documentation
+
+| Document | Content |
+| :--- | :--- |
+| [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
+| [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
+| [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, lock and roll back in detail |
+
+Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
+
+## License
+
+[Apache License 2.0](LICENSE)

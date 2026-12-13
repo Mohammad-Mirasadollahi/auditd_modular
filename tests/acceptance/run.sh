@@ -1,0 +1,194 @@
+#!/bin/sh
+# Acceptance tests (docs/operations.md). Run ON the server as root from an SSH session (auid must be set).
+# Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
+# Matching JSON lines are saved under captures/ for the detection registry.
+#
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: all)
+set -u
+
+LOG=/var/log/laurel/audit.log
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+CAP="$REPO/captures"; mkdir -p "$CAP"
+TAG="acc$(date +%s)$$"
+PASS=0; FAIL=0
+
+[ -f "$LOG" ] || { echo "no $LOG — is Laurel running?" >&2; exit 1; }
+# Fresh capture files for the tests in this run
+for n in ${*:-1 2 3 4 5 6 7 8 9}; do rm -f "$CAP"/DET-*-test"$n".json; done
+start_line=$(wc -l < "$LOG")
+
+new_lines() { sleep 3; tail -n +"$((start_line + 1))" "$LOG"; }
+
+# check <test-id> <det-id> <key> <pattern>: pass if a new line contains both key and pattern.
+# Patterns are passed to grep through files (-f), so the audited grep command line does not contain
+# them and cannot match itself; grep's own events are also excluded.
+check() {
+  t=$1; det=$2; key=$3; pat=$4
+  kf=$(mktemp); pf=$(mktemp)
+  printf '"%s"\n' "$key" > "$kf"; printf '%s\n' "$pat" > "$pf"
+  out=$(new_lines | grep -F -f "$kf" | grep -F -f "$pf" | grep -vF '"comm":"grep"')
+  rm -f "$kf" "$pf"
+  if [ -n "$out" ]; then
+    echo "PASS  #$t $det key=$key"
+    # Append: a test may check several keys/patterns; overwriting lost earlier samples
+    echo "$out" >> "$CAP/$det-test$t.json"; PASS=$((PASS + 1))
+  else
+    echo "FAIL  #$t $det key=$key pattern=$pat"; FAIL=$((FAIL + 1))
+  fi
+}
+
+t1() { bash -c "sh -c 'id >/dev/null; : $TAG-t1'"; check 1 DET-001 tactic_execution "$TAG-t1"
+       f="$CAP/DET-001-test1.json"; [ -f "$f" ] && { echo "INFO  #1 parent links:"; grep -o '"SPAWNED_BY":{[^}]*}' "$f" | sed 's/^/        /'; }; }
+t2() { sh -c ": $TAG-t2"; check 2 DET-001 tactic_execution "$TAG-t2"
+       f="$CAP/DET-001-test2.json"
+       if [ -f "$f" ] && grep -q '"LABELS":\[[^]]*"remote_ssh"' "$f"; then echo "PASS  #2 SYSCALL.LABELS contains remote_ssh (inherited from sshd)"
+       else echo "FAIL  #2 remote_ssh label not found in SYSCALL.LABELS"; FAIL=$((FAIL + 1)); fi; }
+t3() { f=/tmp/$TAG-t3; touch "$f"; touch -t 202001010000 "$f"; rm -f "$f"; check 3 DET-022 tactic_evasion_timestomp "$TAG-t3"; }
+t4() { f=/tmp/$TAG-t4; echo x > "$f"; truncate -s 0 "$f"; rm -f "$f"
+       check 4 DET-023 tactic_evasion_file_truncate "$TAG-t4"; check 4 DET-023 tactic_evasion_file_delete "$TAG-t4"; }
+t5() { python3 -m http.server 18888 --bind 0.0.0.0 >/dev/null 2>&1 & p=$!; sleep 2; kill "$p" 2>/dev/null
+       curl -s -m 3 -o /dev/null http://1.1.1.1 || true
+       check 5 DET-030 tactic_c2_network_bind 18888; check 5 DET-029 tactic_c2_network_out 1.1.1.1; }
+t6() { f=/tmp/$TAG-t6; mkfifo "$f"; rm -f "$f"; check 6 DET-010 tactic_execution_pipe "$TAG-t6"; }
+# Laurel reads the environment from the live process (inferred from lab behavior): a process that exits
+# within ~1 ms can lose ENV (2/40 misses for /bin/true, 0/40 for sleep 0.2). The test uses a 0.5 s process.
+t7() { LD_PRELOAD=/nonexistent-$TAG-t7 /bin/sleep 0.5 2>/dev/null; check 7 DET-001 tactic_execution "nonexistent-$TAG-t7"; }
+t8() { pkill -HUP auditd; sleep 2; [ -f /var/log/laurel/state ] && echo "PASS  #8 state file present" || echo "FAIL  #8 no state file"
+       pgrep -x laurel >/dev/null && echo "PASS  #8 laurel running after HUP" || echo "FAIL  #8 laurel not running"; }
+t9() { lost=$(auditctl -s | awk '$1=="lost"{print $2}'); en=$(auditctl -s | awk '$1=="enabled"{print $2}')
+       echo "INFO  #9 enabled=$en lost=$lost"; [ "$lost" = "0" ] && echo "PASS  #9 lost=0" || echo "FAIL  #9 lost=$lost"; }
+
+# ---- Module 20. Syscalls are called with invalid arguments so they fail harmlessly
+# (nothing is loaded, traced or created); failed calls are still audited (no success filter).
+# Syscall numbers are looked up with ausyscall, not hardcoded. The tag is the FIRST line of the python
+# code: the kernel truncates PROCTITLE to 128 bytes, so a tag at the end is cut off (found in testing).
+pysys() { # pysys <tag> <python statements using nr(name) and libc>
+  python3 -c "# $1
+import ctypes, os, subprocess
+libc = ctypes.CDLL(None, use_errno=True)
+nr = lambda n: int(subprocess.check_output(['ausyscall', 'x86_64', n, '--exact']).split()[0])
+$2"
+}
+t10() { pysys "$TAG-t10" "os.close(os.memfd_create('acc'))"; check 10 DET-003 tactic_evasion_fileless "$TAG-t10"; }
+t11() { pysys "$TAG-t11" "libc.syscall(nr('finit_module'), -1, b'', 0); libc.syscall(nr('delete_module'), b'acc_no_such_module', 0)"
+        check 11 DET-004 tactic_persistence_rootkit "$TAG-t11"; }
+t12() { pysys "$TAG-t12" "libc.syscall(nr('ptrace'), 16, 999999999, 0, 0)"; check 12 DET-005 tactic_evasion_injection "$TAG-t12"; }
+t13() { pysys "$TAG-t13" "libc.syscall(nr('bpf'), 9999, 0, 0)"; check 13 DET-006 tactic_evasion_ebpf "$TAG-t13"; }
+t14() { f=/etc/laurel/.$TAG-t14; touch "$f"; rm -f "$f"; check 14 DET-007 tactic_evasion_tamper "$TAG-t14"; }
+
+# ---- Module 25. Same approach: invalid arguments or no-op calls.
+t15() { pysys "$TAG-t15" "import ctypes as c; libc.syscall(nr('process_vm_readv'), 999999999, None, 0, None, 0, 0)"
+        check 15 DET-008 tactic_evasion_mem_access "$TAG-t15"; }
+t16() { pysys "$TAG-t16" "libc.syscall(nr('io_uring_setup'), 0, None)"; check 16 DET-009 tactic_evasion_iouring "$TAG-t16"; }
+# unshare(0) changes nothing; setns(-1, 0) fails with EBADF
+t17() { pysys "$TAG-t17" "libc.syscall(nr('unshare'), 0); libc.syscall(nr('setns'), -1, 0)"
+        check 17 DET-011 tactic_privesc_namespace "$TAG-t17"; }
+# mount/umount2 on a path that does not exist fail with ENOENT
+t18() { pysys "$TAG-t18" "libc.mount(b'none', b'/nonexistent-acc', b'tmpfs', 0, None); libc.umount2(b'/nonexistent-acc', 0)"
+        check 18 DET-012 tactic_evasion_mount "$TAG-t18"; }
+# Opening the device is enough for the watch; count=0 reads nothing from /dev/mem, 1 sector from the disk
+# Opens through python, not a renamed copy of dd/chmod/head: uutils coreutils (Ubuntu 26.04+) is one multicall
+# binary that picks the tool from argv[0], so a renamed copy fails with "unknown program" before any syscall.
+# The watch records the open even when it fails (EPERM on /dev/mem). Disk: first sd/vd/nvme disk watched in 25.
+t19() { d=$(for x in /dev/sda /dev/vda /dev/nvme0n1; do [ -b "$x" ] && { echo "$x"; break; }; done)
+        pysys "$TAG-t19" "
+for p in ('/dev/mem', '$d'):
+    try: os.close(os.open(p, os.O_RDONLY))
+    except OSError: pass"
+        check 19 DET-013 tactic_cred_raw_mem "$TAG-t19"; check 19 DET-013 tactic_cred_raw_disk "$TAG-t19"; }
+# SIGTERM via kill (a1=15) and via tgkill (a2=15) to our own sleep processes
+t20() { sleep 30 & p=$!; sh -c "kill -TERM $p; : $TAG-t20a"; wait "$p" 2>/dev/null
+        sleep 30 & p=$!; pysys "$TAG-t20b" "libc.syscall(nr('tgkill'), $p, $p, 15)"; wait "$p" 2>/dev/null
+        check 20 DET-014 tactic_evasion_kill "$TAG-t20a"; check 20 DET-014 tactic_evasion_kill "$TAG-t20b"; }
+
+# ---- Module 30. Create and immediately remove a dot-file in each watched directory.
+# Dot-files without the consumer's suffix are ignored by systemd, cron, ld.so, sshd (Include *.conf),
+# PAM and profile.d (*.sh), so nothing is ever loaded. /etc/rc.local and /etc/ld.so.preload are NOT
+# touched (creating them could change boot or every process); their watches are covered by the same rule type.
+touch_rm() { f="$1/.$TAG-$2"; touch "$f"; rm -f "$f"; }
+t21() { touch_rm /etc/systemd/system t21; touch_rm /usr/lib/systemd/system t21u
+        check 21 DET-015 tactic_persistence_systemd "$TAG-t21"; check 21 DET-015 tactic_persistence_systemd "$TAG-t21u"; }
+t22() { touch_rm /etc/cron.d t22; check 22 DET-016 tactic_persistence_cron "$TAG-t22"; }
+t23() { touch_rm /etc/ld.so.conf.d t23; check 23 DET-017 tactic_persistence_ldpreload "$TAG-t23"; }
+t24() { touch_rm /etc/ssh/sshd_config.d t24; check 24 DET-018 tactic_persistence_ssh "$TAG-t24"; }
+t25() { touch_rm /etc/pam.d t25; check 25 DET-019 tactic_persistence_pam "$TAG-t25"; }
+# No-op chmod (same mode) = attribute change on /etc/passwd without changing it; tagged copy of chmod
+t26() { pysys "$TAG-t26" "os.chmod('/etc/passwd', os.stat('/etc/passwd').st_mode & 0o7777)"
+        check 26 DET-020 tactic_persistence_account "$TAG-t26"; }
+t27() { touch_rm /etc/profile.d t27; check 27 DET-021 tactic_persistence_shell "$TAG-t27"; }
+# Package manager label: Laurel label-exe sets SYSCALL.LABELS "software_mgmt" on dpkg's exec event
+t28() { dpkg --version >/dev/null
+        pf=$(mktemp); echo '"exe":"/usr/bin/dpkg"' > "$pf"
+        new_lines | grep -F -f "$pf" | grep -vF '"comm":"grep"' | grep -q '"LABELS":\[[^]]*"software_mgmt"' \
+          && { echo "PASS  #28 dpkg exec labeled software_mgmt"; PASS=$((PASS + 1)); } \
+          || { echo "FAIL  #28 software_mgmt label not seen on dpkg"; FAIL=$((FAIL + 1)); }
+        rm -f "$pf"; }
+
+# ---- Module 35. Log wipe: our own test file under /var/log, truncated then deleted.
+t29() { f="/var/log/$TAG-t29.log"; echo x > "$f"; truncate -s 0 "$f"; rm -f "$f"
+        check 29 DET-024 tactic_evasion_log_wipe "$TAG-t29"
+        # must NOT be shadowed by the generic delete rule
+        pf=$(mktemp); printf '%s\n' "$TAG-t29" > "$pf"
+        if new_lines | grep -F -f "$pf" | grep -vF '"comm":"grep"' | grep -qF '"tactic_evasion_file_delete"'; then
+          echo "FAIL  #29 /var/log delete also/instead keyed file_delete"; FAIL=$((FAIL + 1)); fi; rm -f "$pf"; }
+# Shell redirect wipe (O_TRUNC open) of our own test file under /var/log
+t30() { f="/var/log/$TAG-t30.log"; echo x > "$f"; sh -c ": > $f"; rm -f "$f"
+        check 30 DET-024 tactic_evasion_log_wipe "$TAG-t30"; }
+
+# ---- Module 40
+# Open /etc/shadow read-only and read 0 bytes, with a tagged copy of head (nothing is printed or stored)
+t31() { pysys "$TAG-t31" "os.close(os.open('/etc/shadow', os.O_RDONLY))"
+        check 31 DET-025 tactic_cred_access "$TAG-t31"; }
+# sudo ignores sudoers.d files whose name contains '.' (sudoers(5)), so a dot-file is never loaded
+t32() { touch_rm /etc/sudoers.d t32; check 32 DET-026 tactic_privesc_sudo "$TAG-t32"; }
+# SUID bit on our own non-executable temp file via chmod, then via fchmodat2 (452); then deleted
+t33() { f="/tmp/$TAG-t33"; : > "$f"; chmod 4644 "$f"
+        pysys "$TAG-t33b" "libc.syscall(452, -100, b'$f', 0o644, 0)"; rm -f "$f"
+        check 33 DET-027 tactic_privesc_perm "$TAG-t33"; check 33 DET-027 tactic_privesc_perm "$TAG-t33b"; }
+# setresuid/setresgid to the current ids (root -> root): no change
+t34() { pysys "$TAG-t34" "os.setresgid(0, 0, 0); os.setresuid(0, 0, 0)"; check 34 DET-028 tactic_privesc_uid "$TAG-t34"; }
+
+# ---- Module 50. Raw sockets opened and closed immediately (nothing is received or sent).
+# AF_PACKET+SOCK_RAW, and AF_INET+SOCK_RAW|SOCK_CLOEXEC (0x80000) to prove the a1&=3 bit test ignores flags.
+t35() { pysys "$TAG-t35" "import socket; socket.socket(17, 3, 0).close(); socket.socket(2, 3 | 0x80000, 1).close()"
+        check 35 DET-031 tactic_collection_raw_socket "$TAG-t35"; }
+
+# ---- Modules 31/32 (extended persistence). Dot-files are ignored by every consumer below: systemd and
+# run-parts skip hidden files; udev reads *.rules, modprobe.d *.conf, polkit *.rules, D-Bus *.conf,
+# grub.d only executable files; PAM loads modules by name; Python reads *.pth. Each file is empty and removed at once.
+tt() { touch_rm "$1" "$2"; check "$3" "$4" "$5" "$TAG-$2"; }  # tt <dir> <tag-suffix> <test> <det> <key>
+t36() { tt /etc/systemd/user t36a 36 DET-033 tactic_persistence_systemd
+        tt /run/systemd/system t36b 36 DET-033 tactic_persistence_systemd
+        tt /etc/systemd/system-generators t36c 36 DET-034 tactic_persistence_generator
+        tt /usr/lib/systemd/system-generators t36d 36 DET-034 tactic_persistence_generator; }
+t37() { tt /etc/init.d t37a 37 DET-035 tactic_persistence_init
+        tt /etc/rc2.d t37b 37 DET-035 tactic_persistence_init
+        tt /etc/update-motd.d t37c 37 DET-037 tactic_persistence_motd
+        tt /etc/udev/rules.d t37d 37 DET-038 tactic_persistence_udev
+        tt /etc/modprobe.d t37e 37 DET-042 tactic_persistence_kmod_conf; }
+t38() { tt /etc/skel t38a 38 DET-043 tactic_persistence_shell
+        tt /etc/grub.d t38b 38 DET-050 tactic_persistence_boot
+        tt /etc/initramfs-tools t38c 38 DET-050 tactic_persistence_boot; }
+# New file in /usr/local/bin (DET-051); xattr on our own temp file (DET-052, same syscall setcap uses)
+t39() { tt /usr/local/bin t39a 39 DET-051 tactic_persistence_binary
+        f="/tmp/$TAG-t39b"; : > "$f"; pysys "$TAG-t39b" "os.setxattr('$f', 'user.acc', b'1')"; rm -f "$f"
+        check 39 DET-052 tactic_persistence_capability "$TAG-t39b"; }
+# Host-generated rules (32): run only after scripts/gen-host-rules.sh --apply and a load/reboot
+t40() { tt /etc/apt/apt.conf.d t40a 40 DET-040 tactic_persistence_pkg_hook
+        tt /usr/lib/x86_64-linux-gnu/security t40b 40 DET-045 tactic_persistence_pam
+        tt /etc/polkit-1/rules.d t40c 40 DET-047 tactic_persistence_polkit
+        tt /etc/dbus-1/system.d t40d 40 DET-048 tactic_persistence_dbus
+        tt /etc/networkd-dispatcher t40e 40 DET-049 tactic_persistence_netdispatch; }
+t41() { p=$(python3 -I -c 'import site; print(site.getsitepackages()[0])'); [ -d "$p" ] || p=/usr/lib/python3/dist-packages
+        tt "$p" t41a 41 DET-046 tactic_persistence_python
+        tt /etc/xdg/autostart t41b 41 DET-039 tactic_persistence_autostart; }
+# Per-user files of the first login user that has a ~/.ssh without authorized_keys2 (never touches existing files)
+t42() { u=$(awk -F: '$3>=1000 && $3<65534 && $7 !~ /(nologin|false)$/ {print $6}' /etc/passwd |
+          while read -r h; do [ -d "$h/.ssh" ] && [ ! -e "$h/.ssh/authorized_keys2" ] && { echo "$h"; break; }; done)
+        if [ -z "$u" ]; then echo "SKIP  #42 no suitable user home"; return; fi
+        f="$u/.ssh/authorized_keys2"; sh -c ": > $f; : $TAG-t42"; rm -f "$f"
+        check 42 DET-044 tactic_persistence_ssh "authorized_keys2"; }
+
+TESTS=${*:-1 2 3 4 5 6 7 8 9}
+for n in $TESTS; do "t$n"; done
+echo "== summary: pass=$PASS fail=$FAIL (tag $TAG, captures in $CAP)"

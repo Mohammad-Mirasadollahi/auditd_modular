@@ -1,0 +1,6 @@
+## 99-finalize.rules — kernel lock (immutability)
+## Load this last, after tuning. Once loaded, rules cannot be changed or audit disabled until reboot,
+## even by root. Rollback in this state: change files on disk (scripts/rollback.sh), then reboot (docs/operations.md).
+## MITRE T1685.004 mitigation M1047 recommends -e 2 as the last rule.
+
+-e 2

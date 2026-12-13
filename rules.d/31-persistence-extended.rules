@@ -1,0 +1,105 @@
+## 31-persistence-extended.rules — more Linux persistence locations (static part)
+## Registry: DET-033..DET-052 (docs/detection-registry.md lists every source per rule).
+## Only paths whose parent directory exists on any systemd server are here; a watch whose parent is missing
+## fails to load. Host-specific paths (users' homes, Python, PAM, polkit, D-Bus, dispatchers, RHEL paths) are
+## generated per host by scripts/gen-host-rules.sh into 32-persistence-host.rules.
+## A watch (-w) on a directory is recursive; on a path that does not exist yet it catches its creation (auditctl(8)).
+## Order: this file sorts after 30 and before 35/40, so these keys win over the generic delete/chmod keys.
+
+# DET-033 systemd user units and runtime units — T1543.002 (timers: T1053.006). Source: systemd.unit(5)
+-w /etc/systemd/user/ -p wa -k tactic_persistence_systemd
+-w /usr/lib/systemd/user/ -p wa -k tactic_persistence_systemd
+# /run/systemd/system is written by systemd itself (auid unset); only session writes are recorded
+-a always,exit -F arch=b64 -F dir=/run/systemd/system -F perm=wa -F auid!=unset -k tactic_persistence_systemd
+
+# DET-034 systemd generators (run by systemd at boot and on daemon-reload) — T1543.002. Source: systemd.generator(7)
+-w /etc/systemd/system-generators/ -p wa -k tactic_persistence_generator
+-w /etc/systemd/user-generators -p wa -k tactic_persistence_generator
+-w /usr/lib/systemd/system-generators/ -p wa -k tactic_persistence_generator
+-w /usr/lib/systemd/user-generators/ -p wa -k tactic_persistence_generator
+
+# DET-035 SysV init scripts and runlevel links — T1037 / T1037.004. Sources: Elastic part 2, Berba part 4
+-w /etc/init.d/ -p wa -k tactic_persistence_init
+-w /etc/rc0.d/ -p wa -k tactic_persistence_init
+-w /etc/rc1.d/ -p wa -k tactic_persistence_init
+-w /etc/rc2.d/ -p wa -k tactic_persistence_init
+-w /etc/rc3.d/ -p wa -k tactic_persistence_init
+-w /etc/rc4.d/ -p wa -k tactic_persistence_init
+-w /etc/rc5.d/ -p wa -k tactic_persistence_init
+-w /etc/rc6.d/ -p wa -k tactic_persistence_init
+-w /etc/rcS.d/ -p wa -k tactic_persistence_init
+
+# DET-036 at / anacron / cron access files — T1053.002, T1053.003. Sources: at(1), anacrontab(5), crontab(1)
+# (/var/spool/cron/, which holds crontabs and atjobs on Debian, is already watched in module 30)
+-w /etc/at.allow -p wa -k tactic_persistence_cron
+-w /etc/at.deny -p wa -k tactic_persistence_cron
+-w /etc/anacrontab -p wa -k tactic_persistence_cron
+-w /etc/cron.allow -p wa -k tactic_persistence_cron
+-w /etc/cron.deny -p wa -k tactic_persistence_cron
+
+# DET-037 MOTD scripts (run as root by pam_motd at every login) — T1037 (inferred). Source: update-motd(5)
+-w /etc/update-motd.d/ -p wa -k tactic_persistence_motd
+
+# DET-038 udev rules (RUN+= executes commands on device events) — T1546.017. Source: udev(7)
+-w /etc/udev/rules.d/ -p wa -k tactic_persistence_udev
+-w /usr/lib/udev/rules.d/ -p wa -k tactic_persistence_udev
+-w /run/udev/rules.d/ -p wa -k tactic_persistence_udev
+
+# DET-042 Kernel module autoload configuration (modprobe.d "install" runs any shell command) — T1547.006.
+# Sources: modules-load.d(5), modprobe.d(5), modules(5). Module loading itself is DET-004 (module 20).
+-w /etc/modules -p wa -k tactic_persistence_kmod_conf
+-w /etc/modules-load.d/ -p wa -k tactic_persistence_kmod_conf
+-w /usr/lib/modules-load.d/ -p wa -k tactic_persistence_kmod_conf
+-w /etc/modprobe.d/ -p wa -k tactic_persistence_kmod_conf
+-w /usr/lib/modprobe.d/ -p wa -k tactic_persistence_kmod_conf
+
+# DET-043 Shell and login environment — T1546.004. Sources: bash(1), pam_env(8); zsh files from T1546.004
+-w /etc/bash.bashrc -p wa -k tactic_persistence_shell
+-w /etc/bash.bash_logout -p wa -k tactic_persistence_shell
+-w /etc/bashrc -p wa -k tactic_persistence_shell
+-w /etc/zsh/ -p wa -k tactic_persistence_shell
+-w /etc/zshenv -p wa -k tactic_persistence_shell
+-w /etc/zprofile -p wa -k tactic_persistence_shell
+-w /etc/zshrc -p wa -k tactic_persistence_shell
+-w /etc/zlogin -p wa -k tactic_persistence_shell
+-w /etc/zlogout -p wa -k tactic_persistence_shell
+-w /etc/environment -p wa -k tactic_persistence_shell
+-w /etc/security/pam_env.conf -p wa -k tactic_persistence_shell
+-w /root/.bashrc -p wa -k tactic_persistence_shell
+-w /root/.profile -p wa -k tactic_persistence_shell
+-w /root/.bash_profile -p wa -k tactic_persistence_shell
+-w /root/.bash_login -p wa -k tactic_persistence_shell
+-w /root/.bash_logout -p wa -k tactic_persistence_shell
+-w /root/.zshrc -p wa -k tactic_persistence_shell
+-w /root/.zprofile -p wa -k tactic_persistence_shell
+-w /root/.zshenv -p wa -k tactic_persistence_shell
+-w /root/.zlogin -p wa -k tactic_persistence_shell
+-w /root/.zlogout -p wa -k tactic_persistence_shell
+# New users copy /etc/skel: a backdoored skeleton infects every account created later
+-w /etc/skel/ -p wa -k tactic_persistence_shell
+
+# DET-020 (extended) Login shells list: making /usr/sbin/nologin a valid shell enables system-user backdoors
+# (Elastic part 3, "System User Backdoors")
+-w /etc/shells -p wa -k tactic_persistence_account
+
+# DET-050 Boot chain: GRUB configuration, initramfs-tools hooks/scripts, /boot — T1542 (inferred).
+# Sources: GNU GRUB manual "Simple configuration", initramfs-tools(7), Elastic part 5
+-w /etc/default/grub -p wa -k tactic_persistence_boot
+-w /etc/default/grub.d/ -p wa -k tactic_persistence_boot
+-w /etc/grub.d/ -p wa -k tactic_persistence_boot
+-w /etc/initramfs-tools/ -p wa -k tactic_persistence_boot
+-w /boot/ -p wa -k tactic_persistence_boot
+
+# DET-051 System binary replacement — T1554. Sessions only (package installs from a session are labeled
+# software_mgmt by Laurel). perm=w (not a): chmod/SUID on these files must reach module 40 (tactic_privesc_perm).
+-a always,exit -F arch=b64 -F dir=/usr/bin -F perm=w -F auid!=unset -k tactic_persistence_binary
+-a always,exit -F arch=b64 -F dir=/usr/sbin -F perm=w -F auid!=unset -k tactic_persistence_binary
+-a always,exit -F arch=b64 -F dir=/usr/local/bin -F perm=w -F auid!=unset -k tactic_persistence_binary
+-a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=w -F auid!=unset -k tactic_persistence_binary
+
+# DET-052 File capabilities (setcap writes the security.capability xattr) — T1548. Sources: capabilities(7),
+# xattr(7), Neo23x0 perm_mod rule, Elastic part 2 "process capabilities"
+# Lab: the per-user systemd manager runs with the user's auid and removes xattrs on cgroupfs every time a user
+# service restarts (572 events in 10 minutes). cgroupfs holds no executables, so it is excluded first.
+-a never,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F dir=/sys/fs/cgroup
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid!=unset -k tactic_persistence_capability

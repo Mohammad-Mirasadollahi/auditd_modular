@@ -1,0 +1,18 @@
+## 50-network-c2.rules — outbound connect, listening bind, raw sockets
+## Registry: DET-029..DET-031. AF_INET=2, AF_INET6=10, AF_PACKET=17, SOCK_RAW=3 (verified in host headers).
+
+# DET-029 Outbound IPv4/IPv6 — T1071. No success filter: non-blocking connect returns EINPROGRESS.
+-a always,exit -F arch=b64 -S connect -F saddr_fam=2 -k tactic_c2_network_out
+-a always,exit -F arch=b64 -S connect -F saddr_fam=10 -k tactic_c2_network_out
+# Fallback if saddr_fam is rejected (Neo23x0 style, sockaddr length):
+# -a always,exit -F arch=b64 -S connect -F a2=16 -k tactic_c2_network_out
+# -a always,exit -F arch=b64 -S connect -F a2=28 -k tactic_c2_network_out
+
+# DET-030 Listening ports — T1571 (moderate fit). accept/accept4 deliberately not audited (cost).
+-a always,exit -F arch=b64 -S bind -F saddr_fam=2 -k tactic_c2_network_bind
+-a always,exit -F arch=b64 -S bind -F saddr_fam=10 -k tactic_c2_network_bind
+
+# DET-031 Raw sockets — T1040 / T1095. type may carry SOCK_NONBLOCK/SOCK_CLOEXEC (socket(2));
+# &= is bit test, so a1&=3 matches SOCK_RAW with any flags.
+-a always,exit -F arch=b64 -S socket -F a0=17 -F a1&=3 -k tactic_collection_raw_socket
+-a always,exit -F arch=b64 -S socket -F a0=2 -F a1&=3 -k tactic_collection_raw_socket

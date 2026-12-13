@@ -1,0 +1,106 @@
+# Laurel configuration — Auditd-Modular
+# Pinned: Laurel v0.8.2 (minimum v0.8.1 for exe-hash). Every key below is verified against the official
+# etc/laurel/config.toml and laurel(8) (see docs/detection-registry.md, sources S-LAUREL-CFG / S-LAUREL-MAN).
+
+directory = "/var/log/laurel"
+user = "_laurel"
+input = "stdin"
+
+# Heartbeat for the telemetry watchdog (DET-032)
+statusreport-period = 3600
+marker = "server-audit-heartbeat"
+
+[auditlog]
+file = "audit.log"
+size = 50000000          # 50 MB per file
+generations = 10         # ≤ 500 MB total
+# read-users = [ "splunk" ]   # only needed if the SIEM agent does not run as root
+
+# Only used while tuning (filter-action = "log"). Disabled in final state (filter-action = "drop").
+# [filterlog]
+# file = "filtered.log"
+# size = 20000000
+# generations = 3
+
+[state]
+file = "state"
+max-age = 120
+
+[transform]
+execve-argv = [ "array", "string" ]
+execve-argv-limit-bytes = 10000
+
+[translate]
+# auditd log_format = RAW, so Laurel does the only translation
+universal = true
+user-db = true
+drop-raw = false
+
+[enrich]
+pid = true
+spawned-by = true
+exe-hash = true
+exe-hash-size-limit = 10_000_000
+exe-hash-cache-entries = 2048
+execve-env = [
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
+    "BASH_ENV", "ENV", "PROMPT_COMMAND",
+    "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"
+]
+container = true
+systemd = true
+script = true
+# v0.8.2 name is user-groups (master renamed it uid-groups; verified in the v0.8.2 tarball's laurel(8))
+user-groups = true
+
+[label-process]
+# No label-keys: audit watches with -p x on binaries are shadowed by the execve rule (first match wins),
+# so package managers are labeled by path below instead.
+label-keys = [ ]
+label-exe.'^/usr/bin/(dpkg|apt|apt-get)$' = 'software_mgmt'
+
+# Server roles present on the lab host. Add others per server role.
+label-exe.'^/usr/sbin/sshd$' = 'remote_ssh'
+label-exe.'^/usr/sbin/cron$' = 'scheduled_task'
+label-exe.'^/usr/sbin/mariadbd$' = 'db_server'
+label-exe.'^/usr/bin/node$' = 'app_server'
+label-exe.'^/opt/splunk/' = 'splunk'
+label-exe.'^/usr/bin/(dockerd|containerd|containerd-shim-runc-v2)$' = 'container_runtime'
+# Examples for other server roles (not present on the lab host):
+# label-exe.'^/usr/sbin/(nginx|apache2|httpd)$' = 'web_server'
+# label-exe.'^/usr/sbin/php-fpm.*$' = 'web_server'
+# label-exe.'^/usr/lib/jvm/.*/bin/java$' = 'app_server'
+# label-exe.'^/usr/lib/postgresql/.*/bin/postgres$' = 'db_server'
+# label-argv.'^(?:\S+/)?java .* -Dcatalina\.base=' = 'tomcat_server'
+label-argv-count = 32
+label-argv-bytes = 4096
+
+# Approved maintenance scripts (fill in during tuning)
+# label-script.'^/usr/local/sbin/backup-.*[.]sh$' = 'maint_script'
+# Network tools / interpreters started from a maintenance script lose the safe label
+unlabel-exe.'/(curl|wget|nc|ncat|socat|python3?(\.[0-9]+)?)$' = 'maint_script'
+
+propagate-labels = [
+    "remote_ssh",
+    "scheduled_task",
+    "db_server",
+    "app_server",
+    "splunk",
+    "container_runtime",
+    "software_mgmt",
+    "maint_script"
+]
+
+[filter]
+# fork_tracking is used for the process tree only; filtered events still feed process tracking
+filter-keys = [ "fork_tracking" ]
+# Filled during tuning (e.g. "software_mgmt"); empty while measuring baseline noise
+filter-labels = [ ]
+filter-sockaddr = [
+    "127.0.0.1",
+    "::1"
+]
+keep-first-per-process = true
+# "log" while tuning (review filtered.log); "drop" in final state (filtered events still feed process tracking).
+filter-action = "drop"

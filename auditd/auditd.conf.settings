@@ -1,0 +1,12 @@
+# Keys to set in /etc/audit/auditd.conf (audit 3.x). Applied by scripts/deploy.sh --auditd-conf.
+# Source: auditd.conf(5). Format: key = value (one per line; comments ignored).
+local_events = yes
+# Keeps the raw log for ausearch/aureport debugging. Set to no to halve disk use once Laurel output is shipped.
+write_logs = yes
+# RAW: translation is done once, by Laurel
+log_format = RAW
+priority_boost = 4
+q_depth = 8192
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d

@@ -1,0 +1,23 @@
+## 00-base.rules — buffer, failure mode, error handling
+## Sources: auditctl(8), audit.rules(7). Design notes: docs/design.md.
+
+# Clear previous rules
+-D
+
+# Kernel backlog buffer (raise if `auditctl -s` shows lost > 0)
+-b 16384
+
+# On failure: printk only (1). Never 2 (panic) on production.
+-f 1
+
+# Backlog wait, in kernel ticks (default 60*HZ). 60000 = 60 s on HZ=1000.
+--backlog_wait_time 60000
+
+# Continue after a bad rule but return failure, so errors are not hidden (-i would always return success).
+-c
+
+# SELinux-only noise filter (cron domain user-space messages). Disabled by default (AppArmor hosts have no crond_t).
+# -a never,user -F subj_type=crond_t
+
+# Keep CWD records (CurrentDirectory parity with Sysmon). Uncomment only if CWD is not needed.
+# -a never,exclude -F msgtype=CWD

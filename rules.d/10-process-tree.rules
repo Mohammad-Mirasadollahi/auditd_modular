@@ -1,0 +1,5 @@
+## 10-process-tree.rules — process execution (DET-001)
+## MITRE T1059. Sources: execve(2), laurel-audit-rules(7).
+
+-a always,exit -F arch=b64 -S execve,execveat -F success=1 -k tactic_execution
+-a always,exit -F arch=b32 -S execve,execveat -F success=1 -k tactic_execution

@@ -1,0 +1,20 @@
+## 20-execution-evasion.rules — fileless, kernel modules, ptrace, eBPF, audit tampering
+## Registry: DET-003..DET-007.
+
+# DET-003 Fileless execution in RAM — T1620. Source: memfd_create(2)
+-a always,exit -F arch=b64 -S memfd_create -k tactic_evasion_fileless
+
+# DET-004 Kernel module load/unload — T1547.006. Sources: init_module(2), delete_module(2)
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k tactic_persistence_rootkit
+
+# DET-005 ptrace injection — T1055.008. Source: ptrace(2)
+-a always,exit -F arch=b64 -S ptrace -k tactic_evasion_injection
+
+# DET-006 eBPF program load — T1205.002 (partial). Source: bpf(2)
+-a always,exit -F arch=b64 -S bpf -k tactic_evasion_ebpf
+
+# DET-007 Audit / Laurel tampering — T1685.004. Source: auditctl(8)
+-w /var/log/audit/ -p wa -k tactic_evasion_tamper
+-w /var/log/laurel/ -p wa -k tactic_evasion_tamper
+-w /etc/audit/ -p wa -k tactic_evasion_tamper
+-w /etc/laurel/ -p wa -k tactic_evasion_tamper

@@ -1,0 +1,22 @@
+## 35-file-delete-timestomp.rules — timestomp, delete, truncate, log wipe
+## Registry: DET-022..DET-024.
+## Order matters: audit uses the FIRST matching exit rule. The log-wipe rule is first so that deleting or
+## truncating under /var/log gets tactic_evasion_log_wipe, not the generic file_delete/truncate key.
+
+# DET-024 Log wipe under /var/log, including daemons — T1685.006. `dir` is exit-list only (auditctl(8)).
+# Expect logrotate/service noise; tune per host.
+-a always,exit -F arch=b64 -S unlink,unlinkat,truncate,ftruncate -F dir=/var/log -k tactic_evasion_log_wipe
+# "> /var/log/x" never calls truncate: the shell opens with O_TRUNC (strace-verified).
+# O_TRUNC = 01000 octal = 0x200 (asm-generic/fcntl.h). Flags are a2 for openat, a1 for open; creat() always truncates.
+-a always,exit -F arch=b64 -S openat -F dir=/var/log -F a2&=0x200 -k tactic_evasion_log_wipe
+-a always,exit -F arch=b64 -S open -F dir=/var/log -F a1&=0x200 -k tactic_evasion_log_wipe
+-a always,exit -F arch=b64 -S creat -F dir=/var/log -k tactic_evasion_log_wipe
+# Known gap: ftruncate(fd) has no PATH record, so "truncate -s0 /var/log/x" is keyed tactic_evasion_file_truncate
+# (session only) and the path is only in the truncate command's EXECVE argv. SIEM must correlate.
+
+# DET-022 Timestomp — T1070.006. `touch -t` uses utimensat (verified with strace). Sources: utimensat(2), utime(2)
+-a always,exit -F arch=b64 -S utime,utimes,utimensat,futimesat -F auid!=unset -k tactic_evasion_timestomp
+
+# DET-023 Delete / rename / truncate by sessions — T1070.004. Sources: unlink(2), rename(2), truncate(2)
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 -F auid!=unset -k tactic_evasion_file_delete
+-a always,exit -F arch=b64 -S truncate,ftruncate -F auid!=unset -k tactic_evasion_file_truncate
