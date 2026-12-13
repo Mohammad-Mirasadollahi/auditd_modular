@@ -332,6 +332,11 @@ Not added, by design:
 - **`/proc/sys/kernel/core_pattern`, cgroup v1 `release_agent`**: procfs and cgroupfs writes are not watched (see DET-052).
 - **32-bit syscalls** in module 34: like modules 20–50, only `arch=b64` is audited, except execve.
 
+### Audit configuration integrity
+| ID | Name | Key / record | MITRE (v20.1) | Technical sources | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| DET-078 | Audit configuration integrity check (hash baseline) | `USER` record with text `auditd-modular-integrity OK/ALERT/BASELINE`; syslog tag `auditd-modular-integrity`; native `CONFIG_CHANGE`; baseline file watched with `tactic_evasion_tamper` (32) | [T1685.004](https://attack.mitre.org/techniques/T1685/004/) | auditctl(8) `-l`, `-s`, `-m`, `-e` (https://man7.org/linux/man-pages/man8/auditctl.8.html); audit.h `AUDIT_CONFIG_CHANGE` 1305 (https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h) | Lab tested (#60) | `scripts/integrity.sh`, systemd timer every 15 minutes. Compares SHA-256 of `auditctl -l`, the enabled flag, rule/config files and audit binaries with the baseline written by `deploy.sh`. The alternative to the `-e 2` lock: operations.md section 5. Lab: a rule added by root raised `ALERT: changed: kernel-rules` and a `CONFIG_CHANGE` record (`op=add_rule`, key, auid); on the locked host `auditctl -e 1` was denied with `CONFIG_CHANGE ... res=0`, and `systemctl restart auditd` kept all rules with `lost 0`. |
+
 ## Open items
 - DET-032 needs a SIEM implementation.
 - DET-061 (doas) has no lab test.

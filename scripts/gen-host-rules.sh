@@ -173,6 +173,10 @@ src "rsyslog.conf(5) https://manpages.debian.org/bookworm/rsyslog/rsyslog.conf.5
 src "Elastic Attempt to Disable Syslog Service https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_attempt_to_disable_syslog_service.toml"
 if [ -e /etc/rsyslog.conf ]; then w /etc/rsyslog.conf tactic_evasion_log_config; w /etc/rsyslog.d/ tactic_evasion_log_config; fi
 
+echo "# DET-007 (extended) Integrity check baseline (DET-078) — T1685.004"
+src "https://attack.mitre.org/techniques/T1685/004/ ; auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html"
+if [ -d /var/lib/auditd-modular ]; then w /var/lib/auditd-modular/integrity.baseline tactic_evasion_tamper; fi
+
 echo; echo "# Per-user files: accounts with a login shell and an existing home (root is in modules 26/30/31)."
 echo "# DET-043 shell rc — T1546.004; DET-044 SSH — T1098.004; DET-033 user units — T1543.002;"
 echo "# DET-039 autostart — T1547.013; DET-048 user D-Bus services; DET-046 user site-packages — T1546.018;"

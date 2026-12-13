@@ -27,7 +27,7 @@ The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures ne
 ## Installation
 
 All commands run **on the server as root**. Steps 1–6 leave the rules unlocked, so mistakes can be corrected
-without a reboot. Lock the rules (step 8) only after tuning.
+without a reboot. Step 8 protects the configuration: an integrity check (recommended) and, optionally, the lock.
 
 ### 1. Get the repository
 
@@ -99,7 +99,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 59)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 60)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -118,15 +118,27 @@ sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, a
 Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
 commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
 
-### 8. Lock
+### 8. Protect the configuration
+
+Recommended: keep the rules unlocked and install the integrity check. Every 15 minutes it compares SHA-256 hashes of
+the loaded rules, the config files and the audit binaries with a trusted baseline, and writes
+`auditd-modular-integrity OK` or `... ALERT: changed: ...` into the audit log (and syslog) for the SIEM.
+
+```sh
+sh scripts/deploy.sh --integrity --apply  # installs the check and its timer; every later --apply refreshes the baseline
+auditd-modular-integrity                  # run it by hand: OK or ALERT
+```
+
+Optional lock (`-e 2`): even root cannot change or disable the rules until the next reboot. Every rule change then
+needs a reboot; package updates and Laurel changes still work with `systemctl restart auditd`.
+Read [docs/operations.md](docs/operations.md#5-protect-the-configuration-integrity-check-default-and-lock-optional)
+before locking.
 
 ```sh
 sh scripts/deploy.sh --rules 99 --apply   # -e 2: rules become immutable until reboot
 reboot
 auditctl -s | grep enabled                # after reboot: enabled 2
 ```
-
-Once locked, rule changes take effect **only after a reboot**; Laurel-only changes need `systemctl restart auditd`.
 
 ### Roll back
 
@@ -166,7 +178,7 @@ and runs one script there:
 | `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `50-network-c2.rules` | outbound connect, bind, raw sockets |
-| `99-finalize.rules` | `-e 2` lock (deploy last, after tuning) |
+| `99-finalize.rules` | optional `-e 2` lock (deploy last, after tuning; every rule change then needs a reboot) |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
 group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys
@@ -199,7 +211,7 @@ key to its detection, MITRE technique and sources.
 | :--- | :--- |
 | [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
-| [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, lock and roll back in detail |
+| [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check, optional lock) and roll back in detail |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

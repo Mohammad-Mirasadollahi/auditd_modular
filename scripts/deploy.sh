@@ -3,16 +3,18 @@
 # Default is a dry run: shows what would change and touches nothing.
 #
 # Usage:
-#   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules]
+#   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity]
 #     --rules LIST     rule modules by numeric prefix (default: all except 99)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
 #     --host-rules     generate 32-persistence-host.rules for this host (scripts/gen-host-rules.sh)
+#     --integrity      install the integrity check (scripts/integrity.sh) and its 15-minute systemd timer
 #     --apply          actually change the system (otherwise dry run)
+# When the integrity check is installed, every --apply ends by recording a new baseline.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0
+APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -20,6 +22,7 @@ while [ $# -gt 0 ]; do
     --laurel) DO_LAUREL=1 ;;
     --auditd-conf) DO_CONF=1 ;;
     --host-rules) DO_HOST=1 ;;
+    --integrity) DO_INTEG=1 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -91,6 +94,23 @@ if [ "$DO_CONF" -eq 1 ]; then
   done
 fi
 
+if [ "$DO_INTEG" -eq 1 ]; then
+  echo "== Integrity check (DET-078)"
+  for pair in "scripts/integrity.sh:/usr/local/sbin/auditd-modular-integrity:0700" \
+              "auditd/systemd/auditd-modular-integrity.service:/etc/systemd/system/auditd-modular-integrity.service:0644" \
+              "auditd/systemd/auditd-modular-integrity.timer:/etc/systemd/system/auditd-modular-integrity.timer:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run install -d -m 0700 /var/lib/auditd-modular   # before --host-rules: the generator watches the baseline here
+  run systemctl daemon-reload
+  # Started after the baseline is written (below): a timer started now would run once at once, without a baseline
+  run systemctl enable auditd-modular-integrity.timer
+fi
+
 if [ "$DO_HOST" -eq 1 ]; then
   echo "== Host rules (32-persistence-host.rules)"
   [ -f /etc/audit/rules.d/32-persistence-host.rules ] && run cp -p /etc/audit/rules.d/32-persistence-host.rules "$BACKUP/"
@@ -103,7 +123,13 @@ if [ "$APPLY" -eq 1 ]; then
   pkill -HUP auditd || true
   sleep 2
   auditctl -s
+  if [ -x /usr/local/sbin/auditd-modular-integrity ]; then
+    /usr/local/sbin/auditd-modular-integrity --baseline
+    systemctl is-enabled --quiet auditd-modular-integrity.timer 2>/dev/null && systemctl start auditd-modular-integrity.timer
+    [ "$enabled" = "2" ] && echo "NOTE: locked: after the reboot that loads the new rules, run: auditd-modular-integrity --baseline"
+  fi
   echo "Backup: $BACKUP"
 else
   echo "DRY-RUN: augenrules --load && pkill -HUP auditd"
+  [ -x /usr/local/sbin/auditd-modular-integrity ] || [ "$DO_INTEG" -eq 1 ] && echo "DRY-RUN: auditd-modular-integrity --baseline"
 fi

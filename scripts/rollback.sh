@@ -17,6 +17,14 @@ if [ -f /etc/audit/plugins.d/laurel.conf ]; then
   echo "Laurel plugin disabled"
 fi
 
+if [ -f /etc/systemd/system/auditd-modular-integrity.timer ]; then
+  systemctl disable --now auditd-modular-integrity.timer 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-integrity.timer /etc/systemd/system/auditd-modular-integrity.service "$BACKUP/" 2>/dev/null || true
+  mv /usr/local/sbin/auditd-modular-integrity "$BACKUP/" 2>/dev/null || true
+  systemctl daemon-reload
+  echo "integrity check timer removed"
+fi
+
 for m in $MODULES; do
   f=/etc/audit/rules.d/$m.rules
   [ -f "$f" ] && mv "$f" "$BACKUP/" && echo "moved $f"

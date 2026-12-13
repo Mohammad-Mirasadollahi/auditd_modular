@@ -1,0 +1,76 @@
+#!/bin/sh
+# Audit configuration integrity check (DET-078). Run ON the server as root, normally from the systemd timer
+# auditd-modular-integrity.timer (installed by: sh scripts/deploy.sh --integrity --apply).
+#
+#   integrity.sh --baseline   record the current state as trusted (deploy.sh does this after every load)
+#   integrity.sh              compare with the baseline; report OK or ALERT
+#
+# What is compared (SHA-256):
+#   - the rules loaded in the kernel (auditctl -l) and the enabled flag (auditctl -s)
+#   - rule and config files: /etc/audit/rules.d/*.rules, auditd.conf, plugins.d/laurel.conf, /etc/laurel/config.toml
+#   - binaries: auditd, auditctl, augenrules, laurel
+#   - auditd and laurel are running; the kernel's "lost" counter
+# The result goes into the audit trail itself as a USER record (auditctl -m, text starts with
+# "auditd-modular-integrity"), and to syslog (logger, tag auditd-modular-integrity) in case auditd is down.
+# The SIEM alerts on "ALERT" and on a missing OK message (every 15 minutes).
+#
+# Sources: auditctl(8) -l, -s, -m https://man7.org/linux/man-pages/man8/auditctl.8.html
+#          T1685.004 https://attack.mitre.org/techniques/T1685/004/
+# Limitation: root can also change the baseline or stop the timer. Those actions are themselves recorded
+# (DET-001 exec, DET-007 watches, CONFIG_CHANGE), so the events must reach the SIEM before they can be removed.
+set -u
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+
+DIR=/var/lib/auditd-modular
+BASE=$DIR/integrity.baseline
+TAG=auditd-modular-integrity
+
+files() {
+  ls /etc/audit/rules.d/*.rules 2>/dev/null
+  for f in /etc/audit/auditd.conf /etc/audit/plugins.d/laurel.conf /etc/laurel/config.toml; do [ -f "$f" ] && echo "$f"; done
+  for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
+}
+
+state() {
+  echo "kernel-rules $(auditctl -l | sha256sum | cut -d' ' -f1)"
+  echo "enabled $(auditctl -s | awk '$1=="enabled"{print $2}')"
+  files | sort -u | while IFS= read -r f; do echo "file $f $(sha256sum "$f" | cut -d' ' -f1)"; done
+}
+
+report() { # report <OK|ALERT> <text>
+  msg="$TAG $1: $2"
+  echo "$msg"
+  auditctl -m "$msg" 2>/dev/null || true
+  logger -p authpriv.warning -t "$TAG" -- "$1: $2" 2>/dev/null || true
+}
+
+if [ "${1:-}" = "--baseline" ]; then
+  mkdir -p "$DIR"; chmod 700 "$DIR"
+  state > "$BASE.new" && mv "$BASE.new" "$BASE"; chmod 600 "$BASE"
+  echo "baseline written: $BASE ($(grep -c . "$BASE") entries)"
+  auditctl -m "$TAG BASELINE: new baseline recorded" 2>/dev/null || true
+  exit 0
+fi
+
+[ -f "$BASE" ] || { report ALERT "no baseline ($BASE); run integrity.sh --baseline"; exit 2; }
+
+problems=""
+add() { problems="${problems:+$problems; }$1"; }
+
+cur=$(mktemp); state > "$cur"
+# Lines that changed, were added or disappeared since the baseline
+changed=$(diff "$BASE" "$cur" | sed -n 's/^[<>] //p' | awk '{ if ($1 == "file") print $1 " " $2; else print $1 }' | sort -u | tr '\n' ',' | sed 's/,$//')
+rm -f "$cur"
+[ -n "$changed" ] && add "changed: $changed"
+
+en=$(auditctl -s | awk '$1=="enabled"{print $2}')
+[ "$en" = "0" ] && add "auditing disabled (enabled 0)"
+pid=$(auditctl -s | awk '$1=="pid"{print $2}')
+[ "${pid:-0}" = "0" ] && add "auditd not running (pid 0)"
+pgrep -x laurel >/dev/null || add "laurel not running"
+lost=$(auditctl -s | awk '$1=="lost"{print $2}')
+
+if [ -n "$problems" ]; then
+  report ALERT "$problems (lost=$lost)"; exit 1
+fi
+report OK "kernel rules, config files and binaries match the baseline (enabled=$en lost=$lost)"

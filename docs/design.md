@@ -46,7 +46,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `50-network-c2.rules` | outbound connect, bind, raw sockets | DET-029..031 |
-| `99-finalize.rules` | `-e 2` kernel lock | — |
+| `99-finalize.rules` | optional `-e 2` kernel lock (see operations.md section 5) | — |
 
 ### Rule-writing rules learned in the lab
 1. **The first matching exit rule wins.** An event gets the key of the first rule that matches it. Consequences:
@@ -120,7 +120,7 @@ Reference lab host: Ubuntu 24.04.4, kernel 6.8, x86_64, HZ=1000, AppArmor, audit
 running Splunk and Docker as the main workload. All 67 rules loaded, `lost 0`.
 
 Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laurel 0.8.2 (glibc build), with
-**uutils (Rust) coreutils**. All modules 00–50 (with 04, 05, 26, 31, 32, 34, 45) loaded (222 rules), acceptance tests 1–59: 94/94, `lost 0`.
+**uutils (Rust) coreutils**. All modules 00–50 (with 04, 05, 26, 31, 32, 34, 45) loaded (223 rules), acceptance tests 1–60: 97/97, `lost 0`.
 - auditd 4 prints "Old style watch rules are slower" for every `-w` rule; it is informational, the rules load.
 - uutils is one multicall binary that selects the tool from `argv[0]`, so a renamed copy of `dd`, `chmod` or `head`
   fails with "unknown program". The tests therefore use python for tagged file access. Rules do not use `exe=` filters,

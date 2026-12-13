@@ -1,0 +1,7 @@
+[Unit]
+Description=Auditd-Modular audit configuration integrity check (DET-078)
+After=auditd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/auditd-modular-integrity

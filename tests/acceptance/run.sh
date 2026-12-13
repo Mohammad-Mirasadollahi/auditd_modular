@@ -17,7 +17,12 @@ PASS=0; FAIL=0
 for n in ${*:-1 2 3 4 5 6 7 8 9}; do rm -f "$CAP"/DET-*-test"$n".json; done
 start_line=$(wc -l < "$LOG")
 
-new_lines() { sleep 3; tail -n +"$((start_line + 1))" "$LOG"; }
+start_ino=$(stat -c %i "$LOG")
+# Laurel rotates audit.log at 50 MB (audit.log -> audit.log.1); a long run can cross a rotation (found in the lab)
+new_lines() { sleep 3
+  if [ "$(stat -c %i "$LOG")" != "$start_ino" ] && [ "$(stat -c %i "$LOG.1" 2>/dev/null)" = "$start_ino" ]; then
+    tail -n +"$((start_line + 1))" "$LOG.1"; cat "$LOG"
+  else tail -n +"$((start_line + 1))" "$LOG"; fi; }
 
 # check <test-id> <det-id> <key> <pattern>: pass if a new line contains both key and pattern.
 # Patterns are passed to grep through files (-f), so the audited grep command line does not contain
@@ -297,6 +302,19 @@ os.kill(os.getpid(), signal.SIGSEGV)"' 2>/dev/null)
 # Exploit environment variables captured by Laurel execve-env
 t59() { GLIBC_TUNABLES="glibc.acc=$TAG-t59" GCONV_PATH="/nonexistent-$TAG-t59" /bin/sleep 0.2
         check 59 DET-077 tactic_execution "glibc.acc=$TAG-t59"; check 59 DET-077 tactic_execution "nonexistent-$TAG-t59"; }
+
+# Integrity check (DET-078): a temporary rule must raise ALERT, removing it must return OK (unlocked hosts only)
+t60() { ic=/usr/local/sbin/auditd-modular-integrity
+        [ -x "$ic" ] || { echo "SKIP  #60 integrity check not installed (deploy.sh --integrity)"; return; }
+        [ "$(auditctl -s | awk '$1=="enabled"{print $2}')" = "1" ] || { echo "SKIP  #60 rules locked"; return; }
+        "$ic" >/dev/null || { echo "SKIP  #60 baseline does not match before the test"; return; }
+        k=$(echo "z$TAG" | cut -c1-30)
+        auditctl -a always,exit -F arch=b64 -S acct -k "$k"
+        "$ic" >/dev/null; auditctl -d always,exit -F arch=b64 -S acct -k "$k"
+        nat 60 DET-078 USER 'auditd-modular-integrity ALERT: changed: kernel-rules'
+        "$ic" >/dev/null && { echo "PASS  #60 DET-078 OK after removal"; PASS=$((PASS + 1)); } \
+          || { echo "FAIL  #60 DET-078 still ALERT after removal"; FAIL=$((FAIL + 1)); }
+        nat 60 DET-078 CONFIG_CHANGE "\"key\":\"$k\""; }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done

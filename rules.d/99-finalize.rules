@@ -2,5 +2,7 @@
 ## Load this last, after tuning. Once loaded, rules cannot be changed or audit disabled until reboot,
 ## even by root. Rollback in this state: change files on disk (scripts/rollback.sh), then reboot (docs/operations.md).
 ## MITRE T1685.004 mitigation M1047 recommends -e 2 as the last rule.
+## Optional: every rule change then needs a reboot. The default protection is the integrity check (DET-078,
+## deploy.sh --integrity). Trade-offs: docs/operations.md section 5. auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
 
 -e 2
