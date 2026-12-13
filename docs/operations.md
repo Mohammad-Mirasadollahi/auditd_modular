@@ -34,7 +34,7 @@ sh scripts/gen-host-rules.sh                    # print what would be generated
 sh scripts/deploy.sh --rules 31 --host-rules --apply
 ```
 
-Recommended order: `00,10` with Laurel first, then add one module at a time (`11`, `05`, `20`, `25`, `26`, `30`, `31` + host rules, `35`, `40`, `45`, `50`),
+Recommended order: `00,10` with Laurel first, then add one module at a time (`11`, `04`, `05`, `20`, `25`, `26`, `30`, `31` + host rules, `34`, `35`, `40`, `45`, `50`),
 measuring cost and noise after each (`sh scripts/measure.sh 120`) and running its acceptance tests.
 `99` (lock) comes last.
 
@@ -64,6 +64,10 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 51 | 32 (generated, defense evasion) |
 | 52 | kernel `NETFILTER_CFG` (no rule) |
 | 53 | Laurel `execve-env` (`HISTFILE`) |
+| 54 | 04 |
+| 55–57 | 34 |
+| 58 | native records `ANOM_ABEND`, `BPRM_FCAPS`, `ADD_GROUP` (no rule) |
+| 59 | Laurel `execve-env` (`GLIBC_TUNABLES`, `GCONV_PATH`) |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 

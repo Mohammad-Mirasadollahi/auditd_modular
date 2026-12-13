@@ -1,0 +1,64 @@
+## 34-privesc.rules — privilege escalation: SUID/SGID bits, exploit primitives, kexec, chroot, privilege config
+## Tactic TA0004 Privilege Escalation https://attack.mitre.org/tactics/TA0004/
+## Registry: DET-069..DET-075.
+## Order: sorts before 35 (generic delete/rename/timestomp) so edits by rename still get these watch keys, and
+## before 40 so a SUID/SGID chmod gets tactic_privesc_suid instead of the generic tactic_privesc_perm.
+
+# DET-069 SUID/SGID bit set — T1548.001 https://attack.mitre.org/techniques/T1548/001/
+# (its description names "chmod 4777 [file]", "chmod u+s [file]", "chmod 2775" and "chmod g+s")
+# S_ISUID 04000 + S_ISGID 02000 = 0xc00 (linux/stat.h on the lab host). "a1&0xc00" = bit mask, AND is non-zero.
+# Mode is a1 for chmod/fchmod and a2 for fchmodat/fchmodat2 (452 on x86_64; auditd 3.1 does not know the name).
+# chmod(2) https://man7.org/linux/man-pages/man2/chmod.2.html ; inode(7) https://man7.org/linux/man-pages/man7/inode.7.html
+# No auid filter: a web shell (auid unset) setting the bit is the case to catch.
+-a always,exit -F arch=b64 -S chmod,fchmod -F a1&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b64 -S fchmodat -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b64 -S 452 -F a2&0xc00 -k tactic_privesc_suid
+
+# DET-070 userfaultfd — kernel exploit primitive. T1068 (inferred) https://attack.mitre.org/techniques/T1068/
+# Kernel docs (vm.unprivileged_userfaultfd): prohibiting userfaultfd from kernel mode "may make certain
+# vulnerabilities more difficult to exploit": https://docs.kernel.org/admin-guide/sysctl/vm.html
+# userfaultfd(2) https://man7.org/linux/man-pages/man2/userfaultfd.2.html . Legitimate users: QEMU post-copy migration, CRIU.
+-a always,exit -F arch=b64 -S userfaultfd -k tactic_privesc_exploit
+
+# DET-071 AF_ALG sockets by non-root users — T1068 https://attack.mitre.org/techniques/T1068/
+# AF_ALG = 38 (bits/socket.h on the lab host); address_families(7) https://man7.org/linux/man-pages/man7/address_families.7.html
+# Kernel crypto user-space interface https://docs.kernel.org/crypto/userspace-if.html
+# Copy Fail CVE-2026-31431 (AF_ALG to root) https://xint.io/blog/copy-fail-linux-distributions
+# Elastic "Potential Copy Fail (CVE-2026-31431) Exploitation via AF_ALG Socket" (auditd socket a0 == 38, user.id != 0):
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_potential_copy_fail_cve_2026_31431_exploitation_via_af_alg_socket.toml
+-a always,exit -F arch=b64 -S socket -F a0=38 -F uid!=0 -k tactic_privesc_exploit
+
+# DET-072 kexec: load or unload a new kernel — T1547.006 (inferred) https://attack.mitre.org/techniques/T1547/006/
+# kexec_load(2) https://man7.org/linux/man-pages/man2/kexec_load.2.html
+# Elastic "Kernel Load or Unload via Kexec Detected" (maps T1611, T1547.006, T1014):
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_load_and_unload_of_kernel_via_kexec.toml
+# kdump services load a crash kernel at boot (auid unset); expect a few events per boot on such hosts.
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k tactic_privesc_kexec
+
+# DET-073 chroot / pivot_root from sessions — T1611 Escape to Host https://attack.mitre.org/techniques/T1611/
+# chroot(2) https://man7.org/linux/man-pages/man2/chroot.2.html ("not intended to be used for any kind of security purpose")
+# pivot_root(2) https://man7.org/linux/man-pages/man2/pivot_root.2.html
+# Elastic "Chroot Execution in Container Context", "Potential CVE-2025-32463 Sudo Chroot Execution Attempt":
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_chroot_execution_container_context.toml
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_cve_2025_32463_sudo_chroot_execution.toml
+# auid!=unset: sshd-auth chroots on every SSH login with auid unset (lab).
+-a always,exit -F arch=b64 -S chroot,pivot_root -F auid!=unset -k tactic_privesc_namespace
+
+# DET-074 sudo front-end configuration (plugins are shared objects loaded by sudo as root) — T1548.003 (inferred)
+# https://attack.mitre.org/techniques/T1548/003/ ; sudo.conf(5) https://www.sudo.ws/docs/man/sudo.conf.man/
+-w /etc/sudo.conf -p wa -k tactic_privesc_sudo
+
+# DET-075 pam_cap: capabilities granted to users at login — T1548 (inferred) https://attack.mitre.org/techniques/T1548/
+# capability.conf(5) https://manpages.debian.org/bookworm/libpam-cap/capability.conf.5.en.html
+-w /etc/security/capability.conf -p wa -k tactic_privesc_capability
+
+# DET-017 (extended) NSS configuration: services are loaded as libnss_<service>.so by every process, setuid ones
+# included. T1574.006 https://attack.mitre.org/techniques/T1574/006/ (Elastic maps CVE-2025-32463 nsswitch.conf to it)
+# nsswitch.conf(5) https://man7.org/linux/man-pages/man5/nsswitch.conf.5.html
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_cve_2025_32463_nsswitch_file_creation.toml
+-w /etc/nsswitch.conf -p wa -k tactic_persistence_ldpreload
+
+# DET-020 (extended) Subordinate UID/GID ranges for user namespaces — T1098 (inferred) https://attack.mitre.org/techniques/T1098/
+# subuid(5) https://man7.org/linux/man-pages/man5/subuid.5.html ; subgid(5) https://man7.org/linux/man-pages/man5/subgid.5.html
+-w /etc/subuid -p wa -k tactic_persistence_account
+-w /etc/subgid -p wa -k tactic_persistence_account

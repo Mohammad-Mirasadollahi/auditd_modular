@@ -31,6 +31,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | File | Covers | Registry |
 | :--- | :--- | :--- |
 | `00-base.rules` | `-D`, buffer (`-b`), failure mode (`-f 1`), `--backlog_wait_time`, `-c` | — |
+| `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10) | DET-068 |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |
 | `10-process-tree.rules` | `execve`/`execveat` (b64 and b32) | DET-001 |
 | `11-fork-tracking.rules` | fork/vfork/clone/clone3, threads excluded | DET-002 |
@@ -40,6 +41,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles | DET-015..021 |
 | `31-persistence-extended.rules` | user/runtime systemd units, generators, SysV init, at/anacron, MOTD, udev, module autoload config, shell/env files, boot chain, system binaries, file capabilities | DET-033..052 |
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |
+| `34-privesc.rules` | SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-069..075 |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
@@ -118,7 +120,7 @@ Reference lab host: Ubuntu 24.04.4, kernel 6.8, x86_64, HZ=1000, AppArmor, audit
 running Splunk and Docker as the main workload. All 67 rules loaded, `lost 0`.
 
 Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laurel 0.8.2 (glibc build), with
-**uutils (Rust) coreutils**. All modules 00–50 (with 05, 26, 31, 32, 45) loaded (208 rules), acceptance tests 1–53: 79/79, `lost 0`.
+**uutils (Rust) coreutils**. All modules 00–50 (with 04, 05, 26, 31, 32, 34, 45) loaded (222 rules), acceptance tests 1–59: 94/94, `lost 0`.
 - auditd 4 prints "Old style watch rules are slower" for every `-w` rule; it is informational, the rules load.
 - uutils is one multicall binary that selects the tool from `argv[0]`, so a renamed copy of `dd`, `chmod` or `head`
   fails with "unknown program". The tests therefore use python for tagged file access. Rules do not use `exe=` filters,

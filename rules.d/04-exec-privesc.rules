@@ -1,0 +1,16 @@
+## 04-exec-privesc.rules — execution that gains root through a setuid binary (DET-068)
+## Tactic TA0004 Privilege Escalation https://attack.mitre.org/tactics/TA0004/
+## Must sort before 05 and 10: the first matching exit rule sets the key, so these execs are keyed
+## tactic_privesc_exec instead of tactic_execution / tactic_execution_tmp (a setuid shell dropped in /tmp is caught here).
+
+# DET-068 Setuid-root execution: real uid is not root, effective uid is root after execve.
+# T1548.001 Setuid and Setgid https://attack.mitre.org/techniques/T1548/001/
+# T1548.003 Sudo and Sudo Caching https://attack.mitre.org/techniques/T1548/003/ (sudo, su, pkexec are setuid-root)
+# -C compares two fields of the same event: auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
+# Same rule as audit-userspace PCI DSS rules (key 10.2.5.b-elevated-privs-setuid):
+#   https://github.com/linux-audit/audit-userspace/blob/master/rules/30-pci-dss-v31.rules
+# Elastic "Suspicious SUID Binary Execution (Auditd Sequence)", "Potential Root Effective Shell from Non-Standard Path via Auditd":
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_suspicious_suid_binary_execution_auditd_sequence.toml
+#   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_auditd_euid_root_shell_from_non_standard_path.toml
+-a always,exit -F arch=b64 -S execve,execveat -F success=1 -C uid!=euid -F euid=0 -k tactic_privesc_exec
+-a always,exit -F arch=b32 -S execve,execveat -F success=1 -C uid!=euid -F euid=0 -k tactic_privesc_exec

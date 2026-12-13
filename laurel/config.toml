@@ -44,8 +44,12 @@ exe-hash-size-limit = 10_000_000
 exe-hash-cache-entries = 2048
 # HIST*: exported history settings (HISTFILE=/dev/null, HISTSIZE=0...) — T1690 / DET-060. Source: Elastic "Shell
 # History Clearing via Environment Variables" (process.env_vars). Only exported variables reach child processes.
+# GLIBC_TUNABLES: CVE-2023-4911 "Looney Tunables" (setuid programs, DET-068) — Qualys advisory
+#   https://blog.qualys.com/vulnerabilities-threat-research/2023/10/03/cve-2023-4911-looney-tunables-local-privilege-escalation-in-the-glibcs-ld-so
+# GCONV_PATH: CVE-2021-4034 "PwnKit" (pkexec) — https://seclists.org/oss-sec/2022/q1/80
+# Both are Elastic privilege escalation rules (process.env_vars), T1068 / T1574.006.
 execve-env = [
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GLIBC_TUNABLES", "GCONV_PATH",
     "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
     "BASH_ENV", "ENV", "PROMPT_COMMAND",
     "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",

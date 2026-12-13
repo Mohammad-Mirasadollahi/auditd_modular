@@ -247,6 +247,91 @@ Not covered by auditd, by design:
 - **Argv overwrite in memory** (T1036.011), **obfuscation** (T1027.x), **sandbox and debugger checks** (T1497, T1622):
   no distinctive syscall.
 
+### Privilege escalation extension (modules 04 and 34, Laurel, native records)
+[TA0004 Privilege Escalation](https://attack.mitre.org/tactics/TA0004/) has 33 Linux techniques in ATT&CK v20.1
+(M-STIX). 24 of them are also Persistence techniques, and most of those were already covered (DET-015..053). This
+section adds the rest.
+It was lab-tested on the main server with acceptance tests #54–#59: 94/94 with the full regression. In the first
+5.9 minutes after deployment the system produced no events on the new keys outside the tests.
+
+Sources for this section (checked 2026-12-13):
+
+| ID | Source | URL |
+| :--- | :--- | :--- |
+| EL-PE | Elastic detection-rules, Linux `privilege_escalation_*` rules (52 files; the rule used is named per entry) | https://github.com/elastic/detection-rules/tree/main/rules/linux |
+| AU-PCI | audit-userspace sample rules: `-S execve -C uid!=euid -F euid=0` (PCI DSS 10.2.5.b) | https://github.com/linux-audit/audit-userspace/blob/master/rules/30-pci-dss-v31.rules |
+| auditctl(8) | `-C` field comparison (uid, euid, suid, fsuid, obj_uid...) | https://man7.org/linux/man-pages/man8/auditctl.8.html |
+| vm sysctl | `vm.unprivileged_userfaultfd`: restricting userfaultfd "may make certain vulnerabilities more difficult to exploit" | https://docs.kernel.org/admin-guide/sysctl/vm.html |
+| AF_ALG | address_families(7); kernel crypto user-space interface; Copy Fail (CVE-2026-31431) write-up | https://man7.org/linux/man-pages/man7/address_families.7.html, https://docs.kernel.org/crypto/userspace-if.html, https://xint.io/blog/copy-fail-linux-distributions |
+| kexec_load(2), chroot(2), pivot_root(2), userfaultfd(2) | syscalls | https://man7.org/linux/man-pages/man2/kexec_load.2.html, https://man7.org/linux/man-pages/man2/chroot.2.html, https://man7.org/linux/man-pages/man2/pivot_root.2.html, https://man7.org/linux/man-pages/man2/userfaultfd.2.html |
+| sudo.conf(5) | sudo plugins and paths | https://www.sudo.ws/docs/man/sudo.conf.man/ |
+| capability.conf(5) | pam_cap | https://manpages.debian.org/bookworm/libpam-cap/capability.conf.5.en.html |
+| nsswitch.conf(5), subuid(5), subgid(5) | NSS service libraries; subordinate id ranges | https://man7.org/linux/man-pages/man5/nsswitch.conf.5.html, https://man7.org/linux/man-pages/man5/subuid.5.html, https://man7.org/linux/man-pages/man5/subgid.5.html |
+| audit.h, audit-records.h | record types `ANOM_ABEND` (1701), `BPRM_FCAPS` (1321), `ADD_GROUP` (1116), `GRP_MGMT` (1132), `USER_CMD` (1123) | https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h, https://github.com/linux-audit/audit-userspace/blob/master/lib/audit-records.h |
+| Qualys, oss-sec | CVE-2023-4911 (`GLIBC_TUNABLES`), CVE-2021-4034 (`GCONV_PATH`, pkexec) | https://blog.qualys.com/vulnerabilities-threat-research/2023/10/03/cve-2023-4911-looney-tunables-local-privilege-escalation-in-the-glibcs-ld-so, https://seclists.org/oss-sec/2022/q1/80 |
+
+Constants read on the lab host: `AF_ALG` 38, `S_ISUID` 04000, `S_ISGID` 02000; syscalls userfaultfd 323,
+kexec_load 246, kexec_file_load 320, chroot 161, pivot_root 155 (ausyscall). The lab host has
+`vm.unprivileged_userfaultfd = 0` and `kernel.apparmor_restrict_unprivileged_userns = 1`.
+
+| ID | Name | Key / module | MITRE (v20.1) | Technical sources | Threat references | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| DET-068 | Setuid-root execution (real uid ≠ 0, effective uid = 0) | `tactic_privesc_exec` / 04 | [T1548.001](https://attack.mitre.org/techniques/T1548/001/), [T1548.003](https://attack.mitre.org/techniques/T1548/003/) | auditctl(8) `-C`, AU-PCI | EL-PE "Suspicious SUID Binary Execution (Auditd Sequence)", "Potential Root Effective Shell from Non-Standard Path via Auditd", "Potential Sudo Privilege Escalation via CVE-2019-14287" | Lab tested (#54) | Sorts before 05 and 10, so these execs carry this key instead of `tactic_execution`; process-tree queries must include it. Every `sudo`, `su`, `pkexec`, `passwd` run by a non-root user matches. The binary, argv and `ENV` are in the same event. |
+| DET-069 | SUID/SGID bit set | `tactic_privesc_suid` / 34 | [T1548.001](https://attack.mitre.org/techniques/T1548/001/) (names `chmod u+s`, `chmod 4777`, `chmod g+s`) | chmod(2), inode(7) | T1548.001 | Lab tested (#55) | No auid filter (web shells). Other chmod calls keep DET-027. Package installs of setuid binaries also match (labeled `software_mgmt`). |
+| DET-070 | userfaultfd | `tactic_privesc_exploit` / 34 | [T1068](https://attack.mitre.org/techniques/T1068/) (inferred) | userfaultfd(2), vm sysctl | Kernel docs (vm sysctl) | Lab tested (#56) | Legitimate users: QEMU post-copy migration, CRIU. |
+| DET-071 | AF_ALG socket by a non-root user | `tactic_privesc_exploit` / 34 | [T1068](https://attack.mitre.org/techniques/T1068/) | address_families(7), kernel crypto docs | EL-PE "Potential Copy Fail (CVE-2026-31431) Exploitation via AF_ALG Socket" (auditd `socket` a0 == 38, `user.id != 0`), Copy Fail write-up | Lab tested (#56) | Elastic's sequence also uses `splice` and a following root exec (DET-068). |
+| DET-072 | kexec load/unload | `tactic_privesc_kexec` / 34 | [T1547.006](https://attack.mitre.org/techniques/T1547/006/) (inferred) | kexec_load(2) | EL-PE "Kernel Load or Unload via Kexec Detected" (maps T1611, T1547.006, T1014) | Lab tested (#56) | kdump loads a crash kernel at boot on hosts that use it. |
+| DET-073 | chroot / pivot_root from sessions | `tactic_privesc_namespace` / 34 | [T1611](https://attack.mitre.org/techniques/T1611/) | chroot(2), pivot_root(2) | EL-PE "Chroot Execution in Container Context", "Potential CVE-2025-32463 Sudo Chroot Execution Attempt" | Lab tested (#56) | `auid!=unset`: sshd-auth chroots at every SSH login with auid unset (lab). Same key as DET-011. |
+| DET-074 | sudo front-end configuration | `tactic_privesc_sudo` / 34 | [T1548.003](https://attack.mitre.org/techniques/T1548/003/) (inferred) | sudo.conf(5) | EL-PE "Potential Sudo Hijacking" | Lab tested (#57) | Plugins in sudo.conf are shared objects loaded by sudo as root. Ubuntu 26.04 uses sudo-rs (`/usr/lib/cargo/bin/sudo`), which still reads `/etc/sudoers`; on that host it did not write a `USER_CMD` record (lab). |
+| DET-075 | pam_cap capability grants | `tactic_privesc_capability` / 34 | [T1548](https://attack.mitre.org/techniques/T1548/) (inferred) | capability.conf(5) | — | Lab tested (#57) | |
+| DET-076 | Native records (no rule): crash, file capabilities on exec, group changes | `ANOM_ABEND`, `BPRM_FCAPS`, `ADD_GROUP`, `GRP_MGMT`, `ADD_USER`, `USER_MGMT` | [T1068](https://attack.mitre.org/techniques/T1068/) (crashes, inferred); [T1548](https://attack.mitre.org/techniques/T1548/) (`BPRM_FCAPS`); [T1098.007](https://attack.mitre.org/techniques/T1098/007/) Additional Local or Domain Groups | audit.h, audit-records.h | EL-PE "Potential Buffer Overflow Attack Detected", "Privilege Escalation via CAP_SETUID/SETGID Capabilities" | Lab tested (#58) | The kernel writes `ANOM_ABEND` for a crashing process and `BPRM_FCAPS` when an exec gains file capabilities (`fp` shows them); shadow-utils writes `ADD_GROUP`/`GRP_MGMT`. Laurel writes single-record events late (up to a few seconds). |
+| DET-077 | Exploit environment variables | Laurel `execve-env`, in the exec event (DET-001 / DET-068) | [T1068](https://attack.mitre.org/techniques/T1068/), [T1574.006](https://attack.mitre.org/techniques/T1574/006/) | ld.so(8) | EL-PE "Potential Privilege Escalation via CVE-2023-4911", "Potential Privilege Escalation via PKEXEC"; Qualys, oss-sec | Lab tested (#59) | `GLIBC_TUNABLES` and `GCONV_PATH` added to `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`. |
+
+Also added in module 34 for existing entries: `/etc/nsswitch.conf` (DET-017, T1574.006; EL-PE "Potential CVE-2025-32463
+Nsswitch File Creation"), `/etc/subuid` and `/etc/subgid` (DET-020, T1098 inferred).
+
+Mappings added to existing entries: DET-011 (`unshare`/`setns`, `a0` holds the namespace flags) also
+[T1068](https://attack.mitre.org/techniques/T1068/), the event Elastic's "Potential Privilege Escalation via unshare
+Followed by Root Process" uses; T1611's description names `unshare`. DET-005 (`ptrace`) also serves EL-PE "Potential
+Sudo Token Manipulation via Process Injection" and "Privilege Escalation via GDB CAP_SYS_PTRACE".
+
+Linux privilege escalation techniques and where they are covered:
+
+| Technique | Coverage |
+| :--- | :--- |
+| T1037, T1037.004, T1053.x, T1543.002, T1546.004/.016/.017/.018, T1547.006, T1547.013, T1098.004 | Persistence modules 30, 31, 32 (DET-015..053) |
+| T1548.001 Setuid and Setgid | DET-068, DET-069, DET-027 |
+| T1548.003 Sudo and Sudo Caching | DET-026, DET-061, DET-068, DET-074 |
+| T1548 (capabilities) | DET-052 (setcap), DET-075, DET-076 `BPRM_FCAPS` |
+| T1068 Exploitation for Privilege Escalation | DET-070, DET-071, DET-076 `ANOM_ABEND`, DET-077, DET-011, DET-009 (io_uring) |
+| T1611 Escape to Host | DET-011, DET-012, DET-073, DET-004, DET-072 |
+| T1055, T1055.008, T1055.009, T1055.014 | DET-005, DET-008; `/proc/<pid>/mem` writes are not visible (see the evasion section) |
+| T1078.x Valid Accounts | native PAM records (`USER_AUTH`, `USER_LOGIN`, `USER_START`) plus DET-020 and DET-025 |
+| T1098, T1098.007 | DET-020, DET-025 (group files), DET-076 `ADD_GROUP` / `GRP_MGMT` |
+| T1546.005 Trap | shell builtin, no syscall; the shell files that set it are DET-021 and DET-043 |
+
+SIEM detections over existing telemetry (no extra rule):
+
+| Behavior | MITRE (v20.1) | Elastic rule (EL-PE) |
+| :--- | :--- | :--- |
+| `sudo -u#-1` or `sudo -u#4294967295` | T1548.003, T1068 | "Potential Sudo Privilege Escalation via CVE-2019-14287" |
+| `sudo -R` / `--chroot` with a user-writable directory | T1068 | "Potential CVE-2025-32463 Sudo Chroot Execution Attempt" |
+| pkexec with `GCONV_PATH` or an empty argv; any exec with `GLIBC_TUNABLES` | T1068 | "Potential Privilege Escalation via PKEXEC", "Potential Privilege Escalation via CVE-2023-4911" |
+| `bash -p` / `sh -p` with effective uid 0 | T1548.001 | "Potential Root Effective Shell from Non-Standard Path via Auditd" |
+| `nsenter -t 1`, `docker run --privileged`, `docker -H unix://`, `mount` of the host disk in a container | T1611 | "Nsenter to PID Namespace via Auditd", "Potential Privilege Escalation through Writable Docker Socket", "Potential Chroot Container Escape via Mount" |
+| writes to `core_pattern` via `sysctl -w`, `tee`, `echo` | T1611 | "Potential Container Escape via Kernel core_pattern Modification" |
+| `openssl passwd` followed by a write to `/etc/passwd` | T1136.001 | "Suspicious Passwd File Event Action" (DET-020 has the write) |
+| `unshare -r` / `--map-root-user` followed by a root process | T1068 | "Potential Privilege Escalation via unshare Followed by Root Process" (DET-011) |
+| interpreters (`python`, `perl`...) or shells with `-c` followed by `sudo`/`su`/`pkexec` | T1548.001 | "Suspicious SUID Binary Execution (Auditd Sequence)" (DET-068) |
+| wildcard injection (`tar --checkpoint-action`, `rsync -e`) | T1068 | "Potential Shell via Wildcard Injection Detected" |
+
+Not added, by design:
+- **`keyctl` / `add_key`** (named in T1611's description): `pam_keyinit` calls them in login sessions. Not measured.
+- **Docker/containerd socket access**: whether a watch catches `connect()` on a Unix socket was not tested, and Docker
+  is not installed on the lab hosts. The exec telemetry covers the `docker` client.
+- **`/proc/sys/kernel/core_pattern`, cgroup v1 `release_agent`**: procfs and cgroupfs writes are not watched (see DET-052).
+- **32-bit syscalls** in module 34: like modules 20–50, only `arch=b64` is audited, except execve.
+
 ## Open items
 - DET-032 needs a SIEM implementation.
 - DET-061 (doas) has no lab test.

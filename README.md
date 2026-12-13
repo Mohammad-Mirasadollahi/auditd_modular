@@ -3,7 +3,7 @@
 Behavior-based (TTP-focused) telemetry for Linux servers, built on **auditd + [Laurel](https://github.com/threathunters-io/laurel)**,
 in the modular spirit of [sysmon-modular](https://github.com/olafhartong/sysmon-modular).
 
-Rules target what an attacker has to do (execute from a service, persist, evade or impair defenses, escalate, talk to C2),
+Rules target what an attacker has to do (execute from a service, persist, evade or impair defenses, escalate privileges, talk to C2),
 not specific exploits. Each rule module maps to MITRE ATT&CK techniques, and every detection is listed with its
 sources and test status in the [detection registry](docs/detection-registry.md).
 
@@ -99,7 +99,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 53)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 59)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -151,6 +151,7 @@ and runs one script there:
 | File | Covers |
 | :--- | :--- |
 | `00-base.rules` | Buffer, failure mode, error handling |
+| `04-exec-privesc.rules` | execs that gain root through a setuid binary (key `tactic_privesc_exec`) |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`) |
 | `10-process-tree.rules` | `execve`/`execveat` |
 | `11-fork-tracking.rules` | fork/clone for Laurel's process tree (dropped by Laurel) |
@@ -160,14 +161,16 @@ and runs one script there:
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles |
 | `31-persistence-extended.rules` | generators, user units, init.d, at/anacron, MOTD, udev, module autoload, boot chain, binaries, capabilities |
 | `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' history |
+| `34-privesc.rules` | SUID/SGID bits, exploit primitives (userfaultfd, AF_ALG), kexec, chroot, sudo.conf, pam_cap, nsswitch.conf |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `50-network-c2.rules` | outbound connect, bind, raw sockets |
 | `99-finalize.rules` | `-e 2` lock (deploy last, after tuning) |
 
-Firewall rule changes also arrive as kernel `NETFILTER_CFG` records without a key. Process creation uses the keys
-`tactic_execution` and `tactic_execution_tmp`.
+Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
+group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys
+`tactic_execution`, `tactic_execution_tmp` and `tactic_privesc_exec`.
 Every event carries its rule key (for example `tactic_persistence_systemd`) in `SYSCALL.key`; the registry maps each
 key to its detection, MITRE technique and sources.
 

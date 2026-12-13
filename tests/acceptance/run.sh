@@ -12,7 +12,7 @@ CAP="$REPO/captures"; mkdir -p "$CAP"
 TAG="acc$(date +%s)$$"
 PASS=0; FAIL=0
 
-[ -f "$LOG" ] || { echo "no $LOG — is Laurel running?" >&2; exit 1; }
+[ -f "$LOG" ] || { echo "no $LOG â€” is Laurel running?" >&2; exit 1; }
 # Fresh capture files for the tests in this run
 for n in ${*:-1 2 3 4 5 6 7 8 9}; do rm -f "$CAP"/DET-*-test"$n".json; done
 start_line=$(wc -l < "$LOG")
@@ -245,6 +245,58 @@ t52() { command -v nft >/dev/null || { echo "SKIP  #52 no nft"; return; }
         else echo "FAIL  #52 DET-056 NETFILTER_CFG for table $tb"; FAIL=$((FAIL + 1)); fi; rm -f "$pf"; }
 # Exported history variable is captured by Laurel execve-env (DET-060 / T1690)
 t53() { HISTFILE="/dev/null-$TAG-t53" /bin/sleep 0.5; check 53 DET-060 tactic_execution "null-$TAG-t53"; }
+
+# ---- Privilege escalation (modules 04 and 34). Calls run as nobody where they fail with EPERM.
+# Setuid-root exec by a non-root user: su prints its help and exits; nothing is changed
+t54() { command -v setpriv >/dev/null && [ -u /usr/bin/su ] || { echo "SKIP  #54 no setpriv or setuid su"; return; }
+        setpriv --reuid=65534 --regid=65534 --clear-groups /usr/bin/su --help "$TAG-t54" </dev/null >/dev/null 2>&1
+        check 54 DET-068 tactic_privesc_exec "$TAG-t54"; }
+# SUID and SGID bits on our own empty temp file, then removed with the file
+t55() { f="/var/tmp/$TAG-t55"; : > "$f"; chmod u+s "$f"; chmod g+s "$f"; rm -f "$f"
+        check 55 DET-069 tactic_privesc_suid "$TAG-t55"; }
+# userfaultfd, AF_ALG socket, kexec_load and chroot as nobody: all fail with EPERM (or succeed harmlessly)
+t56() { command -v setpriv >/dev/null || { echo "SKIP  #56 no setpriv"; return; }
+        nb() { setpriv --reuid=65534 --regid=65534 --clear-groups python3 -I -c "# $1
+import ctypes, socket
+l = ctypes.CDLL(None, use_errno=True)
+$2"; }
+        nb "$TAG-t56a" "l.syscall(323, 0)"
+        nb "$TAG-t56b" "
+try: socket.socket(38, socket.SOCK_SEQPACKET, 0).close()
+except OSError: pass"
+        nb "$TAG-t56c" "l.syscall(246, 0, 0, 0, 0)"
+        nb "$TAG-t56d" "l.syscall(161, b'/')"
+        check 56 DET-070 tactic_privesc_exploit "$TAG-t56a"
+        check 56 DET-071 tactic_privesc_exploit "$TAG-t56b"
+        check 56 DET-072 tactic_privesc_kexec "$TAG-t56c"
+        check 56 DET-073 tactic_privesc_namespace "$TAG-t56d"; }
+# Privilege configuration files opened for append and closed unchanged
+t57() { for f in /etc/sudo.conf /etc/security/capability.conf /etc/nsswitch.conf /etc/subuid; do
+          [ -f "$f" ] && pysys "$TAG-t57" "open('$f', 'a').close()"; done
+        [ -f /etc/sudo.conf ] && check 57 DET-074 tactic_privesc_sudo "$TAG-t57"
+        [ -f /etc/security/capability.conf ] && check 57 DET-075 tactic_privesc_capability "$TAG-t57"
+        [ -f /etc/nsswitch.conf ] && check 57 DET-017 tactic_persistence_ldpreload "$TAG-t57"
+        [ -f /etc/subuid ] && check 57 DET-020 tactic_persistence_account "$TAG-t57"; }
+# Native records, no rule: ANOM_ABEND (crash), BPRM_FCAPS (file capabilities on exec), ADD_GROUP (shadow-utils)
+nat() { # nat <test> <det> <record> <pattern>
+  pf=$(mktemp); printf '%s\n' "$4" > "$pf"; i=0
+  # Single-record events (ANOM_ABEND) reach Laurel's log only when the next events arrive: wait up to 10 s
+  until new_lines | grep -F "\"$3\"" | grep -qF -f "$pf" || [ $i -ge 10 ]; do sleep 1; i=$((i + 1)); done
+  if new_lines | grep -F "\"$3\"" | grep -qF -f "$pf"; then echo "PASS  #$1 $2 $3"; PASS=$((PASS + 1))
+  else echo "FAIL  #$1 $2 $3 pattern=$4"; FAIL=$((FAIL + 1)); fi; rm -f "$pf"; }
+t58() { pid=$(sh -c 'echo $$; exec python3 -I -c "import ctypes, os, signal
+ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE 0: no core file
+os.kill(os.getpid(), signal.SIGSEGV)"' 2>/dev/null)
+        nat 58 DET-076 ANOM_ABEND "\"pid\":$pid,"
+        if command -v setpriv >/dev/null && command -v getcap >/dev/null && getcap /usr/bin/ping 2>/dev/null | grep -q cap_; then
+          setpriv --reuid=65534 --regid=65534 --clear-groups /usr/bin/ping -c1 -W1 127.0.0.1 >/dev/null 2>&1
+          nat 58 DET-076 BPRM_FCAPS '"exe":"/usr/bin/ping"'
+        else echo "SKIP  #58 BPRM_FCAPS (no file capabilities on ping)"; fi
+        if command -v groupadd >/dev/null; then g=$(echo "z$TAG" | cut -c1-30); groupadd "$g" && groupdel "$g"
+          nat 58 DET-076 ADD_GROUP '"exe":"/usr/sbin/groupadd"'; fi; }
+# Exploit environment variables captured by Laurel execve-env
+t59() { GLIBC_TUNABLES="glibc.acc=$TAG-t59" GCONV_PATH="/nonexistent-$TAG-t59" /bin/sleep 0.2
+        check 59 DET-077 tactic_execution "glibc.acc=$TAG-t59"; check 59 DET-077 tactic_execution "nonexistent-$TAG-t59"; }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done
