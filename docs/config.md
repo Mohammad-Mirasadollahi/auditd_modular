@@ -41,13 +41,13 @@ overhead or asks more of the user is accepted only with a measured or stated rea
 
 Features left out on purpose for these reasons: include rules, negative operators, rule ordering or priorities,
 per-field case options, variables and includes of other files. Each would add choices the user has to understand, for
-cases the existing rules already cover.
+cases the existing rules already cover. The larger ideas weighed and refused, with the reasons: [section 21](#21-left-out-on-purpose).
 
 ## 1. Scope
 
 | In scope | Not in scope (this version) |
 | :--- | :--- |
-| Dropping events from the enricher's log (`/var/log/auditd-modular/audit.log`, what the SIEM reads) | Saving CPU in the kernel or Laurel: the event is still made; see [Phase 2](#14-phase-2-kernel-rules-not-in-this-version) |
+| Dropping events from the enricher's log (`/var/log/auditd-modular/audit.log`, what the SIEM reads) | Saving CPU in the kernel or Laurel: the event is still made; see [section 14](#14-kernel-rules-from-this-file-not-planned) and, for one busy program, [section 20.2](#202-one-busy-program-on-one-host-a-kernel-never-rule) |
 | Conditions on any field of the final event, any EventID except the [protected](#8-protected-events) ones | "Include" rules (keep only what matches): one wrong rule would hide everything else |
 | A test mode that marks instead of drops, a dry run over an existing log, counters per rule | Negative operators (`is not`, `not contains`) |
 | Reload without restart; a broken file never stops the pipeline | Replacing Laurel's filters or the kernel rule selection (`deploy.sh --rules`); both stay as they are |
@@ -375,20 +375,13 @@ lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding 
 - No negative operators and no include rules: a mistake drops too little, never everything.
 - A field that is missing makes a condition false: an event without the expected fields is kept.
 
-## 14. Phase 2: kernel rules (not in this version)
+## 14. Kernel rules from this file (not planned)
 
-Dropping in the enricher saves the SIEM and the disk, not the CPU of the kernel and Laurel. A later version may turn
-some rules into `never` rules in the kernel, only where the meaning is the same:
-
-- `SYSCALL.exe` `is` → `-F exe=` (the kernel compares the executable's inode, not the string: a replaced binary or a
-  bind mount can differ; inferred, to be tested);
-- `SYSCALL.uid`/`auid` `is` (numbers) → `-F uid=`/`-F auid=`;
-- the EventIDs of the rule translated to their syscalls; written to a generated `03-config.rules`, after the skip rule
-  and its open gate (whose generator treats them like any loaded rule: they are copied before the gate when they can
-  match a read-only open).
-
-String operators, regular expressions, paths (`PATH.name` is a string, `-F path=` an inode) and addresses have no exact
-kernel equivalent and stay in the enricher. Phase 2 gets its own design review before any code.
+Dropping in the enricher saves the SIEM and the disk, not the CPU of the kernel and Laurel (lab: about 0.1 ms of one
+core per dropped event, [performance.md](performance.md#filters-moved-into-the-config-file)). Turning rules of this
+file into kernel `never` rules automatically was designed and **is not planned** (decided 2026-12-14): the reasons are
+in [section 21](#21-left-out-on-purpose). For a program whose volume makes that cost matter on one host, write one
+kernel rule by hand ([section 20.2](#202-one-busy-program-on-one-host-a-kernel-never-rule)).
 
 ## 15. The filters of the kernel rules and Laurel, moved into this file
 
@@ -480,6 +473,92 @@ say so. Command lines cached before the update keep their old form until they le
 | 7. Tests | tests/config/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--config-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service) |
 | 8. Documents | this document, README (step 7 Tune), operations.md, event-ids.md, design.md, detection-registry.md |
 
+## 19. Coming from Sysmon
+
+The model is the same as a Sysmon configuration that starts from a shared one (SwiftOnSecurity's, sysmon-modular) and
+excludes the noise of each host; the parts sit in different files because Linux audit decides in the kernel what is
+recorded, and the kernel can test only a few fields (syscall, program, user, path, numeric arguments: auditctl(8)).
+
+| Sysmon | Here |
+| :--- | :--- |
+| Event types (EventID 1, 3, 11, ...), built into Sysmon | `rules.d/` (what the kernel records) and `rust/tables.json` (which EventID it becomes): shipped |
+| `onmatch="include"` (what is recorded) | the rule modules: chosen with `deploy.sh --rules`, not in this file |
+| `RuleName` / `name="technique_id=..."` (meaning, written by the config's author) | `EVENT.DET` and `EVENT.MITRE`, from `rust/tables.json` and [detection-registry.md](detection-registry.md): shipped, with sources and lab tests |
+| `onmatch="exclude"` (noise of this host) | `[[exclude]]` rules of this file |
+| `condition="is"`, `begin with`, `end with`, `contains`, `image` | `is`, `begins_with`, `ends_with`, `contains`, plus `in`, `regex`, `cidr`, numeric comparisons |
+| `<Rule groupRelation="and">` | all conditions of one rule (always "and"; several rules are "or") |
+| `sysmon -c file` | `deploy.sh --config --apply` (checks first, refuses a broken file) |
+
+What Sysmon does and this project does not: decide in the configuration **what is recorded**, on any field. Sysmon for
+Linux gets that by recording through eBPF, not through audit (https://github.com/microsoft/SysmonForLinux); with audit,
+a condition the kernel cannot test (command line, parent, address) is tested only after the event was made.
+
+## 20. Recipes
+
+### 20.1 "Drop all but ...": write the exception as a condition
+
+There is no `keep` rule and no negative operator. An exception is written as a condition that the events to keep do
+not meet. Example: drop the monitoring agent's `curl` connections, keep any `curl` connection to the internet:
+
+```toml
+[[exclude]]
+name = "monitoring-curl-internal"
+eventid = [3]
+mode = "test"
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/bin/curl" }
+"SYSCALL.UID" = { is = "zabbix" }
+"EVENT.Network.DestinationIp" = { cidr = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] }
+```
+
+A connection to any other address does not match the last condition and is kept. With `mode = "drop"`,
+`--config-check` warns that `curl` can connect anywhere: a reminder to narrow the rule, as the user and the addresses do
+here. Likewise "drop the backup's shell
+runs, but no other shell": `"EXECVE.ARGV" = { contains = "/opt/backup/run.sh" }` next to `"SYSCALL.exe" = { is =
+"/usr/bin/bash" }`.
+
+### 20.2 One busy program on one host: a kernel never rule
+
+When one program makes so many events that the cost of dropping them here matters (lab: about 0.1 ms of one core
+each; a program creating 1 000 threads per second with `clone` costs about 11% of a core), stop the kernel from making
+them: a file of your own that sorts before the module it excludes from (`11-fork-tracking.rules` here), then load it
+the way deploy.sh loads rules (it also refreshes the skip rule and the integrity baseline):
+
+```sh
+cat > /etc/audit/rules.d/03-local.rules <<'EOF'
+## this host only: thread creation of /opt/app/server (docs/config.md section 20.2)
+-a never,exit -F arch=b64 -S clone -F exe=/opt/app/server
+-w /opt/app/server -p wa -k tactic_evasion_net_filter
+EOF
+sh scripts/deploy.sh --rules none --apply
+```
+
+Only the kernel's fields can be used (`exe`, `uid`, `auid`, syscall, `a0`..`a3`, `path`, `dir`: auditctl(8)); `uid` is
+a number. The audit rules use the first rule that matches (auditctl(8)), so a `never` rule must come first, and it drops
+**everything** it matches, with no test mode, no check and no counter: keep it to one program, one user if possible.
+`-F exe=` trusts the file, not the name: the `-w` line records a change to the program, the way DET-081 does for the
+trusted network programs. deploy.sh leaves this file in place, and so does `scripts/rollback.sh`: after a rollback, delete it yourself. Lab
+(2026-12-14): a test program's 20 `clone` threads gave 20 events in Laurel's log before the file, 0 after; a change to
+the program was recorded.
+
+### 20.3 Not needed on this host: leave the module out
+
+To stop a whole kind of event on a host, do not load its module (`deploy.sh --rules` with the list wanted,
+[operations.md](operations.md)): that saves the CPU too, which a rule of this file cannot.
+
+## 21. Left out on purpose
+
+Weighed on 2026-12-14 and refused; each would add more to understand than it gives.
+
+| Idea | Why not |
+| :--- | :--- |
+| `include` rules (keep only what matches, as Sysmon's `onmatch="include"`) | One wrong rule hides everything else of that EventID, silently: a misspelt field matches nothing, an attacker's unusual port or path is not on the list. An exclude mistake can only drop too little. Choosing what is recorded is the rule modules' job (20.3). |
+| `keep` rules and negative operators | Most exceptions are a condition the kept events do not meet (20.1). A keep rule would make one rule's effect depend on another, and with kernel rules (next row) move rules between kernel and enricher unseen. |
+| Kernel rules generated from this file | Only rules whose every condition is a kernel field could move (moving part of a rule drops more than it says); `-F exe` and `-F path` compare files, the event compares names (the `/sys/fs/cgroup/../..` case of section 15); a keep or a new condition would move a rule back silently and change the CPU. The cost it saves is about 1% of a core at 100 program starts per second; where it matters, 20.2 does it for one program. |
+| A `[collect]` section (turn detections off, add watched paths) | `deploy.sh --rules` already chooses the modules; two ways to do one thing. |
+| No config file, only kernel and Laurel rules | The kernel cannot test command lines, parents or addresses (auditctl(8)), Laurel only keys, labels and addresses for all programs at once; no test mode, no check, no counters, and one wrong `never` rule hides everything it matches. |
+| The kernel records everything, this file selects | With audit the cost is paid when the event is made (lab: about 0.4 to 0.5 ms of one core per event through the pipeline, so about 2 000 events per second per core), and `openat` alone runs thousands of times per second on an idle server. Sysmon for Linux uses eBPF for this (section 19); this project would have to be rewritten. |
+
 ## Sources
 
 - TOML v1.0.0: https://toml.io/en/v1.0.0
@@ -487,5 +566,6 @@ say so. Command lines cached before the update keep their old form until they le
 - IPv4-mapped IPv6 addresses, RFC 4291 §2.5.5.2: https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2
 - Laurel v0.8.2 (`filter-sockaddr`, labels, output format): https://github.com/threathunters-io/laurel/tree/v0.8.2
 - Sysmon (configuration model compared here): https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
+- Sysmon for Linux (records through eBPF): https://github.com/microsoft/SysmonForLinux
 - auditctl(8), `-F exe`/`uid`/`path`: https://man7.org/linux/man-pages/man8/auditctl.8.html
 - proc(5), `/proc/PID/cmdline` and `comm`: https://man7.org/linux/man-pages/man5/proc.5.html
