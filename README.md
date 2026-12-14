@@ -94,7 +94,7 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter` with all rule modules.
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter --laurel-log ram` with all rule modules.
 Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`,
 `--net-filter`, `--rules 00,10,...`
 (`--rules none` = no rule module).
@@ -145,7 +145,7 @@ as in Sysmon; Linux-only events have their own numbers from 100; 0 means not cla
 | 2 | FileCreateTime (timestomp) | 110–116 | fork, uid change, kill, name change, namespace, mount, exploit primitives |
 | 3 | NetworkConnect (outbound, also UDP; trusted system programs filtered) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
 | 4 / 16 | audit service state / audit configuration change | 130–135 | account change, crash, firewall change, other services |
-| 6 | DriverLoad (kernel module) | 140 / 141 / 142 | integrity check / capacity warning / process watcher status |
+| 6 | DriverLoad (kernel module) | 140 / 141 / 142 / 143 | integrity check / capacity warning / process watcher status / enricher lost input |
 | 9, 10, 11, 17, 26 | RawAccessRead, ProcessAccess, FileCreate, PipeCreated, FileDeleteDetected | 0 | Other |
 
 Network events (3, 125) also carry `EVENT.Process` (`Image`, `ProcessId`, `ProcessGuid`, `CommandLine`, `User`,
@@ -155,7 +155,9 @@ in the event itself.
 Full list, how each number is chosen and the differences from Sysmon: [docs/event-ids.md](docs/event-ids.md).
 
 #### Capacity of each host (`--capacity`, `--ceiling N`)
-Per-host capacity knobs: `--backlog N`, `--raw-log yes|no`, `--no-enrich`. Measure a host's ceiling with
+One copy of each event on disk: auditd writes no raw log and Laurel's log is in RAM; the enricher's log is the
+final copy ([docs/design.md](docs/design.md#log-storage-one-copy-on-disk); per host: `--raw-log yes`,
+`--laurel-log disk`). Per-host capacity knobs: `--backlog N`, `--no-enrich`. Measure a host's ceiling with
 `python3 tests/perf/stress.py --capacity` and its busiest second with `sh scripts/measure.sh 3600`
 ([docs/performance.md](docs/performance.md#capacity-of-each-server)). `deploy.sh --capacity --ceiling N` installs a
 monitor that logs to `/var/log/auditd-modular/capacity.log` when the host goes above that ceiling, its kernel queue
@@ -275,6 +277,8 @@ key to its detection, MITRE technique and sources.
 | `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
 | `tests/acceptance/run.sh` | Non-destructive acceptance tests |
 | `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)) |
+| `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
+| `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
 
 ## Documentation
 

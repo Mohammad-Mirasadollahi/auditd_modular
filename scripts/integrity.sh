@@ -9,7 +9,8 @@
 #   - the rules loaded in the kernel (auditctl -l) and the enabled flag (auditctl -s)
 #   - rule and config files: /etc/audit/rules.d/*.rules, auditd.conf, plugins.d/laurel.conf, /etc/laurel/config.toml
 #   - binaries: auditd, auditctl, augenrules, laurel; the enricher, the capacity monitor, the process watcher and their units, when installed
-#   - auditd and laurel are running (and the enricher, the capacity monitor and the process watcher, when installed)
+#   - auditd and laurel are running (and the enricher, the capacity monitor and the process watcher, when installed);
+#     Laurel's log is in RAM when var-log-laurel.mount is enabled
 #   - the kernel's "lost" counter: ALERT when it rose since the previous run. With --backlog_wait_time 0
 #     (00-base.rules) a full queue drops records instead of stalling the host, so this is the flood/overload signal.
 # The result goes into the audit trail itself as a USER record (auditctl -m, text starts with
@@ -33,7 +34,8 @@ files() {
   for f in /etc/audit/auditd.conf /etc/audit/plugins.d/laurel.conf /etc/laurel/config.toml \
            /usr/local/sbin/auditd-modular-enrich /etc/systemd/system/auditd-modular-enrich.service \
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
-           /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service; do [ -f "$f" ] && echo "$f"; done
+           /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
+           /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 
@@ -75,6 +77,9 @@ en=$(auditctl -s | awk '$1=="enabled"{print $2}')
 pid=$(auditctl -s | awk '$1=="pid"{print $2}')
 [ "${pid:-0}" = "0" ] && add "auditd not running (pid 0)"
 pgrep -x laurel >/dev/null || add "laurel not running"
+if [ -f /etc/systemd/system/var-log-laurel.mount ] && systemctl is-enabled --quiet var-log-laurel.mount 2>/dev/null; then
+  mountpoint -q /var/log/laurel || add "laurel log not in RAM (var-log-laurel.mount not mounted)"
+fi
 if [ -f /etc/systemd/system/auditd-modular-enrich.service ] && systemctl is-enabled --quiet auditd-modular-enrich.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-enrich.service || add "enricher not running"
 fi

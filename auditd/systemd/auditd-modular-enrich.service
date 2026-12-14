@@ -8,7 +8,8 @@ Wants=auditd.service
 Type=simple
 ExecStart=/usr/local/sbin/auditd-modular-enrich
 Restart=always
-RestartSec=5
+# Laurel's log is a bounded RAM buffer: catch up quickly (docs/design.md, "Log storage")
+RestartSec=1
 # Same unprivileged user as Laurel: reads /var/log/laurel, reads /proc/<pid>/cmdline of other users
 User=_laurel
 Group=_laurel
@@ -25,7 +26,10 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX
+# AF_NETLINK and CAP_AUDIT_WRITE: the "ALERT input_lost" audit record (EventID 143)
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+AmbientCapabilities=CAP_AUDIT_WRITE
+CapabilityBoundingSet=CAP_AUDIT_WRITE
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryMax=512M

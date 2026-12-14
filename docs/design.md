@@ -19,10 +19,11 @@ Every detection is traceable to its sources: see [detection-registry.md](detecti
 
 ## Pipeline
 ```
-kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log/laurel/audit.log (JSON lines) ──> SIEM
+kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log/laurel/audit.log (JSON lines, in RAM: tmpfs)
                    │                                         │
-                   │                    (optional) auditd-modular-enrich ──> /var/log/auditd-modular/audit.log ──> SIEM
-                   └──> /var/log/audit/audit.log (raw, optional: write_logs)
+                   │                             auditd-modular-enrich ──> /var/log/auditd-modular/audit.log ──> SIEM
+                   │                                                         (the only copy on disk)
+                   └──> /var/log/audit/audit.log (raw; off by default: write_logs = no; per host: --raw-log yes)
 (optional) auditd-modular-capacity: reads Laurel's log rate and the kernel queue ──> /var/log/auditd-modular/capacity.log
 (optional) auditd-modular-procwatch: kernel process events (killed processes) ──> USER records ──> kernel audit
 ```
@@ -30,6 +31,33 @@ With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` 
 the same events, in the same order, with command lines added (see below).
 - auditd uses `log_format = RAW`; Laurel does the translation (`[translate] universal`, `user-db`).
 - Laurel runs as the unprivileged user `_laurel` and keeps process state in `/var/log/laurel/state`.
+
+### Log storage: one copy on disk
+Every event used to be written three times: auditd's raw log, Laurel's log and the enricher's log (lab, network
+events: 1.4 + 1.1 + 2.6 kB per event). Only the last one is read (by the SIEM), so by default:
+
+| Copy | Where | Why |
+| :--- | :--- | :--- |
+| auditd raw log | off (`write_logs = no`, `auditd/auditd.conf.settings`) | only `ausearch`/`aureport` read it; auditd CPU −20–25% without it (performance.md) |
+| Laurel's log | `/var/log/laurel` is a **tmpfs** (RAM, 128 MB, unit `var-log-laurel.mount`); Laurel rotates at 16 MB and keeps 4 old files (≤ 80 MB) | it is only the enricher's input; the path is unchanged, so every tool reads it where it always did |
+| enricher's log | `/var/log/auditd-modular/audit.log`, on disk, 10 × 50 MB | the final log, shipped to the SIEM |
+
+Trade-offs (accepted for the lower resource use; per host, `deploy.sh --raw-log yes` and `--laurel-log disk` bring
+the copies back):
+- **No independent copy on the host.** If Laurel or the enricher is stopped or crashes, the events of that time
+  are only in the RAM buffer. Systemd restarts both (auditd restarts Laurel; the enricher restarts after 1 s), the
+  integrity check reports a daemon that is not running, and the SIEM sees the gap in the heartbeat.
+- **The RAM buffer is bounded.** It holds Laurel's last 5 files (≤ 80 MB): hours at rest, about a minute at
+  1 000 events/s. If the enricher falls further behind than that, Laurel deletes files it has not read. The enricher
+  follows the rotated files in order (`file.N` → … → `file.1` → `file`), and when the file it was reading is gone it
+  writes `auditd-modular-enrich ALERT input_lost` into the audit trail (EventID 143), so the loss is visible in the
+  SIEM.
+- **Power loss or a crash** loses what is in RAM and not yet copied: normally under one second of events (the
+  enricher reads every 0.2 s and writes its log at once).
+- **Laurel's process state** (`/var/log/laurel/state`) is in RAM too: it starts empty after a reboot, when every
+  process is new anyway.
+- **`--no-enrich`** makes Laurel's log the final log again: it needs `--laurel-log disk` (deploy.sh refuses
+  otherwise), and Laurel's 16 MB × 5 files may then be too little retention (raise `[auditlog] size`/`generations`).
 
 ## Rule modules
 Loaded by `augenrules` in file-name order. Each module can be deployed and measured on its own.

@@ -12,8 +12,10 @@ marker = "server-audit-heartbeat"
 
 [auditlog]
 file = "audit.log"
-size = 50000000          # 50 MB per file
-generations = 10         # ≤ 500 MB total
+# In RAM (tmpfs, var-log-laurel.mount, 128 MB): only the enricher's input. 16 MB x (1 + 4 old files) <= 80 MB.
+# The enricher's log on disk is the final copy (docs/design.md, "Log storage: one copy on disk").
+size = 16000000          # 16 MB per file
+generations = 4
 # read-users = [ "splunk" ]   # only needed if the SIEM agent does not run as root
 
 # Only used while tuning (filter-action = "log"). Disabled in final state (filter-action = "drop").

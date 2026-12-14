@@ -1,0 +1,20 @@
+# Laurel's log in RAM (docs/design.md, "Log storage: one copy on disk"). Installed by deploy.sh (--laurel-log ram,
+# the default), which fills in the numeric uid and gid of _laurel. Laurel's log is only the enricher's input; the
+# enricher's log on disk is the final copy. 128 MB holds Laurel's 5 files of 16 MB (laurel/config.toml) and its state.
+# Source: systemd.mount(5) https://www.freedesktop.org/software/systemd/man/latest/systemd.mount.html
+#         tmpfs(5) size, mode, uid, gid https://man7.org/linux/man-pages/man5/tmpfs.5.html
+[Unit]
+Description=Auditd-Modular: Laurel's log in RAM (tmpfs)
+Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/design.md
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target local-fs.target auditd.service
+
+[Mount]
+What=tmpfs
+Where=/var/log/laurel
+Type=tmpfs
+Options=size=128M,mode=0750,uid=@UID@,gid=@GID@,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target

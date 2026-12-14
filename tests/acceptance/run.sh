@@ -19,11 +19,18 @@ for n in ${*:-1 2 3 4 5 6 7 8 9}; do rm -f "$CAP"/DET-*-test"$n".json; done
 start_line=$(wc -l < "$LOG")
 
 start_ino=$(stat -c %i "$LOG")
-# Laurel rotates audit.log at 50 MB (audit.log -> audit.log.1); a long run can cross a rotation (found in the lab)
+# Laurel rotates audit.log (audit.log -> audit.log.1 -> ...); a long run crosses rotations (found in the lab)
+# Laurel's log is in RAM and rotates at 16 MB (docs/design.md, "Log storage"): a run crosses several rotations.
+# Lines since the start: the rest of the start file (now audit.log.N), then audit.log.(N-1) ... audit.log.
 new_lines() { sleep 3
-  if [ "$(stat -c %i "$LOG")" != "$start_ino" ] && [ "$(stat -c %i "$LOG.1" 2>/dev/null)" = "$start_ino" ]; then
-    tail -n +"$((start_line + 1))" "$LOG.1"; cat "$LOG"
-  else tail -n +"$((start_line + 1))" "$LOG"; fi; }
+  n=0; while [ -f "$(gen $n)" ] && [ "$(stat -c %i "$(gen $n)")" != "$start_ino" ]; do n=$((n + 1)); done
+  if [ ! -f "$(gen $n)" ]; then
+    echo "WARN  the start file was rotated away; checking the files left" >&2
+    n=$((n - 1)); while [ $n -ge 0 ]; do cat "$(gen $n)"; n=$((n - 1)); done; return
+  fi
+  tail -n +"$((start_line + 1))" "$(gen $n)"; n=$((n - 1))
+  while [ $n -ge 0 ]; do cat "$(gen $n)"; n=$((n - 1)); done; }
+gen() { if [ "$1" -eq 0 ]; then echo "$LOG"; else echo "$LOG.$1"; fi; }
 
 # check <test-id> <det-id> <key> <pattern>: pass if a new line contains both key and pattern.
 # Patterns are passed to grep through files (-f), so the audited grep command line does not contain

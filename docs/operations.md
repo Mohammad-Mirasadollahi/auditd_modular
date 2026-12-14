@@ -104,8 +104,28 @@ lab host: [performance.md](performance.md).
 
 Capacity of each server: measure the busiest second with `sh scripts/measure.sh 3600` (`peak_events_per_s`) at peak
 time, and the ceiling off-peak with `python3 tests/perf/stress.py --capacity --secs 15` (twice, take the lower). Keep
-the peak below half of the ceiling. To raise one host's ceiling: `deploy.sh --raw-log no`, `--no-enrich` or
-`--backlog N` (per host; measured effects in [performance.md](performance.md#raising-the-ceiling)).
+the peak below half of the ceiling. To raise one host's ceiling: `--no-enrich` or `--backlog N` (per host; measured
+effects in [performance.md](performance.md#raising-the-ceiling)).
+
+Challenge suite (budgets per item, PASS/FAIL): `python3 tests/perf/challenge.py`; run it after any change to the
+rules, Laurel's config or the daemons, before production ([performance.md](performance.md#challenge-suite)).
+
+### Log storage (one copy on disk)
+By default (`deploy.sh --all`) auditd writes no raw log and Laurel's log is in RAM (`/var/log/laurel` is a 128 MB
+tmpfs, `var-log-laurel.mount`); the enricher's `/var/log/auditd-modular/audit.log` is the only copy on disk
+([design.md](design.md#log-storage-one-copy-on-disk)). Per host:
+
+| Need | Command |
+| :--- | :--- |
+| `ausearch` / `aureport` on this host | `sh scripts/deploy.sh --rules none --raw-log yes --apply`, then `systemctl restart auditd` |
+| Laurel's log on disk again | `sh scripts/deploy.sh --rules none --laurel-log disk --apply` |
+| Laurel's log in RAM | `sh scripts/deploy.sh --rules none --laurel-log ram --apply` |
+
+A switch of `--laurel-log` stops auditd for a few seconds, waits until the enricher has read Laurel's log to its end,
+carries Laurel's process state over, mounts or unmounts, and starts everything again. If the enricher falls behind
+by more than Laurel's RAM buffer (5 files of 16 MB: about a minute at 1 000 events/s, hours at rest), it writes
+`auditd-modular-enrich ALERT input_lost` (EventID 143): alert on it in the SIEM. auditd 4.1.2 can crash (SEGV)
+while it stops; systemd starts it again normally (lab, also seen before this change).
 
 ## 4. Tune
 Collect noise for several days of normal workload before changing anything:

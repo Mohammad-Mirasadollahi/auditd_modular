@@ -46,20 +46,44 @@ import json
 import os
 import re
 import signal
+import socket
+import stat
+import struct
 import sys
 import time
 
-SAVE_EVERY = 30.0
+SAVE_EVERY = 30.0        # read position (a few bytes)
+ARGV_SAVE_EVERY = 300.0  # command lines (up to --state-entries, several MB): only when changed, see main()
 POLL = 0.2
 
 
 class ArgvCache:
-    """Event ID -> [argv list, source, JSON fragment or None]; least recently used entries are dropped first.
-    The fragment (',"ARGV":[...],"ARGV_STR":"..."') is built once and spliced into every event that refers to it."""
+    """Event ID -> [argv list or None, source, JSON fragment or None]; least recently used entries are dropped first.
 
-    def __init__(self, limit):
-        self.limit = limit
+    The fragment (',"ARGV":[...],"ARGV_STR":"..."[,"ARGV_SOURCE":".."]') is built on first use (many processes are
+    never referred to) and spliced into every event that refers to the process; once built, the list is dropped
+    (fields() decodes the fragment when the slow path or the state file needs it). The cache is bounded by
+    entries and by bytes: with long command lines a list of Python strings plus its fragment took 32.6 kB per
+    8 kB command line in the lab (3.3 GB at 100 000 entries, far above the unit's MemoryMax)."""
+
+    OVERHEAD = 250  # bytes per entry: dict slot, key, entry list (inferred from sys.getsizeof)
+
+    def __init__(self, limit, max_bytes=128 << 20):
+        self.limit, self.max_bytes = limit, max_bytes
         self.d = collections.OrderedDict()
+        self.bytes = 0
+        self.changes = 0  # put() calls since the last dump
+
+    @staticmethod
+    def size(v):
+        if v[2] is not None:
+            return len(v[2]) + ArgvCache.OVERHEAD
+        return sum(map(len, v[0])) + 65 * len(v[0]) + ArgvCache.OVERHEAD  # str header + list slot
+
+    def _trim(self):
+        while self.d and (len(self.d) > self.limit or self.bytes > self.max_bytes):
+            _, o = self.d.popitem(last=False)
+            self.bytes -= self.size(o)
 
     def get(self, eid):
         v = self.d.get(eid)
@@ -68,14 +92,43 @@ class ArgvCache:
         return v
 
     def put(self, eid, argv, source):
-        self.d[eid] = [argv, source, None]
-        self.d.move_to_end(eid)
-        while len(self.d) > self.limit:
-            self.d.popitem(last=False)
+        old = self.d.pop(eid, None)
+        if old is not None:
+            self.bytes -= self.size(old)
+        v = [argv, source, None]
+        self.d[eid] = v
+        self.bytes += self.size(v)
+        self.changes += 1
+        self._trim()
+
+    def fragment(self, v):
+        if v[2] is not None:
+            return v[2]
+        argv, src = v[0], v[1]
+        f = (',"ARGV":' + json.dumps(argv, ensure_ascii=False, separators=(",", ":")) +
+             ',"ARGV_STR":' + json.dumps(" ".join(argv), ensure_ascii=False))
+        if src != "exec":
+            f += ',"ARGV_SOURCE":' + json.dumps(src)
+        self.bytes -= self.size(v)
+        v[2], v[0] = f.encode(), None
+        self.bytes += self.size(v)
+        self._trim()
+        return v[2]
+
+    @staticmethod
+    def fields(v):
+        """The entry as {"ARGV": [...], "ARGV_STR": "...", ["ARGV_SOURCE": ...]}."""
+        if v[0] is not None:
+            o = {"ARGV": v[0], "ARGV_STR": " ".join(v[0])}
+            if v[1] != "exec":
+                o["ARGV_SOURCE"] = v[1]
+            return o
+        return json.loads(b"{" + v[2][1:] + b"}")
 
     def dump(self, n):
+        self.changes = 0
         items = list(self.d.items())[-n:]
-        return [[k, v[0], v[1]] for k, v in items]
+        return [[k, self.fields(v)["ARGV"], v[1]] for k, v in items]
 
     def load(self, rows):
         for k, argv, src in rows:
@@ -95,7 +148,7 @@ EVENT_NAMES = {
     120: "KernelModuleUnload", 121: "KernelImageLoad", 122: "BpfProgram", 123: "SocketFilterAttach",
     124: "IoUringSetup", 125: "NetworkBind", 126: "RawSocketCreate", 127: "RawMemoryAccess", 128: "KernelLogClear",
     130: "AccountChange", 131: "ProcessCrash", 133: "FirewallConfigChange", 135: "ServiceStateChange",
-    140: "IntegrityCheck", 141: "CapacityWarning", 142: "ProcessWatchStatus",
+    140: "IntegrityCheck", 141: "CapacityWarning", 142: "ProcessWatchStatus", 143: "EnricherStatus",
 }
 AUDIT_UNITS = ("auditd", "audit-rules", "auditd-modular-enrich", "auditd-modular-capacity", "auditd-modular-integrity",
                "auditd-modular-procwatch")
@@ -113,6 +166,7 @@ RECORD_RULES = [
     (("USER",), 141, ("prefix", "auditd-modular-capacity")),
     (("USER",), 5, ("prefix", "auditd-modular-procwatch KILLED")),
     (("USER",), 142, ("prefix", "auditd-modular-procwatch")),
+    (("USER",), 143, ("prefix", "auditd-modular-enrich")),
     (("BPF",), 122, None),
 ]
 # Step 2; "open", "mknod" are decided by arguments, "key" by the rule key (BY_KEY)
@@ -428,7 +482,7 @@ def network_fields(ev, sc, eid):
 class Enricher:
     def __init__(self, args):
         self.a = args
-        self.cache = ArgvCache(args.cache_entries)
+        self.cache = ArgvCache(args.cache_entries, args.cache_mb << 20)
         self.ev_frags = {}
         self.stats = collections.Counter()
 
@@ -457,16 +511,8 @@ class Enricher:
                 return self.cache.get(eid)
         return None
 
-    @staticmethod
-    def fragment(entry):
-        if entry[2] is None:
-            argv, src = entry[0], entry[1]
-            f = (',"ARGV":' + json.dumps(argv, ensure_ascii=False, separators=(",", ":")) +
-                 ',"ARGV_STR":' + json.dumps(" ".join(argv), ensure_ascii=False))
-            if src != "exec":
-                f += ',"ARGV_SOURCE":' + json.dumps(src)
-            entry[2] = f.encode()
-        return entry[2]
+    def fragment(self, entry):
+        return entry[2] if entry[2] is not None else self.cache.fragment(entry)
 
     def enrich_line(self, ln):
         """Fast path on the raw line: returns the new line, None when nothing changes, or SLOW when the line has
@@ -615,11 +661,7 @@ class Enricher:
             if res is None:
                 self.stats["miss_" + field] += 1
                 continue
-            argv, src = res[0], res[1]
-            o["ARGV"] = argv
-            o["ARGV_STR"] = " ".join(argv)
-            if src != "exec":
-                o["ARGV_SOURCE"] = src
+            o.update(ArgvCache.fields(res))
             self.stats["hit_" + field] += 1
         evo = ev.get("EVENT")
         if isinstance(evo, dict) and evo.get("EventID") in NET_EVENTS:
@@ -634,8 +676,14 @@ class RotatingWriter:
     def __init__(self, path, size, generations):
         self.path, self.size, self.gens = path, size, generations
         self.f = open(path, "ab")
-        self.pos = self.f.tell()
-        os.chmod(path, 0o640)
+        # Only a regular file is rotated and has its mode set: --output /dev/null (tests) once renamed the device
+        # to /dev/null.1 and left a regular file in its place (lab)
+        self.regular = stat.S_ISREG(os.fstat(self.f.fileno()).st_mode)
+        if not self.regular:
+            self.size = float("inf")
+        self.pos = self.f.tell() if self.regular else 0
+        if self.regular:
+            os.chmod(path, 0o640)
 
     def write(self, data):
         self.f.write(data)
@@ -655,29 +703,59 @@ class RotatingWriter:
 
     def flush(self):
         self.f.flush()
-        os.fsync(self.f.fileno())
+        if self.regular:
+            os.fsync(self.f.fileno())
+
+
+AUDIT_USER, NLM_F_REQUEST, NLM_F_ACK = 1005, 1, 4  # linux/audit.h, linux/netlink.h
+
+
+def alert(text):
+    """Report on stderr (journal) and as an audit USER record (EventID 143), so the SIEM sees it. Needs
+    CAP_AUDIT_WRITE (see the unit); the record passes through Laurel and comes back through this enricher."""
+    line = "auditd-modular-enrich " + text
+    print(line, file=sys.stderr, flush=True)
+    try:
+        s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 9)  # NETLINK_AUDIT
+        try:
+            s.settimeout(2)
+            body = line.encode() + b"\0"
+            s.send(struct.pack("=LHHLL", 16 + len(body), AUDIT_USER, NLM_F_REQUEST | NLM_F_ACK, 1, 0) + body)
+            s.recv(8192)
+        finally:
+            s.close()
+    except OSError as e:
+        print(f"enrich: audit write failed: {e}", file=sys.stderr, flush=True)
 
 
 class Follower:
-    """Reads complete lines from a file that is rotated by rename (file -> file.1)."""
+    """Reads complete lines from a file that is rotated by rename (file -> file.1 -> file.2 ...).
 
-    def __init__(self, path, ino, offset):
+    Laurel's log is in RAM with few generations (docs/design.md, "Log storage"), so the reader can fall more than
+    one rotation behind (a burst, the enricher restarting). After a file is finished, the next one is the
+    generation just newer than it: if the finished file is now file.N, the next is file.(N-1). If the file is no
+    longer among the generations, Laurel deleted it (and maybe newer ones) before they were read: on_lost is
+    called and reading goes on with the oldest file left."""
+
+    def __init__(self, path, ino, offset, on_lost=None):
         self.path = path
         self.f = None
         self.ino = None
         self.buf = b""
-        st = self._stat(path)
-        old = self._stat(path + ".1")
-        if ino is not None and st and st.st_ino == ino:
-            self._open(path, offset)
-        elif ino is not None and old and old.st_ino == ino:
-            self._open(path + ".1", offset)  # rotated while stopped: finish the old file first
-        elif ino is not None:
-            print(f"enrich: saved input file is gone (rotated more than once?); starting at the beginning of "
-                  f"{path}", file=sys.stderr)
+        self.on_lost = on_lost or (lambda files: None)
+        if ino is None:
             self._open(path, 0)
+            return
+        n = self._index(ino)
+        if n is not None:
+            self._open(self._gen(n), offset)  # rotated while stopped: finish the older files first
         else:
-            self._open(path, 0)
+            print(f"enrich: saved input file is gone; starting at the oldest file of {path}", file=sys.stderr)
+            self._open(self._gen(self._oldest()), 0)
+            self.on_lost("restart")
+
+    def _gen(self, n):
+        return self.path if n == 0 else f"{self.path}.{n}"
 
     @staticmethod
     def _stat(p):
@@ -686,18 +764,59 @@ class Follower:
         except OSError:
             return None
 
+    def _index(self, ino):
+        """Generation number of the file with this inode (0 = the current file), or None."""
+        for n in range(1000):
+            st = self._stat(self._gen(n))
+            if st is None and n:
+                return None
+            if st is not None and st.st_ino == ino:
+                return n
+        return None
+
+    def _oldest(self):
+        n = 0
+        while self._stat(self._gen(n + 1)) is not None:
+            n += 1
+        return n
+
     def _open(self, p, offset):
+        f = open(p, "rb")
         if self.f:
             self.f.close()
-        self.f = open(p, "rb")
-        self.ino = os.fstat(self.f.fileno()).st_ino
-        size = os.fstat(self.f.fileno()).st_size
+        self.f = f
+        self.ino = os.fstat(f.fileno()).st_ino
+        size = os.fstat(f.fileno()).st_size
         self.pos = offset if offset <= size else 0  # end of the last line handed out
-        self.f.seek(self.pos)
+        f.seek(self.pos)
         self.buf = b""
 
     def position(self):
         return self.ino, self.pos
+
+    def _next(self):
+        """Open the file after the current one; False when the current one is still the newest."""
+        for _ in range(10):
+            n = self._index(self.ino)
+            if n == 0:
+                return False
+            if n is None:  # rotated out while (or before) it was read to the end: newer files may be gone too
+                self.on_lost("behind")
+                try:
+                    self._open(self._gen(self._oldest()), 0)
+                except OSError:
+                    continue
+                return True
+            try:
+                f = open(self._gen(n - 1), "rb")
+            except OSError:
+                continue
+            if self._index(self.ino) == n:  # no rotation in between: f is the successor
+                self.f.close()
+                self.f, self.ino, self.pos, self.buf = f, os.fstat(f.fileno()).st_ino, 0, b""
+                return True
+            f.close()
+        return False
 
     def lines(self):
         """Yield the complete lines available now; return when there are none."""
@@ -711,15 +830,15 @@ class Follower:
                     yield ln
                 continue
             st = self._stat(self.path)
-            if st is not None and st.st_ino != self.ino:
-                # Laurel renamed the file and started a new one; the old one is complete (drained above)
-                if self.buf:
-                    ln = self.buf
-                    self.buf = b""
-                    yield ln
-                self._open(self.path, 0)
-                continue
-            return
+            if st is not None and st.st_ino == self.ino:
+                return
+            # Laurel renamed the file and started a new one; the old one is complete (drained above)
+            if self.buf:
+                ln = self.buf
+                self.buf = b""
+                yield ln
+            if not self._next():
+                return
 
 
 def main():
@@ -732,6 +851,8 @@ def main():
     p.add_argument("--size", type=int, default=50_000_000, help="rotate output at this many bytes")
     p.add_argument("--generations", type=int, default=10)
     p.add_argument("--cache-entries", type=int, default=100_000)
+    p.add_argument("--cache-mb", type=int, default=128,
+                   help="memory bound of the command-line cache (MB); the least recently used are dropped first")
     p.add_argument("--state-entries", type=int, default=20_000, help="command lines kept across restarts")
     p.add_argument("--proc-max-age", type=float, default=10.0,
                    help="read /proc only for events younger than this many seconds")
@@ -742,18 +863,38 @@ def main():
 
     en = Enricher(a)
     ino = offset = None
+    argv_file = a.state + ".argv"
     try:
         with open(a.state) as f:
             st = json.load(f)
         ino, offset = st["ino"], st["offset"]
-        en.cache.load(st.get("argv", []))
+        en.cache.load(st.get("argv", []))  # state files written before the command lines had their own file
     except FileNotFoundError:
         pass
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"enrich: ignoring unreadable state {a.state}: {e}", file=sys.stderr)
+    try:
+        with open(argv_file) as f:
+            en.cache.load(json.load(f))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError) as e:
+        print(f"enrich: ignoring unreadable state {argv_file}: {e}", file=sys.stderr)
+    have_argv_file = os.path.exists(argv_file)
+    en.cache.changes = 0 if have_argv_file else len(en.cache.d)  # an old-format state: move its command lines
 
     first_run = ino is None
-    src = Follower(a.input, ino, offset or 0)
+    lost = {"n": 0, "t": 0.0}
+
+    def on_lost(why):
+        # rate-limited: one record per 10 s, with the number of losses since the last one
+        lost["n"] += 1
+        now = time.monotonic()
+        if now - lost["t"] >= 10:
+            alert(f"ALERT input_lost reason={why} count={lost['n']} input={a.input} (Laurel rotated away log files "
+                  f"before they were read; events are missing: docs/design.md, Log storage)")
+            lost["n"], lost["t"] = 0, now
+    src = Follower(a.input, ino, offset or 0, on_lost)
     out = RotatingWriter(a.output, a.size, a.generations)
     if first_run and not a.once:
         # First start: learn the command lines already logged (rotated files oldest first), but do not copy
@@ -778,15 +919,30 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 
-    def save():
-        out.flush()
-        i, o = src.position()
-        tmp = a.state + ".new"
+    def write(path, obj):
+        tmp = path + ".new"
         with open(tmp, "w") as f:
-            json.dump({"ino": i, "offset": o, "argv": en.cache.dump(a.state_entries)}, f)
+            json.dump(obj, f, separators=(",", ":"))
         os.chmod(tmp, 0o600)
-        os.replace(tmp, a.state)
+        os.replace(tmp, path)
 
+    def save(final=False):
+        # The read position is saved every SAVE_EVERY s. The command lines (several MB with the default
+        # --state-entries) are rewritten only when the cache changed, at most every ARGV_SAVE_EVERY s, and at
+        # stop: rewriting them every 30 s cost 0.15 s of CPU and 6.5 MB of disk writes each time on an idle
+        # host (docs/performance.md). They are written first, so a saved position never refers to command lines
+        # that were not saved. After a crash, the command lines of at most the last ARGV_SAVE_EVERY s are
+        # missing; events of those processes then take the command line from /proc or PROCTITLE.
+        nonlocal last_argv
+        out.flush()
+        now = time.monotonic()
+        if en.cache.changes and (final or now - last_argv >= ARGV_SAVE_EVERY):
+            write(argv_file, en.cache.dump(a.state_entries))
+            last_argv = now
+        i, o = src.position()
+        write(a.state, {"ino": i, "offset": o})
+
+    last_argv = time.monotonic() if have_argv_file else float("-inf")
     last_save = time.monotonic()
     while not stop:
         n = 0
@@ -815,7 +971,7 @@ def main():
             break
         if not n:
             time.sleep(POLL)
-    save()
+    save(final=True)
     print(f"enrich: stopped; {dict(en.stats)}", file=sys.stderr)
 
 

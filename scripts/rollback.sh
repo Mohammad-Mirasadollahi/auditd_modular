@@ -1,6 +1,7 @@
 #!/bin/sh
 # Emergency rollback (docs/operations.md). Run ON the server as root.
 # Disables the Laurel plugin and moves this project's rule modules out of /etc/audit/rules.d.
+# Turns auditd's raw log on again and removes Laurel's RAM log (var-log-laurel.mount).
 # Also removes the integrity timer, the command-line enricher, the capacity monitor and the process watcher services.
 # If rules are locked (enabled 2), files are changed but take effect only after a reboot.
 set -eu
@@ -16,6 +17,21 @@ if [ -f /etc/audit/plugins.d/laurel.conf ]; then
   cp -p /etc/audit/plugins.d/laurel.conf "$BACKUP/"
   sed -i 's/^\s*active\s*=.*/active = no/' /etc/audit/plugins.d/laurel.conf
   echo "Laurel plugin disabled"
+fi
+
+# Laurel is off now, so auditd's own raw log must be on again (deploy turns it off: docs/design.md, Log storage)
+if grep -qE '^\s*write_logs\s*=\s*no' /etc/audit/auditd.conf; then
+  cp -p /etc/audit/auditd.conf "$BACKUP/"
+  sed -i 's/^\s*write_logs\s*=.*/write_logs = yes/' /etc/audit/auditd.conf
+  echo "auditd raw log turned on again (write_logs = yes)"
+fi
+# Laurel's RAM log: not mounted again at boot; unmounted after auditd's restart below
+RAMLOG=0
+if [ -f /etc/systemd/system/var-log-laurel.mount ]; then
+  systemctl disable var-log-laurel.mount 2>/dev/null || true
+  mv /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf "$BACKUP/" 2>/dev/null || true
+  systemctl daemon-reload
+  RAMLOG=1
 fi
 
 if [ -f /etc/systemd/system/auditd-modular-integrity.timer ]; then
@@ -61,6 +77,11 @@ fi
 auditctl -D
 augenrules --load || true
 pkill -HUP -x auditd || true
+# The plugin change and write_logs take effect only when auditd starts again
+systemctl restart auditd || echo "WARNING: restart auditd yourself: systemctl restart auditd"
+if [ "$RAMLOG" -eq 1 ]; then
+  umount /var/log/laurel 2>/dev/null && echo "Laurel's RAM log unmounted" || echo "NOTE: /var/log/laurel stays a tmpfs until the next reboot"
+fi
 echo "rules now loaded:"; auditctl -l
 sleep 2
 auditctl -s

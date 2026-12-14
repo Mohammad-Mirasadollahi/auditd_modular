@@ -111,6 +111,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
+| 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`) | — |
 
 Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
 DNS, clipboard, named pipe connect, PE files) and 255.
@@ -135,6 +136,7 @@ event also has a `SYSCALL` record:
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
 | `USER` | 5 | text starts with `auditd-modular-procwatch KILLED` |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
+| `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
 
 The "text" of a `USER` record is its `msg` value. When the text contains `key: value` parts, Laurel splits it

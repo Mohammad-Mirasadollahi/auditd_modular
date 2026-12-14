@@ -6,7 +6,7 @@ then as fast as one process can. While it runs, the audit pipeline is measured:
 
   ops/s, us/op             worker throughput; sys_us/op is kernel time per operation, which includes the
                            cost of building audit records in the calling process
-  auditd/laurel/enrich %   CPU of each daemon over the window plus drain (100% = one core)
+  auditd/laurel/enrich/procwatch %   CPU of each daemon over the window plus drain (100% = one core)
   rss                      resident memory of each daemon after the window (MB)
   backlog_max, lost        kernel audit queue (read over netlink, no auditctl exec) and lost-record delta
   events, MB               lines and bytes Laurel wrote
@@ -81,7 +81,8 @@ def audit_marker(text):
 
 # ---------------------------------------------------------------- workloads (run in the worker process)
 def setup_dirs():
-    os.makedirs(WORK, exist_ok=True)
+    if os.geteuid() == 0:
+        os.makedirs(WORK, exist_ok=True)
 
 
 def w_exec():
@@ -245,6 +246,58 @@ def w_connect_udp():
     c.close()
 
 
+def w_sendto_udp():
+    # UDP sendto without connect (module 50, DET-029): a datagram to TEST-NET-1 (RFC 5737), the pattern of a
+    # resolver or a beacon that does not connect. One event each.
+    if not _srv:
+        _srv.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+    _srv[0].sendto(b"x", ("192.0.2.1", 9))
+
+
+def w_exec_kill9():
+    # a child killed by SIGKILL: exec event, kill syscall (DET-014, any user) and the process watcher's
+    # KILLED record (DET-080); no end event (the child makes no exit_group call)
+    p = subprocess.Popen(["/bin/sleep", "60"])
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+
+
+_n = [0]
+
+
+def w_exec_longargv():
+    # exec with a long, different command line each time (8 kB, like a long Java or Node command line): the
+    # enricher caches every command line (bounded by entries, not bytes) and copies it into the events that
+    # refer to it, so this measures its memory per entry and how much larger its output is than Laurel's
+    _n[0] += 1
+    args = ["/bin/true", f"--run={_n[0]}"] + [f"--opt{i}=" + "v" * 60 for i in range(128)]
+    pid = os.posix_spawn("/bin/true", args, {})
+    os.waitpid(pid, 0)
+
+
+def w_connect_forked():
+    # a forked child (no exec) that connects, like a server's worker or a backdoor that forks: the enricher has
+    # no exec event for it and reads /proc once per process
+    pid = os.fork()
+    if pid == 0:
+        try:
+            c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            c.connect(("192.0.2.1", 53))
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+
+
+def w_syscall_mix():
+    # common syscalls that no rule audits (stat, open/read/close of a world-readable file, getppid): the cost
+    # every process on the host pays for the audit rules being loaded (see --challenge, syscall tax)
+    os.stat("/")
+    fd = os.open("/etc/hostname", os.O_RDONLY)
+    os.read(fd, 64)
+    os.close(fd)
+    os.getppid()
+
+
 def w_bind_udp():
     c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     c.bind(("0.0.0.0", 0))
@@ -259,7 +312,7 @@ def w_unaudited():
 SCENARIOS = {
     # name: (function, modules, auid-dependent)
     "control_getppid": (w_unaudited, "none (control)", False),
-    "exec": (w_exec, "10 (+04/05 checked, no match)", False),
+    "exec": (w_exec, "10 + 12 (+04/05 checked, no match)", False),
     "exec_tmp": (w_exec_tmp, "05 + 10", False),
     "exec_setuid": (w_exec_setuid, "04 + 10 + 11 + 40", False),
     "fork": (w_fork, "11", False),
@@ -279,6 +332,11 @@ SCENARIOS = {
     "connect_tcp_lo": (w_connect_tcp_lo, "50", False),
     "connect_udp": (w_connect_udp, "50", False),
     "bind_udp": (w_bind_udp, "50", False),
+    "sendto_udp": (w_sendto_udp, "50 (sendto)", False),
+    "exec_kill9": (w_exec_kill9, "10 + 12 + 25 + process watcher", False),
+    "exec_longargv": (w_exec_longargv, "10 + 12 (8 kB command lines)", False),
+    "connect_forked": (w_connect_forked, "11 + 50 (forked child, no exec)", False),
+    "syscall_mix": (w_syscall_mix, "none (unaudited syscalls)", False),
 }
 
 
@@ -288,9 +346,11 @@ def worker(name, rate, secs, guard):
     fn = SCENARIOS[name][0]
     fn()  # warm-up (creates listeners, files)
     stop_flag = []
+    # Reading the audit status needs root; a worker under --as-uid runs only unaudited syscalls (no guard needed)
+    guarded = os.geteuid() == 0
 
     def watch():
-        while not stop_flag:
+        while guarded and not stop_flag:
             try:
                 if audit_status()["backlog"] > guard:
                     stop_flag.append("guard")
@@ -315,7 +375,7 @@ def worker(name, rate, secs, guard):
         n += 1
         # The watcher thread can be starved (GIL) by a tight loop: a single process reached 15 844 of 16 384
         # in the lab. Check synchronously as well.
-        if n % 256 == 0 and audit_status()["backlog"] > guard:
+        if guarded and n % 256 == 0 and audit_status()["backlog"] > guard:
             stop_flag.append("guard")
     el = time.monotonic() - t0
     r1 = os.times()
@@ -333,21 +393,30 @@ def worker(name, rate, secs, guard):
 TCK = os.sysconf("SC_CLK_TCK")
 
 
-def pids(name):
+def pids(name, arg=None):
+    """Processes whose comm is name; with arg, also one of whose arguments ends in arg. comm is cut at 15
+    characters, so the enricher, the process watcher and the capacity monitor all show "auditd-modular-"."""
     out = []
     for p in os.listdir("/proc"):
         if p.isdigit():
             try:
                 with open(f"/proc/{p}/comm") as f:
-                    if f.read().strip() == name:
-                        out.append(int(p))
+                    if f.read().strip() != name:
+                        continue
+                if arg:
+                    with open(f"/proc/{p}/cmdline", "rb") as f:
+                        if not any(a.endswith(arg.encode()) for a in f.read().split(b"\0")):
+                            continue
+                out.append(int(p))
             except OSError:
                 pass
     return out
 
 
 def daemons():
-    return {"auditd": pids("auditd"), "laurel": pids("laurel"), "enrich": pids("auditd-modular-")}
+    return {"auditd": pids("auditd"), "laurel": pids("laurel"),
+            "enrich": pids("auditd-modular-", "-enrich"), "procwatch": pids("auditd-modular-", "-procwatch"),
+            "capacity": pids("auditd-modular-", "-capacity")}
 
 
 def cpu_ticks(ps):
@@ -375,17 +444,70 @@ def rss_mb(ps):
     return t / 1024
 
 
+def proc_sum(ps, fn):
+    t = 0
+    for p in ps:
+        try:
+            t += fn(p)
+        except (OSError, ValueError, IndexError):
+            pass
+    return t
+
+
+def _io_wchar(p):
+    # bytes passed to write(2) and similar: the daemon's own log writes plus anything else it writes (state)
+    with open(f"/proc/{p}/io") as f:
+        for ln in f:
+            if ln.startswith("wchar:"):
+                return int(ln.split()[1])
+    return 0
+
+
+def _ctxt(p):
+    # context switches: each one is a wakeup of the daemon
+    n = 0
+    with open(f"/proc/{p}/status") as f:
+        for ln in f:
+            if ln.startswith(("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches")):
+                n += int(ln.split()[1])
+    return n
+
+
+def _fds(p):
+    return len(os.listdir(f"/proc/{p}/fd"))
+
+
+def snapshot(d):
+    """CPU ticks, written bytes, context switches, open files and RSS of each daemon."""
+    return {k: {"cpu": cpu_ticks(v), "wchar": proc_sum(v, _io_wchar), "ctxt": proc_sum(v, _ctxt),
+                "fds": proc_sum(v, _fds), "rss": rss_mb(v)} for k, v in d.items()}
+
+
+def add_deltas(r, d, s0, s1, wall):
+    for k in d:
+        cpu_s = (s1[k]["cpu"] - s0[k]["cpu"]) / TCK
+        r[f"{k}_cpu"] = round(cpu_s / wall * 100, 1)
+        r[f"{k}_cpu_s"] = round(cpu_s, 3)
+        r[f"{k}_wchar_MB"] = round((s1[k]["wchar"] - s0[k]["wchar"]) / 1e6, 3)
+        r[f"{k}_wakeups_s"] = round((s1[k]["ctxt"] - s0[k]["ctxt"]) / wall, 1)
+        r[f"{k}_fds"] = s1[k]["fds"]
+        r[f"{k}_fds_start"] = s0[k]["fds"]
+        r[f"{k}_rss"] = round(s1[k]["rss"], 1)
+        r[f"{k}_rss_start"] = round(s0[k]["rss"], 1)
+
+
 class LogCounter:
     """Counts lines and bytes appended to a file that is rotated by rename (file -> file.1), and optionally
     watches for a text. poll() keeps the file open, so a rotation is followed however often it happens."""
 
-    def __init__(self, path, from_end=True):
+    def __init__(self, path, from_end=True, count=None):
         self.path = path
         self.f = open(path, "rb")
         if from_end:
             self.f.seek(0, 2)
         self.lines = self.bytes = 0
         self.tail = b""
+        self.count, self.hits, self.part = count, 0, b""  # complete lines that contain count
 
     def poll(self, find=None):
         hit = False
@@ -394,6 +516,9 @@ class LogCounter:
             if chunk:
                 self.lines += chunk.count(b"\n")
                 self.bytes += len(chunk)
+                if self.count:
+                    *full, self.part = (self.part + chunk).split(b"\n")
+                    self.hits += sum(1 for ln in full if self.count in ln)
                 if find:
                     data = self.tail + chunk
                     hit = hit or find in data
@@ -420,9 +545,11 @@ def wait_marker(lc, marker, timeout=120):
     return None
 
 
-def run_worker(name, rate, secs, guard, noauid):
+def run_worker(name, rate, secs, guard, noauid, uid=None):
     cmd = [sys.executable, "-I", os.path.abspath(__file__), "--worker", name,
            "--rate", str(rate), "--secs", str(secs), "--guard", str(guard)]
+    if uid is not None:
+        cmd += ["--as-uid", str(uid)]
     if noauid:
         # a transient service has no login uid: rules with auid!=unset do not match
         cmd = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "-E", f"PERF_TAG={TAG}", "--"] + cmd
@@ -433,12 +560,11 @@ def run_worker(name, rate, secs, guard, noauid):
     raise RuntimeError(f"worker {name} failed: {out.stderr.strip()[-500:]}")
 
 
-def measure(name, rate, secs, guard, noauid=False):
+def measure(name, rate, secs, guard, noauid=False, count=None, uid=None):
     d = daemons()
     st0 = audit_status()
-    c0 = {k: cpu_ticks(v) for k, v in d.items()}
-    rss0 = {k: rss_mb(v) for k, v in d.items()}
-    lc = LogCounter(LAUREL_LOG)
+    s0 = snapshot(d)
+    lc = LogCounter(LAUREL_LOG, count=count)
     end_log = ENRICH_LOG if d["enrich"] and os.path.exists(ENRICH_LOG) else LAUREL_LOG
     ec = LogCounter(end_log) if end_log != LAUREL_LOG else None
     maxbl = [0]
@@ -464,7 +590,7 @@ def measure(name, rate, secs, guard, noauid=False):
         outs = [None] * len(parts)
 
         def one(i, sc, rt):
-            outs[i] = run_worker(sc, rt, secs, guard, noauid)
+            outs[i] = run_worker(sc, rt, secs, guard, noauid, uid)
         ths = [threading.Thread(target=one, args=(i, sc, rt)) for i, (sc, rt) in enumerate(parts)]
         [t.start() for t in ths]
         [t.join() for t in ths]
@@ -472,7 +598,7 @@ def measure(name, rate, secs, guard, noauid=False):
                "sys": sum(o["sys"] for o in outs), "guard": any(o["guard"] for o in outs)}
         rate = sum(rt for _, rt in parts)
     else:
-        res = run_worker(name, rate, secs, guard, noauid)
+        res = run_worker(name, rate, secs, guard, noauid, uid)
     t_load = time.monotonic() - t0
     # Only [A-Za-z0-9_-]: Laurel parses USER text into key/value pairs at ':' and '='
     marker = re.sub(r"[^A-Za-z0-9_-]", "_", f"{TAG}-mark-{name}-{rate}-{int(noauid)}-{time.monotonic_ns()}")
@@ -481,7 +607,7 @@ def measure(name, rate, secs, guard, noauid=False):
     audit_marker(marker)
     drain = wait_marker(ec or lc, marker)
     wall = time.monotonic() - t0
-    c1 = {k: cpu_ticks(v) for k, v in d.items()}
+    s1 = snapshot(d)
     lc.poll()
     st1 = audit_status()
     ops = res["ops"]
@@ -494,12 +620,10 @@ def measure(name, rate, secs, guard, noauid=False):
         "MB": round(lc.bytes / 1e6, 2), "enrich_MB": round(ec.bytes / 1e6, 2) if ec else None,
         "backlog_max": maxbl[0], "lost": st1["lost"] - st0["lost"],
         "drain_s": round(drain, 2) if drain is not None else "timeout",
-        "guard_stop": res["guard"], "load_s": round(t_load, 1),
+        "guard_stop": res["guard"], "load_s": round(t_load, 1), "wall_s": round(wall, 2),
+        "sys_s": round(res["sys"], 3), "elapsed_s": round(res["elapsed"], 3), "hits": lc.hits,
     }
-    for k in c0:
-        r[f"{k}_cpu"] = round((c1[k] - c0[k]) / TCK / wall * 100, 1)
-        r[f"{k}_rss"] = round(rss_mb(d[k]), 1)
-        r[f"{k}_rss_start"] = round(rss0[k], 1)
+    add_deltas(r, d, s0, s1, wall)
     return r
 
 
@@ -565,6 +689,7 @@ def main():
     p.add_argument("--guard", type=int, default=0, help="stop load above this backlog (default 25%% of limit)")
     p.add_argument("--out", help="append JSON results here")
     p.add_argument("--worker")
+    p.add_argument("--as-uid", type=int, help=argparse.SUPPRESS)
     p.add_argument("--capacity", action="store_true",
                    help="find the sustained events/s of this host's pipeline (step ramp, --secs per step)")
     a = p.parse_args()
@@ -575,6 +700,15 @@ def main():
     if a.worker:
         global TAG
         TAG = os.environ.get("PERF_TAG", TAG)
+        if a.as_uid is not None:
+            # Switch user, then fork: the audit context of a task is decided when it is created (task filter
+            # list), so only the child runs under the rules that match the new uid (--challenge, syscall tax)
+            os.setgroups([])
+            os.setresgid(a.as_uid, a.as_uid, a.as_uid)
+            os.setresuid(a.as_uid, a.as_uid, a.as_uid)
+            pid = os.fork()
+            if pid:
+                os._exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         return worker(a.worker, a.rate, a.secs, a.guard)
     if os.geteuid() != 0:
         sys.exit("run as root")
@@ -592,7 +726,7 @@ def main():
     print(f"# tag {TAG}  enabled={st['enabled']} failure={st['failure']} backlog_limit={st['backlog_limit']} "
           f"guard={guard}  daemons={ {k: v for k, v in daemons().items()} }", flush=True)
     cols = ("scenario", "rate", "auid", "ops_s", "us_op", "sys_us_op", "events_per_op", "auditd_cpu",
-            "laurel_cpu", "enrich_cpu", "backlog_max", "lost", "drain_s", "MB", "guard_stop")
+            "laurel_cpu", "enrich_cpu", "procwatch_cpu", "backlog_max", "lost", "drain_s", "MB", "guard_stop")
     print("\t".join(cols), flush=True)
     try:
         for n in names:
@@ -600,7 +734,7 @@ def main():
                 r = measure(n, 0, a.secs, guard)
                 print("\t".join(str(r.get(c)) for c in cols), flush=True)
                 print("# rss MB start->end: " + ", ".join(f"{k} {r[k + '_rss_start']}->{r[k + '_rss']}"
-                                                         for k in ("auditd", "laurel", "enrich")), flush=True)
+                                                         for k in ("auditd", "laurel", "enrich", "procwatch")), flush=True)
                 if a.out:
                     with open(a.out, "a") as f:
                         f.write(json.dumps(r) + "\n")

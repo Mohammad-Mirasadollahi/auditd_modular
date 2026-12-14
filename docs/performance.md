@@ -226,13 +226,45 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 | :--- | :--- | :--- | :--- |
 | Remove noise | `measure.sh` top keys/programs → Laurel `filter-labels`, labels, rule tuning (operations.md §4) | fewer events is the only lever that scales without limit | tuning time; never drop detection coverage |
 | Faster enricher | default since this change (splices the command line into the original line; only exec events are parsed) | enricher CPU at 3 000 events/s: ≈ 17% → 4–6% of a core; 2.5× less CPU offline, byte-for-byte same fields (0 differences in 179 641 events) | — |
-| `--raw-log no` | `deploy.sh --raw-log no --apply`, then `systemctl restart auditd` | auditd CPU −20–25%; capacity 6 000 and 6 000 events/s (raw log on: 6 000 and 4 000) | no `ausearch`/`aureport`; Laurel's log is then the only copy |
+| One copy on disk (default) | `deploy.sh --all` (raw log off, Laurel's log in RAM) | disk writes 6.2 → 2.1 kB per event, auditd CPU −29% (soak, [Challenge suite](#challenge-suite)); raw log off alone: capacity 6 000 and 6 000 events/s (raw log on: 6 000 and 4 000) | no `ausearch`/`aureport`; no second copy on the host (design.md, Log storage) |
 | `--no-enrich` | `deploy.sh --no-enrich --apply` | removes the third copy of every event and the enricher's CPU | no `PPID.ARGV`; the SIEM reads Laurel's log |
 | `--backlog N` | `deploy.sh --backlog 65536 --apply` | absorbs longer bursts (32 768 ≈ 16 s at 2 000 events/s above capacity; 65 536 ≈ 33 s) | kernel memory while the queue is full; does not raise sustained capacity |
 | More vCPU, faster disk | VM sizing | not measured here (inferred from the CPU and I/O profile above) | — |
 
 After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling, then set it
 with `deploy.sh --ceiling N --apply`.
+
+## Challenge suite
+[`tests/perf/challenge.py`](../tests/perf/challenge.py) loads the whole pipeline the way a production server does and
+gives each item a budget, so anything that raises a host's resource use shows up as FAIL. Items: rest (CPU, wakeups,
+writes that are not log lines), the cost every process pays for the loaded rules ("tax": the same unaudited
+syscalls with and without an audit context, through a temporary `never,task` rule for an unused uid), program-start
+storm (one worker per CPU), 8 kB command lines, the enricher's cache pushed past its limit, network events of forked
+children, 1 000 network events/s, thread storm, SIGKILL storm (every killed process must be recorded), and a mixed
+soak (960 operations/s) for leaks, loss and disk writes of the whole host. Per daemon it measures CPU seconds, bytes
+written (`/proc/<pid>/io`), wakeups (context switches), open files and memory.
+
+Lab, 2 vCPU, 2026-12-14. "Before": the version of the previous release; "after": this version (one copy on disk,
+state file and cache fixes):
+
+| Item | Budget | Before | After |
+| :--- | ---: | ---: | ---: |
+| CPU of all daemons at rest | 0.5% | 0.95% FAIL | 0.22% |
+| Enricher writes besides its log, at rest | 5 MB/h | 353 MB/h FAIL (full state file every 30 s) | 0 |
+| Enricher cache with 8 kB command lines (100 000 entries) | 154 MB | 3 300 MB, unbounded (offline) FAIL | 127 MB (bounded by `--cache-mb 128`) |
+| Disk writes per event, whole host (soak) | 3 kB | ≈ 6.2 kB (three copies; per-daemon bytes) | 2.1 kB (measured on the disks) |
+| auditd / Laurel / enricher CPU (soak, 960 ops/s, 1 620 events/s) | — | 19.1 / 22.9 / 14.2% | 13.6 / 26.5 / 12.6% |
+| Records lost, any item | 0 | 0 | 0 |
+| Killed processes recorded | all | 2 049 / 2 048 | 2 561 / 2 560 |
+| Unaudited syscalls, extra time ("tax") | 25% | +141% FAIL | +175% FAIL (open) |
+| Process watcher CPU per program start | 100 µs | 201 µs FAIL | 150 µs FAIL (open) |
+| Enricher CPU per program start, 8 kB command lines | 300 µs | 372 µs FAIL | 475 µs FAIL (open) |
+| Enricher CPU per network event | 150 µs | 174 µs FAIL | 150 µs (at the limit) |
+| Laurel memory growth during the soak | 5 MB | 10.3 MB FAIL | 15.4 MB FAIL (open) |
+
+("Killed processes recorded" counts one more than the load: the stress worker's own helper.) The open items are the
+next steps. The tax is paid by every process on the host whether or not anything is recorded: a syscall with an
+audit context runs the rule lists on entry and exit (inferred from the measurement; to be traced).
 
 ## Run it
 ```sh
@@ -241,6 +273,8 @@ python3 tests/perf/stress.py --noauid                       # all modules, 100/s
 python3 tests/perf/stress.py --capacity --secs 15            # this host's sustained events/s (run twice)
 python3 tests/perf/stress.py --rate 2000 --max-secs 0 connect_udp           # one fixed rate
 python3 tests/perf/stress.py --secs 300 mix:exec:30,thread:50,file_churn:50  # concurrent soak
+python3 tests/perf/challenge.py                             # every item with its budget (≈ 10 min); exit 1 on FAIL
+python3 tests/perf/challenge.py idle tax soak --soak 600    # some items only
 ```
 Run from an SSH session as root, on a test host first. Writes only dot-files that cron, systemd and profile.d ignore,
 and removes them at the end. The load raises the SIEM's ingest volume for the duration of the test.

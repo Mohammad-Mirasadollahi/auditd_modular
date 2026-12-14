@@ -1,8 +1,9 @@
 # Keys to set in /etc/audit/auditd.conf (audit 3.x). Applied by scripts/deploy.sh --auditd-conf.
 # Source: auditd.conf(5). Format: key = value (one per line; comments ignored).
 local_events = yes
-# Keeps the raw log for ausearch/aureport debugging. Set to no to halve disk use once Laurel output is shipped.
-write_logs = yes
+# No raw log: the enricher's log is the only copy on disk (docs/design.md, "Log storage"). Per host, keep it for
+# ausearch/aureport with: deploy.sh --raw-log yes
+write_logs = no
 # RAW: translation is done once, by Laurel
 log_format = RAW
 priority_boost = 4
