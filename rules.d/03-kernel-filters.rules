@@ -1,0 +1,17 @@
+## 03-kernel-filters.rules - kernel filters for hosts WITHOUT the enricher (deploy.sh --no-enrich).
+## On a host with the enricher these filters are rules of the tuning file (builtin-threads, builtin-cgroup-xattr;
+## docs/tuning.md section 15) and deploy.sh does not install this module. "never" rules must come before the
+## "always" rules they exclude: 03 sorts before 11 and 31.
+
+# Thread creation (clone with CLONE_VM = 0x00000100, verified in /usr/include/linux/sched.h on the lab host); used by
+# 11-fork-tracking.rules. The flags are the FIRST argument of the raw clone syscall on x86_64 and i386 (a0); clone(2),
+# VERSIONS https://man7.org/linux/man-pages/man2/clone.2.html . laurel-audit-rules(7) v0.8.2 uses a2 (parent_tid, a
+# pointer): measured on the lab host, that filter let through 5 274 CLONE_VM clones in 20 minutes (load test,
+# docs/performance.md).
+-a never,exit -F arch=b32 -S clone -F a0&0x100
+-a never,exit -F arch=b64 -S clone -F a0&0x100
+
+# xattr changes on cgroupfs; used by 31-persistence-extended.rules (DET-052). Lab: the per-user systemd manager runs
+# with the user's auid and removes xattrs on cgroupfs every time a user service restarts (572 events in 10 minutes).
+# cgroupfs holds no executables. xattr(7) https://man7.org/linux/man-pages/man7/xattr.7.html
+-a never,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F dir=/sys/fs/cgroup

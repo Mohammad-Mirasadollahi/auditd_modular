@@ -122,14 +122,58 @@ bins_ready() {  # the Rust binaries exist and match their sources; builds them i
 }
 if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_TUN" -eq 1 ]; then bins_ready; fi
 
+# ---- where the shipped filters live (docs/tuning.md section 15)
+# With the enricher (installed, or installed now) they are rules of the tuning file: Laurel's filter-keys and
+# filter-sockaddr are empty, 03-kernel-filters.rules is not installed and 49-network-trusted.rules has no "never"
+# rule. Without the enricher (--no-enrich) nothing reads the tuning file, so the old filters stay.
+TUNMODE=0
+if [ "$NO_ENRICH" -eq 0 ]; then
+  if [ "$DO_ENRICH" -eq 1 ] || systemctl is-enabled --quiet auditd-modular-enrich.service 2>/dev/null; then TUNMODE=1; fi
+fi
+LAUREL_CONF=/etc/laurel/config.toml
+NETF=/etc/audit/rules.d/49-network-trusted.rules
+laurel_conf_render() {  # laurel/config.toml as this host needs it: with the enricher, without the two filter lists
+  if [ "$TUNMODE" -eq 1 ]; then
+    awk '/^filter-keys *=/ { print "filter-keys = [ ]   # with the enricher: tuning file, builtin-fork-tracking"; next }
+         /^filter-sockaddr *=/ { print "filter-sockaddr = [ ]   # with the enricher: tuning file, builtin-loopback-*"
+                                 if ($0 !~ /]/) skip = 1; next }
+         skip { if ($0 ~ /]/) skip = 0; next }
+         { print }' "$REPO/laurel/config.toml"
+  else
+    cat "$REPO/laurel/config.toml"
+  fi
+}
+laurel_filters_match() {  # 0 when the installed Laurel config's filter lists fit this host's mode
+  [ -f "$LAUREL_CONF" ] || return 0
+  if [ "$TUNMODE" -eq 1 ]; then ! grep -qE '^filter-keys *= *\[ *"|^filter-sockaddr *= *\[ *("|$)' "$LAUREL_CONF"
+  else grep -qE '^filter-keys *= *\[ *"' "$LAUREL_CONF"; fi
+}
+nf_gen() {  # 49-network-trusted.rules for this host's mode, to stdout (notes on stderr)
+  if [ "$TUNMODE" -eq 1 ]; then "$BIN/auditd-modular-net-filter" --tuning "$TUNF"
+  else "$BIN/auditd-modular-net-filter" --shipped "$REPO/auditd/network-trusted.conf"; fi
+}
+
 # ---- tuning file (docs/tuning.md)
 TUNF=/etc/auditd-modular/tuning.toml
+# sha256 of the files earlier versions shipped: such a file was never edited, so it is updated (docs/tuning.md)
+TUNF_SHIPPED="9cc4130f995ad4f461ab745dc79a99eabc1435d787a4270ea2ee04203bc6b289"
 tuning_step() {
   echo "== Tuning file ($TUNF, docs/tuning.md)"
-  if [ -f "$TUNF" ]; then
+  if [ -f "$TUNF" ] && cmp -s "$TUNF" "$REPO/auditd/tuning.example.toml"; then
+    echo "unchanged: $TUNF (as shipped)"
+  elif [ -f "$TUNF" ] && echo "$TUNF_SHIPPED" | grep -qx "$(sha256sum "$TUNF" | cut -d' ' -f1)"; then
+    echo "update: $TUNF (left as an earlier version shipped it: the shipped filters are now rules of this file)"
+    run mkdir -p "$BACKUP"; run cp -p "$TUNF" "$BACKUP/"
+    run install -m 0640 "$REPO/auditd/tuning.example.toml" "$TUNF"
+  elif [ -f "$TUNF" ]; then
     echo "unchanged: $TUNF (yours; never overwritten)"
+    if [ "$TUNMODE" -eq 1 ] && ! grep -q '^name = "builtin-' "$TUNF"; then
+      echo "NOTE: $TUNF has no builtin-* rule: the filters this project used to set in the kernel rules and in Laurel"
+      echo "      (forks, threads, cgroup xattrs, loopback, trusted network programs) are not applied on this host."
+      echo "      Copy the section 'Filters moved from the kernel rules and Laurel' of $REPO/auditd/tuning.example.toml"
+    fi
   else
-    echo "install: $TUNF (the example: every rule commented out, nothing is filtered)"
+    echo "install: $TUNF (shipped filters as builtin-* rules; examples as comments)"
     run install -d -m 0755 /etc/auditd-modular
     run install -m 0640 "$REPO/auditd/tuning.example.toml" "$TUNF"
   fi
@@ -153,9 +197,22 @@ tuning_step() {
     echo "NOTE: the enricher is not running; it reads the file when it starts"
   fi
 }
+net_watch_step() {  # with the enricher: the DET-081 watches follow the tuning file's trusted programs
+  [ "$TUNMODE" -eq 1 ] && [ -f "$TUNF" ] || return 0
+  tmp=$(mktemp)
+  if ! nf_gen > "$tmp"; then rm -f "$tmp"; echo "ERROR: $NETF not regenerated (above)" >&2; return 1; fi
+  if [ -f "$NETF" ] && cmp -s "$tmp" "$NETF"; then rm -f "$tmp"; echo "unchanged: $NETF"; return 0; fi
+  echo "install: $NETF (DET-081 watches of the programs the tuning file trusts)"
+  if [ "$APPLY" -eq 1 ]; then
+    mkdir -p "$BACKUP"; [ -f "$NETF" ] && cp -p "$NETF" "$BACKUP/"
+    install -m 0640 "$tmp" "$NETF"; rm -f "$tmp"
+    augenrules --load >/dev/null || echo "ERROR: augenrules reported a failure: augenrules --load" >&2
+  else rm -f "$tmp"; echo "DRY-RUN: augenrules --load"; fi
+}
 if [ "$DO_TUN" -eq 1 ] && [ "$OTHER" -eq 0 ]; then
-  # --tuning alone: the file only, no rule module, no load
+  # --tuning alone: the file and the watches of the programs it trusts; no rule module
   rc=0; tuning_step || rc=1
+  [ "$rc" -eq 0 ] && { net_watch_step || rc=1; }
   if [ "$rc" -eq 0 ] && [ -x /usr/local/sbin/auditd-modular-integrity ]; then
     run /usr/local/sbin/auditd-modular-integrity --baseline
   fi
@@ -171,6 +228,11 @@ fi
 select_rules() {
   for f in "$REPO"/rules.d/*.rules; do
     p=$(basename "$f" | cut -c1-2)
+    if [ "$p" = 03 ]; then
+      # kernel filters for 11 and 31, only on a host without the enricher (docs/tuning.md section 15)
+      [ "$TUNMODE" -eq 0 ] && [ "$RULES" != none ] && { [ -z "$RULES" ] || case ",$RULES," in *,03,*|*,11,*|*,31,*) true ;; *) false ;; esac; } && echo "$f"
+      continue
+    fi
     if [ "$RULES" = "none" ]; then
       continue
     elif [ -z "$RULES" ]; then
@@ -188,6 +250,10 @@ if [ -f /etc/audit/rules.d/99-finalize.rules ]; then
   echo "remove: /etc/audit/rules.d/99-finalize.rules (old -e 2 lock; moved to $BACKUP)"
   run mv /etc/audit/rules.d/99-finalize.rules "$BACKUP/"
 fi
+if [ "$TUNMODE" -eq 1 ] && [ -f /etc/audit/rules.d/03-kernel-filters.rules ]; then
+  echo "remove: /etc/audit/rules.d/03-kernel-filters.rules (with the enricher these filters are tuning rules; moved to $BACKUP)"
+  run mv /etc/audit/rules.d/03-kernel-filters.rules "$BACKUP/"
+fi
 for f in $(select_rules); do
   dst=/etc/audit/rules.d/$(basename "$f")
   if [ -f "$dst" ] && cmp -s "$f" "$dst"; then echo "unchanged: $dst"; continue; fi
@@ -196,16 +262,19 @@ for f in $(select_rules); do
   run install -m 0640 "$f" "$dst"
 done
 
-if [ "$DO_LAUREL" -eq 1 ]; then
+if [ "$DO_LAUREL" -eq 1 ] || ! laurel_filters_match; then
   echo "== Laurel"
+  [ "$DO_LAUREL" -eq 1 ] || echo "NOTE: Laurel's filter lists do not fit this host (enricher: $([ "$TUNMODE" -eq 1 ] && echo yes || echo no)): installing laurel/config.toml"
   [ -x /usr/local/sbin/laurel ] || echo "WARNING: /usr/local/sbin/laurel not found"
-  for pair in "laurel/config.toml:/etc/laurel/config.toml" "auditd/plugins.d/laurel.conf:/etc/audit/plugins.d/laurel.conf"; do
-    src="$REPO/${pair%%:*}"; dst="${pair#*:}"
+  lc=$(mktemp); laurel_conf_render > "$lc"
+  for pair in "$lc:/etc/laurel/config.toml" "$REPO/auditd/plugins.d/laurel.conf:/etc/audit/plugins.d/laurel.conf"; do
+    src="${pair%%:*}"; dst="${pair#*:}"
     if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
     echo "install: $dst"; [ -f "$dst" ] && diff -u "$dst" "$src" || true
     [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
     run install -D -m 0640 "$src" "$dst"
   done
+  rm -f "$lc"
 fi
 
 if [ "$DO_CONF" -eq 1 ]; then
@@ -426,12 +495,31 @@ if [ "$DO_HOST" -eq 1 ]; then
   if [ "$APPLY" -eq 1 ]; then sh "$REPO/scripts/gen-host-rules.sh" --apply; else sh "$REPO/scripts/gen-host-rules.sh" | grep -c '^-' | sed 's/^/DRY-RUN: would write rules: /'; fi
 fi
 
-if [ "$DO_NET" -eq 1 ]; then
-  echo "== Network trusted list (49-network-trusted.rules)"
-  [ -f /etc/audit/rules.d/49-network-trusted.rules ] && run cp -p /etc/audit/rules.d/49-network-trusted.rules "$BACKUP/"
-  nf() { "$BIN/auditd-modular-net-filter" --shipped "$REPO/auditd/network-trusted.conf" "$@"; }
-  if [ "$APPLY" -eq 1 ]; then nf --apply
-  else nf | grep -c '^-a never,exit -F arch=b64' | sed 's/^/DRY-RUN: trusted programs: /'; fi
+net_mismatch=0
+if [ -f "$NETF" ]; then
+  if [ "$TUNMODE" -eq 1 ] && grep -q '^-a never' "$NETF"; then net_mismatch=1; fi
+  if [ "$TUNMODE" -eq 0 ] && ! grep -q '^-a never' "$NETF" && grep -q '^-w ' "$NETF"; then net_mismatch=1; fi
+fi
+if [ "$DO_NET" -eq 1 ] || [ "$net_mismatch" -eq 1 ] || { [ "$DO_TUN" -eq 1 ] && [ "$TUNMODE" -eq 1 ]; }; then
+  if [ "$TUNMODE" -eq 1 ]; then
+    echo "== Network trusted programs: DET-081 watches from the tuning file ($NETF; the tuning file drops their connections)"
+  else
+    echo "== Network trusted list ($NETF, auditd/network-trusted.conf)"
+  fi
+  if [ ! -x "$BIN/auditd-modular-net-filter" ]; then echo "ERROR: $BIN/auditd-modular-net-filter missing (sh scripts/build.sh)" >&2
+  elif [ "$TUNMODE" -eq 1 ] && [ ! -f "$TUNF" ] && [ "$APPLY" -eq 1 ]; then echo "ERROR: no $TUNF (deploy.sh --tuning)" >&2
+  else
+    tmp=$(mktemp)
+    if [ "$TUNMODE" -eq 1 ] && [ ! -f "$TUNF" ]; then echo "DRY-RUN: generated from $TUNF once it is installed"
+    elif nf_gen > "$tmp"; then
+      if [ -f "$NETF" ] && cmp -s "$tmp" "$NETF"; then echo "unchanged: $NETF"
+      elif [ "$APPLY" -eq 1 ]; then
+        [ -f "$NETF" ] && cp -p "$NETF" "$BACKUP/"
+        install -m 0640 "$tmp" "$NETF"; echo "written: $NETF ($(grep -c '^-w ' "$NETF") programs)"
+      else echo "DRY-RUN: write $NETF ($(grep -c '^-w ' "$tmp") programs, $(grep -c '^-a never' "$tmp") never rules)"; fi
+    else echo "ERROR: $NETF not regenerated (above)" >&2; fi
+    rm -f "$tmp"
+  fi
 fi
 
 echo "== Load"

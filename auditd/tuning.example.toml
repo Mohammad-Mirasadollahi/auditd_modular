@@ -1,7 +1,9 @@
 # Auditd-Modular tuning file: events to leave out of the final log (docs/tuning.md).
 #
 # Installed as /etc/auditd-modular/tuning.toml by "sh scripts/deploy.sh --tuning --apply" when that file does not
-# exist yet; an existing file is never overwritten. As shipped, every rule below is a comment: nothing is filtered.
+# exist yet; an existing file is never overwritten (a file left exactly as an earlier version shipped it is
+# updated). As shipped, it holds the filters this project used to set in the kernel rules and in Laurel (rules
+# named builtin-*, below); every other rule is an example in a comment. Change or remove any of them like your own.
 #
 # Daily use:
 #   1. Find the fields of a noisy event and a rule to start from:
@@ -23,6 +25,311 @@
 
 version = 1
 mode = "drop"            # the default for rules without their own mode
+
+# --- Filters moved from the kernel rules and Laurel (docs/tuning.md section 15) ---
+# Same result as before; the events are now created and then left out here, and counted per rule (tuning_stats).
+# On a host without the enricher (deploy.sh --no-enrich) the old filters are used instead and this file is not read.
+
+# Thread creation: clone with CLONE_VM (0x100) in its flags, the first argument (a0, written as hex). Was a kernel
+# "never" rule in 11-fork-tracking.rules. clone(2) https://man7.org/linux/man-pages/man2/clone.2.html
+[[exclude]]
+name = "builtin-threads"
+eventid = [110]
+[exclude.match]
+"SYSCALL.SYSCALL" = { is = "clone" }
+"SYSCALL.ARGV.0" = { regex = '^0x[0-9a-f]*[13579bdf][0-9a-f]{2}$' }
+
+# Fork events (key fork_tracking) feed Laurel's process tree. Was Laurel's filter-keys; like Laurel's
+# keep-first-per-process, the first event of each process is kept: other events point to it.
+[[exclude]]
+name = "builtin-fork-tracking"
+eventid = [110]
+keep_first_per_process = true
+[exclude.match]
+"SYSCALL.key" = { is = "fork_tracking" }
+
+# xattr changes on cgroupfs (the per-user systemd manager, at every user service restart; cgroupfs holds no
+# programs). Was a kernel "never" rule in 31-persistence-extended.rules. The kernel tested the real directory; the
+# path in the event is the text the program passed, so the regex refuses "." and ".." parts
+# (/sys/fs/cgroup/../../usr/bin/x is another file). Same syscalls as the kernel rule (not ioctl, chattr).
+[[exclude]]
+name = "builtin-cgroup-xattr"
+eventid = [105]
+[exclude.match]
+"SYSCALL.SYSCALL" = { in = ["setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr"] }
+"PATH.name" = { regex = '^/sys/fs/cgroup(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*/?$' }
+
+# Loopback connections and ports. Was Laurel's filter-sockaddr (127.0.0.1, ::1), which keeps the first event of a
+# process; this rule also matches the ::ffff:127.0.0.1 form.
+[[exclude]]
+name = "builtin-loopback-connect"
+eventid = [3]
+keep_first_per_process = true
+[exclude.match]
+"EVENT.Network.DestinationIp" = { cidr = ["127.0.0.1", "::1"] }
+
+[[exclude]]
+name = "builtin-loopback-bind"
+eventid = [125]
+keep_first_per_process = true
+[exclude.match]
+"EVENT.Network.LocalIp" = { cidr = ["127.0.0.1", "::1"] }
+
+# Trusted system programs' outbound connections (was auditd/network-trusted.conf, kernel "never" rules in
+# 49-network-trusted.rules; docs/network.md). Each holds only when it is exactly this program, started by a
+# service (no login user: AUID unset) and running as the listed user. A copy, a login session or another user
+# is recorded. Changing or hardlinking one of these files is DET-081 (auditd-modular-net-filter watches every
+# program a network drop rule here names). Programs that are not installed cost nothing.
+
+# APT downloads (https is a link to it)
+[[exclude]]
+name = "builtin-net-apt-http"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/apt/methods/http" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "_apt" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# APT mirror lists
+[[exclude]]
+name = "builtin-net-apt-mirror"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/apt/methods/mirror" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "_apt" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# snap store (deb install)
+[[exclude]]
+name = "builtin-net-snapd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/snapd/snapd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# snap store (every installed snapd revision)
+[[exclude]]
+name = "builtin-net-snapd-snap"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { regex = '^/snap/snapd/[0-9]+/usr/lib/snapd/snapd$' }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# PackageKit updates
+[[exclude]]
+name = "builtin-net-packagekitd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/libexec/packagekitd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# firmware update metadata
+[[exclude]]
+name = "builtin-net-fwupd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/libexec/fwupd/fwupd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# dnf5 (RHEL/Fedora)
+[[exclude]]
+name = "builtin-net-dnf5"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/bin/dnf5" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# zypper (SUSE)
+[[exclude]]
+name = "builtin-net-zypper"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/bin/zypper" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# NTP
+[[exclude]]
+name = "builtin-net-chronyd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/chronyd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { in = ["_chrony", "chrony"] }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# NTP
+[[exclude]]
+name = "builtin-net-systemd-timesyncd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/systemd/systemd-timesyncd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "systemd-timesync" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# NTP
+[[exclude]]
+name = "builtin-net-ntpd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/ntpd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { in = ["ntp", "ntpsec"] }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# DNS upstream queries
+[[exclude]]
+name = "builtin-net-systemd-resolved"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/systemd/systemd-resolved" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "systemd-resolve" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# DHCP, network setup
+[[exclude]]
+name = "builtin-net-systemd-networkd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/systemd/systemd-networkd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "systemd-network" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# DHCP, connectivity check
+[[exclude]]
+name = "builtin-net-NetworkManager"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/NetworkManager" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# DHCP
+[[exclude]]
+name = "builtin-net-dhclient"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/dhclient" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# DHCP
+[[exclude]]
+name = "builtin-net-dhcpcd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/dhcpcd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { in = ["dhcpcd", "root"] }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# mDNS
+[[exclude]]
+name = "builtin-net-avahi-daemon"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/avahi-daemon" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "avahi" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# probes the SSH port at boot (lab-observed)
+[[exclude]]
+name = "builtin-net-sshd-socket-generator"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/systemd/system-generators/sshd-socket-generator" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# printing
+[[exclude]]
+name = "builtin-net-cupsd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/cupsd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# printer discovery
+[[exclude]]
+name = "builtin-net-cups-browsed"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/cups-browsed" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { in = ["cups-browsed", "root"] }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# printing (snap)
+[[exclude]]
+name = "builtin-net-cupsd-snap"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { regex = '^/snap/cups/[0-9]+/sbin/cupsd$' }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# printer discovery (snap)
+[[exclude]]
+name = "builtin-net-cups-browsed-snap"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { regex = '^/snap/cups/[0-9]+/sbin/cups-browsed$' }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# syslog forwarding
+[[exclude]]
+name = "builtin-net-rsyslogd"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/rsyslogd" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { in = ["syslog", "root"] }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# audit forwarding
+[[exclude]]
+name = "builtin-net-audisp-remote"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/sbin/audisp-remote" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "root" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
+
+# journal forwarding
+[[exclude]]
+name = "builtin-net-systemd-journal-upload"
+eventid = [3, 125]
+[exclude.match]
+"SYSCALL.exe" = { is = "/usr/lib/systemd/systemd-journal-upload" }
+"SYSCALL.AUID" = { is = "unset" }
+"SYSCALL.UID" = { is = "systemd-journal-upload" }
+"SYSCALL.SYSCALL" = { in = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"] }
 
 # --- Examples (remove the leading "# " of a rule to use it) ---
 

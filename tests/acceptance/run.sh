@@ -39,7 +39,12 @@ check() {
   t=$1; det=$2; key=$3; pat=$4
   kf=$(mktemp); pf=$(mktemp)
   printf '"%s"\n' "$key" > "$kf"; printf '%s\n' "$pat" > "$pf"
-  out=$(new_lines | grep -F -f "$kf" | grep -F -f "$pf" | grep -vF '"comm":"grep"')
+  # up to 5 tries (new_lines waits 3 s each): after a HUP Laurel reloads its state before it writes again, which took
+  # 6 s on the lab after a heavy load (the events were late, not lost)
+  i=0; out=""
+  while [ -z "$out" ] && [ $i -lt 5 ]; do
+    out=$(new_lines | grep -F -f "$kf" | grep -F -f "$pf" | grep -vF '"comm":"grep"'); i=$((i + 1))
+  done
   rm -f "$kf" "$pf"
   if [ -n "$out" ]; then
     echo "PASS  #$t $det key=$key"
@@ -552,7 +557,10 @@ ASM
           as --32 -o "$d/c32.o" "$d/c32.s" 2>/dev/null && ld -m elf_i386 -o "$d/c32" "$d/c32.o" 2>/dev/null && "$d/c32" && b32=yes
         fi
         trusted=no
-        if [ -x "$m" ] && grep -q "exe=$m " /etc/audit/rules.d/49-network-trusted.rules 2>/dev/null && id _apt >/dev/null 2>&1; then
+        # trusted by a kernel rule (host without the enricher) or by the tuning file (docs/tuning.md section 15)
+        if [ -x "$m" ] && id _apt >/dev/null 2>&1 && { grep -q "exe=$m " /etc/audit/rules.d/49-network-trusted.rules 2>/dev/null ||
+             { grep -q "\"SYSCALL.exe\" = { is = \"$m\" }" /etc/auditd-modular/tuning.toml 2>/dev/null &&
+               grep -q "^-w $m " /etc/audit/rules.d/49-network-trusted.rules 2>/dev/null; }; }; then
           trusted=yes
           acq() { printf '600 URI Acquire\nURI: http://%s/%s\nFilename: /tmp/acc66\n\n' "$1" "$TAG"; }
           acq 192.0.2.23 > "$d/in23"; acq 192.0.2.24 > "$d/in24"; acq 192.0.2.25 > "$d/in25"; chmod 644 "$d"/in*
@@ -663,6 +671,88 @@ sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/TUNING-test68.json"
         r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r))
         check 68 DET-001 tactic_execution "$TAG-t68d"   # the dropped event is still in Laurel's log
 }
+
+# The filters moved from the kernel rules and Laurel into the tuning file (docs/tuning.md section 15), on a host with
+# the enricher: each event now reaches Laurel's log and is left out of the final log by its builtin-* rule; the
+# control events and a path that only looks like cgroupfs are kept.
+t69() { elog=/var/log/auditd-modular/audit.log; llog=/var/log/laurel/audit.log; tf=/etc/auditd-modular/tuning.toml
+        { [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich && grep -q '^name = "builtin-threads"' "$tf" 2>/dev/null; } ||
+          { echo "SKIP  #69 the shipped filters are not tuning rules on this host (enricher, deploy.sh --tuning)"; return; }
+        es=$(wc -l < "$elog"); ls=$(wc -l < "$llog"); rm -f "$CAP/TUNING-test69.json"
+        d=$(mktemp -d /var/tmp/acc69.XXXXXX); chmod 755 "$d"; thr=no
+        if command -v cc >/dev/null; then
+          printf '%s\n' '#define _GNU_SOURCE' '#include <sched.h>' '#include <stdlib.h>' '#include <sys/wait.h>' \
+            'static int f(void *a) { (void)a; return 0; }' \
+            'int main(void) { char *s = malloc(65536); for (int i = 0; i < 20; i++) { int p = clone(f, s + 65536, CLONE_VM | SIGCHLD, 0); if (p > 0) waitpid(p, 0, 0); } return 0; }' > "$d/t.c"
+          cc -O2 -o "$d/clonevm-$TAG" "$d/t.c" 2>/dev/null && "$d/clonevm-$TAG" && thr=yes
+        fi
+        python3 -I -c "
+import os, socket
+tag = '$TAG'
+for _ in range(20):  # forks
+    p = os.fork()
+    if p == 0: os._exit(0)
+    os.waitpid(p, 0)
+s4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+s4.sendto(tag.encode(), ('127.0.0.1', 9)); s6.sendto(tag.encode(), ('::1', 9))
+s6.sendto(tag.encode(), ('::ffff:127.0.0.1', 9)); s4.sendto(tag.encode(), ('192.0.2.31', 9))
+cg = '/sys/fs/cgroup/acc69-' + tag
+os.mkdir(cg)
+for p in (cg, '/sys/fs/cgroup/../../$d/'.replace('//', '/') + 'x-' + tag):
+    if not p.startswith('/sys/fs/cgroup/acc'): open(p.replace('/sys/fs/cgroup/../..', ''), 'w').close()
+    try: os.setxattr(p, 'user.acc69', b'1')
+    except OSError: pass
+os.rmdir(cg)" 2>/dev/null
+        sleep 4
+        tail -n +"$((ls + 1))" "$llog" > "$d/laurel"; tail -n +"$((es + 1))" "$elog" > "$d/final"
+        python3 -I - "$TAG" "$d" "$thr" "$CAP/TUNING-test69.json" <<'PY'
+import json, sys
+tag, d, thr, cap = sys.argv[1:]
+def load(f):
+    out = []
+    for ln in open(f):
+        try: out.append((json.loads(ln), ln))
+        except ValueError: pass
+    return out
+lau, fin = load(d + "/laurel"), load(d + "/final")
+fin_ids = {e.get("ID") for e, _ in fin}
+def mine(e):
+    return tag in json.dumps(e.get("PROCTITLE")) or tag in (e.get("SYSCALL") or {}).get("exe", "")
+def sc(e): return e.get("SYSCALL") or {}
+def first(e): return e.get("ID") == (sc(e).get("PID") or {}).get("EVENT_ID")
+fail = 0
+def res(ok, text, skip=False):
+    global fail
+    if skip: print("SKIP  #69 " + text); return
+    fail += not ok; print(("PASS" if ok else "FAIL") + "  #69 " + text)
+def moved(name, sel, skip=False):
+    ev = [(e, ln) for e, ln in lau if mine(e) and sel(e)]
+    kept = [ln for e, ln in ev if e["ID"] in fin_ids]
+    bad = [ln for e, ln in ev if e["ID"] in fin_ids and not first(e)]
+    for ln in kept[:1]: open(cap, "a").write(ln)
+    res(len(ev) > 0 and not bad, "%s: %d in Laurel's log, %d in the final log (first event of a process only)" % (name, len(ev), len(kept)), skip)
+clone = lambda e: sc(e).get("SYSCALL") == "clone" and sc(e).get("key") == "fork_tracking"
+moved("threads (clone, CLONE_VM)", lambda e: clone(e) and int(sc(e)["ARGV"][0], 16) & 0x100, thr != "yes")
+moved("forks (key fork_tracking)", lambda e: clone(e) and not int(sc(e)["ARGV"][0], 16) & 0x100)
+def addr(e): return [(s.get("SADDR") or {}).get("addr") for s in e.get("SOCKADDR") or []]
+for a in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+    moved("loopback " + a, lambda e, a=a: a in addr(e))
+ctl = [e for e, _ in lau if mine(e) and "192.0.2.31" in addr(e)]
+res(bool(ctl) and all(e["ID"] in fin_ids for e in ctl), "control: 192.0.2.31 kept")
+def path(e): return [p.get("name", "") for p in e.get("PATH") or []]
+xa = lambda e: sc(e).get("SYSCALL") in ("setxattr", "lsetxattr") and any(tag in p for p in path(e))
+cg = [(e, ln) for e, ln in lau if xa(e) and any(p.startswith("/sys/fs/cgroup/acc69") for p in path(e))]
+res(bool(cg) and not any(e["ID"] in fin_ids for e, _ in cg), "xattr on cgroupfs: %d in Laurel's log, left out of the final log" % len(cg))
+tr = [(e, ln) for e, ln in lau if xa(e) and any("/../" in p for p in path(e))]
+fin_by = {e.get("ID"): e for e, _ in fin}
+fe = [fin_by[e["ID"]] for e, _ in tr if e["ID"] in fin_by]
+for e, ln in tr[:1]: open(cap, "a").write(ln)
+res(bool(fe) and all(x["EVENT"]["EventID"] == 105 and "DET-052" in x["EVENT"].get("DET", []) for x in fe),
+    "xattr through /sys/fs/cgroup/../.. (another file): kept, EventID 105, DET-052")
+sys.exit(fail)
+PY
+        r=$?; n=7; [ "$thr" = yes ] && n=8
+        PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); rm -rf "$d"; }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done
