@@ -25,6 +25,26 @@ const MAX_VALUE: usize = 4096;
 const MAX_REGEX: usize = 1 << 20;
 const MAX_WARNINGS: usize = 50;
 const MAX_PROBLEMS: usize = 50;
+const RULE_KEYS: &[&str] = &["name", "eventid", "mode", "keep_first_per_process", "match"];
+/// Programs that can connect anywhere for anyone: a drop rule on their network events draws a warning, and the
+/// shipped trusted list refuses them (docs/network.md). Also used by auditd-modular-net-filter.
+pub const GENERIC_TOOLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "env", "perl", "ruby",
+    "node", "nodejs", "java", "curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "telnet", "openssl",
+    "git"];
+pub const GENERIC_PREFIX: &[&str] = &["python", "php", "perl", "ruby", "node", "lua", "tclsh", "wish", "pwsh"];
+const NET_EVENTIDS: &[i64] = &[3, 125];
+
+/// The EventIDs of docs/event-ids.md (rust/tables.json, the enricher's tables).
+pub fn known_eventids() -> HashSet<i64> {
+    let t: Value = serde_json::from_str(include_str!("../tables.json")).expect("rust/tables.json");
+    t["event_names"].as_object().map(|m| m.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// A program that can connect anywhere for anyone (by its file name).
+pub fn generic_tool(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    GENERIC_TOOLS.contains(&name) || GENERIC_PREFIX.iter().any(|p| name.starts_with(p))
+}
 const OPS: &[&str] = &["is", "in", "begins_with", "ends_with", "contains", "regex", "cidr", "lt", "le", "gt", "ge"];
 
 /// Top-level keys of an event: ID, EVENT and the audit record types Laurel writes. A path that starts with
@@ -113,6 +133,8 @@ pub struct Rule {
     lits: Vec<Vec<memchr::memmem::Finder<'static>>>,
     /// Line of the rule in the file (0: unknown).
     pub line: usize,
+    /// Never drop the first event Laurel recorded for a process (section 4).
+    pub keep_first: bool,
 }
 
 pub struct Tuning {
@@ -372,9 +394,10 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Tuning, String> {
         }
         for &e in &rule.eventids {
             let v = t.records.entry(e).or_insert_with(|| vec!["SYSCALL".to_string()]);
-            for c in &rule.conds {
-                if !v.contains(&c.path[0]) {
-                    v.push(c.path[0].clone());
+            let first = rule.keep_first.then(|| "ID".to_string());
+            for r in rule.conds.iter().map(|c| c.path[0].clone()).chain(first) {
+                if !v.contains(&r) {
+                    v.push(r);
                 }
             }
         }
@@ -439,11 +462,21 @@ fn parse_rule(i: usize, r: &toml::Value, top: Mode, known: &HashSet<i64>, names:
         }
     }
     for k in tb.keys() {
-        if !["name", "eventid", "mode", "match"].contains(&k.as_str()) {
-            pr.add(&with(&base, k), format!("{}: unknown key '{}'{} (a rule has: name, eventid, mode, and its conditions \
-                                              under [exclude.match])", at, k, did_you_mean(k, &["name", "eventid", "mode", "match"])));
+        if !RULE_KEYS.contains(&k.as_str()) {
+            pr.add(&with(&base, k), format!("{}: unknown key '{}'{} (a rule has: name, eventid, mode, \
+                                              keep_first_per_process, and its conditions under [exclude.match])",
+                                            at, k, did_you_mean(k, RULE_KEYS)));
         }
     }
+    let keep_first = match tb.get("keep_first_per_process") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(v) => {
+            pr.add(&with(&base, "keep_first_per_process"), format!("{}: keep_first_per_process is true or false \
+                                                                   (without quotes), not {}", at, v));
+            false
+        }
+    };
     let mut eventids = Vec::new();
     match tb.get("eventid") {
         Some(toml::Value::Array(a)) if !a.is_empty() => {
@@ -498,7 +531,7 @@ fn parse_rule(i: usize, r: &toml::Value, top: Mode, known: &HashSet<i64>, names:
     }
     let line = pr.line(&with(&base, "name")).max(pr.line(&base));
     let lits = conds.iter().filter_map(|c| literals(&c.op)).collect();
-    Some(Rule { name, eventids, mode, conds, lits, line })
+    Some(Rule { name, eventids, mode, conds, lits, line, keep_first })
 }
 
 fn suggest_name(s: &str) -> String {
@@ -757,6 +790,17 @@ fn warn_rule(r: &Rule, w: &mut Vec<String>) {
                 }
             }
         }
+        if r.mode == Mode::Drop && PROGRAM_FIELDS.contains(&p.as_str()) && r.eventids.iter().any(|e| NET_EVENTIDS.contains(e)) {
+            let named: Vec<&String> = match &c.op {
+                Op::Is(v) => v.iter().collect(),
+                Op::Begins(s) | Op::Ends(s) => vec![s],
+                _ => vec![],
+            };
+            for s in named.into_iter().filter(|s| generic_tool(s)) {
+                say(format!("field '{}': '{}' can connect anywhere for anyone; dropping its network events hides any \
+                             use of it (the shipped trusted list refuses such programs, docs/network.md)", p, s));
+            }
+        }
         if p == "PATH.name" && matches!(c.op, Op::Contains(_) | Op::Ends(_)) {
             say("field 'PATH.name': contains/ends_with also matches relative names and the attacker's own files; \
                  prefer begins_with with a full path".into());
@@ -868,11 +912,14 @@ impl Op {
     }
 }
 
-/// Does `f` hold for a value at `path` under `v`? Arrays are entered at every level; a path ending at an object
-/// or a missing field gives false (section 5).
+/// Does `f` hold for a value at `path` under `v`? Arrays are entered at every level, or a number picks one element
+/// (`SYSCALL.ARGV.0`); a path ending at an object or a missing field gives false (section 5).
 fn any_leaf(v: &Value, path: &[String], f: &dyn Fn(&Value) -> bool) -> bool {
     match v {
-        Value::Array(a) => a.iter().any(|x| any_leaf(x, path, f)),
+        Value::Array(a) => match path.first().filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())) {
+            Some(k) => k.parse::<usize>().ok().and_then(|n| a.get(n)).is_some_and(|x| any_leaf(x, &path[1..], f)),
+            None => a.iter().any(|x| any_leaf(x, path, f)),
+        },
         Value::Object(m) => match path.split_first() {
             Some((k, rest)) => m.get(k).is_some_and(|x| any_leaf(x, rest, f)),
             None => false,
@@ -891,6 +938,14 @@ impl Rule {
 
     fn may_match(&self, line: &[u8]) -> bool {
         self.lits.iter().all(|alts| alts.iter().any(|f| f.find(line).is_some()))
+    }
+}
+
+/// The first event Laurel recorded for its process: its ID is the process's EVENT_ID (section 4).
+fn first_of_process(ev: &Map<String, Value>) -> bool {
+    match (ev.get("ID").and_then(|v| v.as_str()), ev.get("SYSCALL").and_then(|s| s.get("PID")).and_then(|p| p.get("EVENT_ID"))) {
+        (Some(id), Some(Value::String(p))) => id == p,
+        _ => false,
     }
 }
 
@@ -918,6 +973,24 @@ impl Tuning {
         self.records.get(&eid).map_or(&[], |v| v.as_slice())
     }
 
+    /// Programs whose network events a drop rule drops, named with is/in (docs/tuning.md section 15): the list
+    /// auditd-modular-net-filter watches (DET-081). Sorted, without duplicates.
+    pub fn trusted_programs(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.rules.iter()
+            .filter(|r| r.mode == Mode::Drop && r.eventids.iter().any(|e| NET_EVENTIDS.contains(e)))
+            .flat_map(|r| r.conds.iter())
+            .filter(|c| matches!(c.path.join(".").as_str(), "SYSCALL.exe" | "EVENT.Process.Image"))
+            .flat_map(|c| match &c.op {
+                Op::Is(v) => v.clone(),
+                _ => vec![],
+            })
+            .filter(|p| p.starts_with('/'))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The decision for one event (does not count; see `count`).
     pub fn decide(&self, eid: i64, ev: &Map<String, Value>) -> Decision {
         let ix = match self.by_eid.get(&eid) {
@@ -927,7 +1000,8 @@ impl Tuning {
         let protected = PROTECTED_EVENTIDS.contains(&eid) || tamper(ev);
         let mut first_test = None;
         for &i in ix {
-            if self.rules[i].matches(ev) {
+            let r = &self.rules[i];
+            if r.matches(ev) && !(r.keep_first && first_of_process(ev)) {
                 if protected {
                     return Decision::Protected(i);
                 }

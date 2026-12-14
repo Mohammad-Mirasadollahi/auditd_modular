@@ -1643,14 +1643,20 @@ fn line_eventid(ln: &[u8]) -> Option<i64> {
     std::str::from_utf8(&ln[at..at + digits]).ok()?.parse().ok()
 }
 
-/// Fast path: when the rules read only EVENT and SYSCALL, decode just those two objects where they are: right
+/// Fast path: when the rules read only ID, EVENT and SYSCALL, decode just those where they are: right
 /// after ID come the EVENT fragment and then SYSCALL, the first record of the line (enrich_line takes only such
 /// lines). Exec lines are long; this reads a small part of them. None: other records needed, or not that shape.
 fn head_records(v: &[u8], recs: &[String]) -> Option<Map<String, Value>> {
-    if !recs.iter().all(|r| r == "SYSCALL" || r == "EVENT") {
+    if !recs.iter().all(|r| r == "SYSCALL" || r == "EVENT" || r == "ID") {
         return None;
     }
     let mut ev = Map::new();
+    if recs.iter().any(|r| r == "ID") {
+        // the line starts with ID (enrich_line takes only such lines)
+        let at = v.strip_prefix(b"{\"ID\":")?;
+        let id = serde_json::Deserializer::from_slice(at).into_iter::<Value>().next()?.ok()?;
+        ev.insert("ID".into(), id);
+    }
     for (name, key) in [("EVENT", &b",\"EVENT\":"[..]), ("SYSCALL", &b",\"SYSCALL\":"[..])] {
         let at = memfind(v, key)? + key.len();
         // the first value only (an object ends itself; what follows is not read)
