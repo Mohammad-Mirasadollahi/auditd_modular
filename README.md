@@ -260,18 +260,6 @@ sh scripts/deploy.sh --all --apply
 
 Read the release notes first: some versions also ask for `systemctl restart auditd`.
 
-### From a Windows workstation
-
-`scripts/remote.ps1` copies the repository to `/root/auditd-modular` on a host over SSH (normalizing line endings)
-and runs one script there:
-
-```powershell
-.\scripts\remote.ps1 -TargetHost <host> -Script scripts/deploy.sh -Arguments '--laurel --auditd-conf --host-rules'
-.\scripts\remote.ps1 -TargetHost <host> -Script scripts/health.sh
-```
-
-It copies the Rust sources, not a build: the host needs cargo to build them ([Building from source](#building-from-source)).
-
 ## Rule modules
 
 | File | Covers |
@@ -320,7 +308,6 @@ key to its detection, MITRE technique and sources.
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
 | `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher, the capacity monitor and the process watcher |
-| `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |
 | `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |

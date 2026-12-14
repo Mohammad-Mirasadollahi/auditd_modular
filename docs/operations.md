@@ -1,12 +1,7 @@
 # Operations
 
-All scripts run **on the server as root**, from a copy of this repository. From Windows, `scripts/remote.ps1` copies the
-repository to the host over SSH (normalizing CRLF and BOM) and runs one script there:
-
-```powershell
-.\scripts\remote.ps1 -TargetHost <host> -Script <script> -Arguments '<args>'
-# or set $env:AUDITD_MODULAR_HOST and omit -TargetHost
-```
+All scripts run **on the server as root**, from a copy of this repository: a release unpacked to
+`/opt/auditd-modular` ([README, step 1](../README.md#1-download-the-latest-release)) or a git clone.
 
 ## 1. Prepare a host
 1. Discover the host: `sh scripts/discover.sh` (read-only). Check kernel and architecture, auditd version,

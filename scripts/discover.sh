@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host discovery before deployment (docs/operations.md). Read-only: changes nothing on the host.
-# Usage (from Windows): .\scripts\remote.ps1 -TargetHost <host> -Script scripts/discover.sh > reports\phase1-<host>.txt
-# Usage (from a Unix shell): ssh <host> 'sh -s' < scripts/discover.sh > reports/phase1-<host>.txt
+# Usage on the host: sh scripts/discover.sh
+# Usage from another machine: ssh <host> 'sh -s' < scripts/discover.sh > reports/phase1-<host>.txt
 
 section() { printf '\n===== %s =====\n' "$1"; }
 
