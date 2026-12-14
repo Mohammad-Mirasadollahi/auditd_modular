@@ -309,7 +309,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich.rs` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
-| `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
+| `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
 | `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |

@@ -4,6 +4,7 @@
 # auditd and laurel
 # (one core = 100%), max backlog seen, lost delta, and the top keys in the window.
 # Usage: sh scripts/measure.sh [seconds]   (default 120)
+# Troubleshooting a slow host (CPU per process, top programs, what the config file drops): auditd-modular-capacity --top 60
 set -u
 WIN=${1:-120}
 L=/var/log/laurel/audit.log; F=/var/log/laurel/filtered.log

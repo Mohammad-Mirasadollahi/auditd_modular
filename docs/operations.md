@@ -208,9 +208,15 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
 ### Capacity monitor
 `sh scripts/deploy.sh --capacity --ceiling N --apply` (N from `tests/perf/stress.py --capacity`) reports when this
 host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal and a `USER` record
-`auditd-modular-capacity WARN|ALERT <reasons> ...`. SIEM: alert on `ALERT` (`queue_filling`, `records_lost`); collect
+`auditd-modular-capacity WARN|ALERT <reasons> ... top1_exe=... top1_key=...` (the three biggest sources of the window). SIEM: alert on `ALERT` (`queue_filling`, `records_lost`); collect
 `WARN` (`near_ceiling`, `over_ceiling`) per host to see which server needs a higher ceiling. Levels and the knobs to
 raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
+
+### When a host is slow because of audit
+Run `auditd-modular-capacity --top 60` as root: CPU of each part of the pipeline, events per second, the kernel queue,
+and the programs that make the most events, with what the config file drops and a hint per program
+([performance.md](performance.md#what-uses-the-resources-auditd-modular-capacity---top)). It writes nothing; a capacity
+`WARN`/`ALERT` line names the same top sources for the window it reports.
 
 ### Network trusted list
 With the enricher, the trusted programs are `builtin-net-*` rules of the config file; add this host's own (a UDP log

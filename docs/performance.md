@@ -213,9 +213,71 @@ The line goes to `/var/log/auditd-modular/capacity.log` (JSON; collect it with t
 {"time":"2026-12-14T08:38:28+0000","level":"WARN","reasons":["over_ceiling"],"peak_events_per_s":3040,"peak_at":"2026-12-14T08:38:12+0000","ceiling":2500,"seconds_over_ceiling":14,"seconds_near_ceiling":0,"max_backlog":0,"backlog_limit":32768,"lost_new":0,"window_s":61,"advice":"raise this host's ceiling or remove noise: docs/performance.md#raising-the-ceiling"}
 ```
 
+**Which programs.** A `WARN` or `ALERT` line also names the three biggest sources of the window, so the alert says
+what to look at without a separate log (nothing is written while the host is normal). A source is the program and the
+rule key of an event: `SYSCALL.exe` and the key of its `SYSCALL` record (`-` without a key); an event without a
+`SYSCALL` record counts under its first record type (`USER`, `CONFIG_CHANGE`, ...). In the JSON line:
+`"top":[{"exe":"/usr/bin/python3","key":"fork_tracking","events":72600,"share_pct":65}, ...]` (events of the whole
+window); in the `USER` record: `top1_exe=/usr/bin/python3 top1_key=fork_tracking top1_events=72600 ...` (in the
+record, characters other than letters, digits and `/._+-` become `_`, at most 128 per value: the program path comes
+from the host and is free text). At most 4 096 different sources are counted per window, the rest as `(other)`.
+
+### What uses the resources: `auditd-modular-capacity --top`
+For troubleshooting, run on the host as root (writes nothing, sends nothing, costs nothing when not running):
+
+```sh
+auditd-modular-capacity --top 60     # watch 60 s, then print the report
+```
+
+It reads the same inputs as the monitor plus the enricher's log (`/var/log/auditd-modular/audit.log`) and the CPU
+time of each process of the pipeline (`/proc/PID/stat`), and prints:
+
+- CPU of auditd, Laurel, the enricher, the process watcher and the capacity monitor (% of one core);
+- events per second (average and busiest second), the kernel queue's maximum, records lost;
+- the top sources (program and key, as above) with events/s, their share, how many reach the final log, and how
+  many the config file dropped (Laurel's count minus the enricher's for that source);
+- the cost per event on this host during the window (CPU of auditd + Laurel + enricher / events), and a rough share
+  per source (its events × that cost: sources differ, so an estimate);
+- a hint for a source above 5% of a core: if the config file drops it, the CPU was spent before the drop and a kernel
+  `never` rule saves it ([config.md](config.md#202-one-busy-program-on-one-host-a-kernel-never-rule)); if it reaches
+  the SIEM, check whether it is noise (an `[[exclude]]` rule) or a load to plan for.
+
+Lab, 2026-12-14 (25 s; 300 program starts per second and a test program creating 1 500 threads per second, which
+the config file drops; other sources left out):
+
+```
+CPU, % of one core:
+  auditd                        7.6%
+  laurel                       14.9%
+  auditd-modular-enrich         3.5%
+  auditd-modular-procwatch      3.2%
+  auditd-modular-capacity       0.2%
+  pipeline                     25.9%  (auditd + laurel + enricher)
+
+events (Laurel's log): 1687/s, busiest second 2226 at 22:08:27
+kernel queue: max 3 of 32768, records lost 0
+pipeline cost per event on this host now: 154 us
+
+top sources (program, key), then per source:
+    events/s  share  final log/s  dropped  est. CPU
+  /opt/acc-top/busy-threads fork_tracking
+      1193.6    71%          0.0     100%     18.4%
+  /usr/bin/gnutrue tactic_execution
+       238.8    14%        238.8       0%      3.7%
+
+hints:
+  - /opt/acc-top/busy-threads (fork_tracking): about 18% of a core, dropped by the config file after it was made; a kernel never rule saves the CPU (docs/config.md section 20.2)
+```
+
+The counts follow Laurel's log across rotations like the monitor; the final log is read the same way. Events written
+in the last seconds of the window may be counted in Laurel's log and not yet in the final one; a source's dropped
+count is never below 0.
+
 `/etc/auditd-modular/capacity.conf` holds `ceiling` (events/s), and optionally `warn_pct` (80), `queue_pct` (10) and
 `window` (60 s); the monitor rereads it when it changes. Without a ceiling only `queue_filling` and `records_lost`
 are reported. Cost on the lab host: under 1% of a core at 3 000 events/s (0.2 s CPU in 30 s, profiled), ≈ 20 MB RAM.
+Counting the sources did not change it measurably (2026-12-14, 30 s at 1 000 forks/s: 0.12% of a core before, 0.13%
+after; 300 program starts/s: 0.12% before, 0.11% after).
 The capacity test (`stress.py --capacity`) goes above the ceiling on purpose, so expect warnings while it runs.
 The integrity check hashes the monitor and its unit, and reports `capacity monitor not running`.
 
