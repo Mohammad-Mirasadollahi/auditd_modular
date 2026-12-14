@@ -20,6 +20,21 @@ repository to the host over SSH (normalizing CRLF and BOM) and runs one script t
 `scripts/deploy.sh` is a **dry run** unless `--apply` is given. It backs up every file it replaces to
 `/root/auditd-modular-backup/<timestamp>/`, then runs `augenrules --load`.
 
+Everything at once: `--all` installs Laurel, the auditd settings, every rule module **except 99** (the lock), the
+host rules, the integrity check, the command-line enricher and the capacity monitor. It never installs
+`99-finalize.rules` (`--all --rules 99` is refused); if a host already has it from an earlier deploy, deploy.sh
+warns and leaves it.
+
+```sh
+sh scripts/deploy.sh --all                          # dry run: shows every change
+sh scripts/deploy.sh --all --apply
+systemctl restart auditd                            # starts Laurel with its config
+python3 tests/perf/stress.py --capacity --secs 15   # twice, off-peak; take the lowest
+sh scripts/deploy.sh --rules none --ceiling N --apply   # this host's ceiling for the capacity monitor
+```
+
+Step by step instead:
+
 ```sh
 sh scripts/deploy.sh --rules 00,10                          # dry run: show the diff
 sh scripts/deploy.sh --rules 00,10 --laurel --auditd-conf --apply
@@ -38,7 +53,7 @@ Optional, for Sysmon-style `ParentCommandLine` ([design](design.md#command-line-
 command-line enricher and point the SIEM at its log, `/var/log/auditd-modular/audit.log`, instead of Laurel's:
 
 ```sh
-sh scripts/deploy.sh --rules 99 --enrich --apply   # --rules 99 only to avoid touching other modules; any selection works
+sh scripts/deploy.sh --rules none --enrich --apply   # --rules none: only the enricher, no rule module
 systemctl status auditd-modular-enrich
 ```
 

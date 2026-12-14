@@ -1,0 +1,291 @@
+# Event IDs (Sysmon-style)
+
+Every event in the enricher's log (`/var/log/auditd-modular/audit.log`) carries one fixed field, `EVENT`, that says
+what the event is, like Sysmon's `EventID`:
+
+```json
+{"ID":"1797238082.713:3801567","EVENT":{"EventID":1,"EventName":"ProcessCreate","DET":["DET-001"],"MITRE":["T1059"]},"SYSCALL":{...},"EXECVE":{...}}
+```
+
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `EVENT.EventID` | number | What happened (tables below). Always present; `0` = not classified. |
+| `EVENT.EventName` | string | Fixed name of that EventID. |
+| `EVENT.DET` | list of strings | The detection(s) in [detection-registry.md](detection-registry.md) that recorded the event. Absent when no detection applies. |
+| `EVENT.MITRE` | list of strings | MITRE ATT&CK techniques of those detections (as in the registry). Absent when none. |
+
+`EVENT` is written right after `ID`, so it is the second field of every line. Lines that are not audit events
+(no `ID`) are copied unchanged. It is added by the command-line
+enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.log`) does not have it.
+
+## Numbering rules
+1. **1–29: same number and same meaning as Sysmon.** A Sysmon number is used only where the Linux event records
+   the same thing as the Sysmon event of that number ([Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)).
+   Where the meaning differs, the event gets its own number from rule 2, never a Sysmon number.
+2. **100–199: Linux events that Sysmon has no number for.** Grouped by tens: 100 files, 110 processes and
+   privileges, 120 kernel and network, 130 native audit records, 140 this project's own messages.
+3. **0: Other.** An event that no row below matches (for example an AppArmor `AVC` or a `USER` message from another
+   program). Its record types are still in the event; `0` shows the SIEM which events are not classified yet.
+4. Numbers are never reused or renumbered. A new kind of event gets a new number, and this file is changed first.
+
+## EventID list
+
+| EventID | EventName | Meaning | Sysmon |
+| ---: | :--- | :--- | :--- |
+| 0 | Other | not classified (rule 3) | — |
+| 1 | ProcessCreate | a program was executed | 1 Process creation |
+| 2 | FileCreateTime | a process set a file's timestamps (timestomping) | 2 A process changed a file creation time; see "Differences" |
+| 3 | NetworkConnect | a process opened an outbound connection (`connect`) | 3 Network connection |
+| 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
+| 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
+| 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
+| 10 | ProcessAccess | a process accessed another process (`ptrace`, `process_vm_readv/writev`) | 10 ProcessAccess |
+| 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
+| 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
+| 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
+| 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
+| 100 | FileRename | a file was renamed or moved | — |
+| 101 | FileLink | a hard or symbolic link was created | — |
+| 102 | FileTruncate | a file was truncated (`truncate`, `ftruncate`) | — |
+| 103 | FilePermissionChange | a file's mode changed (`chmod` family, includes SUID/SGID) | — |
+| 104 | FileOwnerChange | a file's owner or group changed (`chown` family) | — |
+| 105 | FileAttributeChange | extended attributes or inode flags changed (`setxattr` family, `chattr`) | — |
+| 106 | FileRead | a watched sensitive file was opened for reading | — |
+| 107 | MemoryFileCreate | an anonymous in-memory or unnamed file was created (`memfd_create`, `O_TMPFILE`) | — |
+| 108 | DeviceNodeCreate | a device node or other special file (not a FIFO) was created (`mknod`) | — |
+| 110 | ProcessFork | a process forked (process-tree support, not an alert) | — |
+| 111 | PrivilegeChange | a process changed its user or group IDs (`setuid` family) | — |
+| 112 | ProcessSignal | a process sent SIGKILL or SIGTERM to another process | — |
+| 113 | ProcessNameChange | a process changed its own name (`prctl(PR_SET_NAME)`) | — |
+| 114 | NamespaceChange | a process changed namespace or root (`unshare`, `setns`, `chroot`, `pivot_root`) | — |
+| 115 | MountChange | a file system was mounted, unmounted or moved | — |
+| 116 | ExploitPrimitive | a kernel feature often used by exploits (`userfaultfd`, `AF_ALG` socket by a non-root user) | — |
+| 120 | KernelModuleUnload | a kernel module was unloaded | — |
+| 121 | KernelImageLoad | a new kernel was loaded (`kexec`) | — |
+| 122 | BpfProgram | an eBPF program or map was used (`bpf` syscall, kernel `BPF` record: load/unload) | — |
+| 123 | SocketFilterAttach | a BPF filter was attached to a socket | — |
+| 124 | IoUringSetup | an io_uring instance was created (its I/O bypasses syscall auditing) | — |
+| 125 | NetworkBind | a process bound a network port (`bind`) | — |
+| 126 | RawSocketCreate | a raw or packet socket was created | — |
+| 127 | RawMemoryAccess | `/dev/mem` was opened | — |
+| 128 | KernelLogClear | the kernel ring buffer was cleared (`syslog` clear actions) | — |
+| 130 | AccountChange | a user or group was added, deleted or changed | — |
+| 131 | ProcessCrash | a process ended abnormally (core-dumping signal) | — |
+| 133 | FirewallConfigChange | the kernel firewall (netfilter) configuration changed | — |
+| 135 | ServiceStateChange | another systemd service started or stopped | — (Sysmon 4 covers only Sysmon itself) |
+| 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
+| 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
+
+Not produced: 5 (process end is not audited), 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
+DNS, clipboard, named pipe connect, PE files) and 255.
+
+## How the EventID is chosen
+The enricher looks at the record types of the event and, for syscall events, at the syscall name, its arguments
+and the rule key, in this order; the first match wins.
+
+**Step 1: special records.** If the event contains one of these records, it decides the EventID, even when the
+event also has a `SYSCALL` record:
+
+| Record type | EventID | Condition |
+| :--- | ---: | :--- |
+| `CONFIG_CHANGE`, `DAEMON_CONFIG` | 16 | — |
+| `NETFILTER_CFG` | 133 | — |
+| `ANOM_ABEND` | 131 | — |
+| `ADD_USER`, `DEL_USER`, `USER_MGMT`, `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | 130 | — |
+| `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity` or `auditd-modular-integrity` |
+| `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
+| `USER` | 140 | text starts with `auditd-modular-integrity` |
+| `USER` | 141 | text starts with `auditd-modular-capacity` |
+| `BPF` | 122 | — |
+
+The "text" of a `USER` record is its `msg` value. When the text contains `key: value` parts, Laurel splits it
+into an object and the text is in `msg.text` (lab-observed: `auditd-modular-integrity OK: ...` arrives as
+`"msg":{"text":"auditd-modular-integrity OK", ...}`); both forms are matched.
+
+**Step 2: syscall.** Otherwise, if the event has a `SYSCALL` record, the syscall name (`SYSCALL.SYSCALL`, as
+Laurel translates it) decides:
+
+| Syscall | EventID |
+| :--- | ---: |
+| `execve`, `execveat` | 1 |
+| `utime`, `utimes`, `utimensat`, `futimesat` | 2 |
+| `connect` | 3 |
+| `init_module`, `finit_module` | 6 |
+| `ptrace`, `process_vm_readv`, `process_vm_writev` | 10 |
+| `creat`, `mkdir`, `mkdirat` | 11 |
+| `open`, `openat`, `openat2` | by flags, see below |
+| `mknod`, `mknodat` | 17 if the file type in the mode is FIFO, else 108 |
+| `unlink`, `unlinkat`, `rmdir` | 26 |
+| `rename`, `renameat`, `renameat2` | 100 |
+| `link`, `linkat`, `symlink`, `symlinkat` | 101 |
+| `truncate`, `ftruncate` | 102 |
+| `chmod`, `fchmod`, `fchmodat`, `fchmodat2` | 103 |
+| `chown`, `fchown`, `lchown`, `fchownat` | 104 |
+| `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr`, `ioctl` | 105 |
+| `memfd_create` | 107 |
+| `fork`, `vfork`, `clone`, `clone3` | 110 |
+| `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid` | 111 |
+| `kill`, `tkill`, `tgkill` | 112 |
+| `prctl` | 113 |
+| `unshare`, `setns`, `chroot`, `pivot_root` | 114 |
+| `mount`, `umount2`, `move_mount` | 115 |
+| `userfaultfd` | 116 |
+| `socket` | 116 with key `tactic_privesc_exploit`, 126 with key `tactic_collection_raw_socket`, else 0 |
+| `delete_module` | 120 |
+| `kexec_load`, `kexec_file_load` | 121 |
+| `bpf` | 122 |
+| `setsockopt` | 123 |
+| `io_uring_setup` | 124 |
+| `bind` | 125 |
+| `syslog` | 128 |
+| any other | 0 |
+
+`open`, `openat`, `openat2` by their flags (`open`: second argument, `openat`: third; Laurel's `SYSCALL.ARGV`, hex):
+1. `__O_TMPFILE` bit (`0x400000`) set → 107.
+2. Written: access mode (`flags & 3`) is `O_WRONLY` or `O_RDWR`, or `O_CREAT` (`0x40`) or `O_TRUNC` (`0x200`) is set → 11.
+3. Read only, key `tactic_cred_raw_disk` → 9; key `tactic_cred_raw_mem` → 127; any other key → 106.
+4. Flags that cannot be read (malformed argument) → 0.
+5. `openat2` passes its flags in a structure that audit does not record: read-only keys (`tactic_cred_raw_disk` 9,
+   `tactic_cred_raw_mem` 127) as in 3, any other key → 11 (the file watches that fire on it watch writes).
+
+`mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
+
+**Step 3.** Anything else → 0.
+
+Implementation note: the enricher decides events whose first record is `SYSCALL` and that have no `BPRM_FCAPS`
+from the raw line, without parsing it (the special records of step 1 never follow a `SYSCALL` record: the kernel
+writes `SYSCALL` at syscall exit followed by its auxiliary records, and records logged during the syscall before
+it; [kernel/auditsc.c](https://github.com/torvalds/linux/blob/master/kernel/auditsc.c) `audit_log_exit`, inferred;
+lab: no exception in 711 792 events). All other events are parsed. Both ways give the same result (checked on
+129 707 lab events with `--slow`).
+
+The `success` field of `SYSCALL` is not used: a failed attempt has the same EventID (filter on
+`SYSCALL.success` in the SIEM when needed).
+
+## DET and MITRE
+`DET` comes from the rule key (`SYSCALL.key`), plus the records of step 1. A key used by several registry entries
+that differ only by path (base module and host module) lists all of them; where the syscall tells them apart,
+only the matching one is listed.
+
+| Key | DET | Narrowed by syscall |
+| :--- | :--- | :--- |
+| `tactic_execution` | DET-001 | |
+| `fork_tracking` | DET-002 | |
+| `tactic_evasion_fileless` | DET-003, DET-067 | `memfd_create` → DET-003; `open`/`openat` → DET-067 |
+| `tactic_persistence_rootkit` | DET-004 | |
+| `tactic_evasion_injection` | DET-005 | |
+| `tactic_evasion_ebpf` | DET-006 | |
+| `tactic_evasion_tamper` | DET-007, DET-078 | |
+| `tactic_evasion_mem_access` | DET-008 | |
+| `tactic_evasion_iouring` | DET-009 | |
+| `tactic_execution_pipe` | DET-010 | |
+| `tactic_privesc_namespace` | DET-011, DET-073 | `unshare`/`setns` → DET-011; `chroot`/`pivot_root` → DET-073 |
+| `tactic_evasion_mount` | DET-012 | |
+| `tactic_cred_raw_mem`, `tactic_cred_raw_disk` | DET-013 | |
+| `tactic_evasion_kill` | DET-014 | |
+| `tactic_persistence_systemd` | DET-015, DET-033 | |
+| `tactic_persistence_init` | DET-015, DET-035 | |
+| `tactic_persistence_cron` | DET-016, DET-036 | |
+| `tactic_persistence_ldpreload` | DET-017 | |
+| `tactic_persistence_ssh` | DET-018, DET-044 | |
+| `tactic_persistence_pam` | DET-019, DET-045 | |
+| `tactic_persistence_account` | DET-020 | |
+| `tactic_persistence_shell` | DET-021, DET-043 | |
+| `tactic_evasion_timestomp` | DET-022 | |
+| `tactic_evasion_file_delete`, `tactic_evasion_file_truncate` | DET-023 | |
+| `tactic_evasion_log_wipe` | DET-024, DET-065 | `syslog` → DET-065; other syscalls → DET-024 |
+| `tactic_cred_access` | DET-025 | |
+| `tactic_privesc_sudo` | DET-026, DET-061, DET-074 | |
+| `tactic_privesc_perm` | DET-027 | |
+| `tactic_privesc_uid` | DET-028 | |
+| `tactic_c2_network_out` | DET-029 | |
+| `tactic_c2_network_bind` | DET-030 | |
+| `tactic_collection_raw_socket` | DET-031 | |
+| `tactic_persistence_generator` | DET-034 | |
+| `tactic_persistence_motd` | DET-037 | |
+| `tactic_persistence_udev` | DET-038 | |
+| `tactic_persistence_autostart` | DET-039 | |
+| `tactic_persistence_pkg_hook` | DET-040 | |
+| `tactic_persistence_pkg_scripts` | DET-041 | |
+| `tactic_persistence_kmod_conf` | DET-042 | |
+| `tactic_persistence_python` | DET-046 | |
+| `tactic_persistence_polkit` | DET-047 | |
+| `tactic_persistence_dbus` | DET-048 | |
+| `tactic_persistence_netdispatch` | DET-049 | |
+| `tactic_persistence_boot` | DET-050 | |
+| `tactic_persistence_binary` | DET-051 | |
+| `tactic_persistence_capability` | DET-052 | |
+| `tactic_persistence_webshell` | DET-053 | |
+| `tactic_execution_tmp` | DET-054 | |
+| `tactic_evasion_root_cert` | DET-055 | |
+| `tactic_evasion_firewall` | DET-056 | |
+| `tactic_evasion_mac` | DET-057 | |
+| `tactic_evasion_sysctl` | DET-058 | |
+| `tactic_evasion_log_config` | DET-059 | |
+| `tactic_evasion_history` | DET-060 | |
+| `tactic_evasion_perm` | DET-062 | |
+| `tactic_evasion_immutable` | DET-063 | |
+| `tactic_evasion_socket_filter` | DET-064 | |
+| `tactic_evasion_proc_name` | DET-066 | |
+| `tactic_privesc_exec` | DET-068 | |
+| `tactic_privesc_suid` | DET-069 | |
+| `tactic_privesc_exploit` | DET-070, DET-071 | `userfaultfd` → DET-070; `socket` → DET-071 |
+| `tactic_privesc_kexec` | DET-072 | |
+| `tactic_privesc_capability` | DET-075 | |
+
+Records of step 1 add (before the key's entries):
+
+| Record | DET | MITRE |
+| :--- | :--- | :--- |
+| `NETFILTER_CFG` | DET-056 | from the registry |
+| `ANOM_ABEND` | DET-076 | T1068 |
+| `BPRM_FCAPS` (in an exec event; EventID stays 1) | DET-076 | T1548 |
+| `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | DET-076 | T1098.007 |
+| `ADD_USER`, `DEL_USER`, `USER_MGMT` | DET-076 | T1136.001 (inferred: the registry lists it for DET-020, account files) |
+| `CONFIG_CHANGE`, `USER` `auditd-modular-integrity` | DET-078 | from the registry |
+
+`MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
+left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that
+is not in this table (a new rule) gives no `DET`; its EventID still comes from step 2.
+
+## Differences from Sysmon
+- **2:** Sysmon records a change of a file's *creation* time. Linux has no call that sets the creation (birth) time;
+  `utime`/`utimensat` set the access and modification times ([utimensat(2)](https://man7.org/linux/man-pages/man2/utimensat.2.html)).
+  The purpose (timestomping, T1070.006) is the same, so 2 is used.
+- **26, not 23:** Sysmon 23 also archives the deleted file; 26 only logs the deletion. Audit only logs, so 26.
+- **3 is outbound only.** A listening port (`bind`) is 125; Sysmon 3 records connections, not listening sockets.
+- **4 and 16** cover the audit pipeline itself (auditd, the rules, this project's services), as Sysmon's 4 and 16
+  cover Sysmon itself. Other services are 135.
+- **6:** a Linux kernel module plays the role of a Windows driver; Sysmon's hash/signature fields are not present.
+- **11** includes writes to existing files and new directories, because file watches (`-p wa`) fire on any write
+  open. Sysmon 11 is "created or overwritten".
+
+## Cost
+On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
+1.5× the CPU of the version without it (2.54 s instead of 1.71 s for 129 707 events), ≈ 6 µs per event.
+
+## Limits
+- `EVENT` exists only in the enricher's log. A host without the enricher has no EventID.
+- Where a key belongs to several DETs that differ only by path (for example `tactic_persistence_systemd`, DET-015
+  and DET-033), all of them are listed; the path is in the event's `PATH` records.
+- Flag decoding uses the generic Linux values (`asm-generic/fcntl.h`, `linux/stat.h`), the same values the rules use
+  (`a2&=0x400000`). They match x86_64 and i386, where this project is tested.
+
+## SIEM examples
+- All process starts: `EVENT.EventID = 1`.
+- Persistence file writes: `EVENT.EventID = 11 AND EVENT.DET IN ("DET-015", "DET-016", ...)`.
+- Unclassified events, to extend this table: `EVENT.EventID = 0`, grouped by record type.
+
+## Keeping code and document in step
+`scripts/enrich.py` holds these tables as data. `tests/event-ids/check.py` reads this file and the registry and
+fails if any table here differs from the code, or if a DET's MITRE list differs from the registry. Change this
+file first, then the code, then run the check.
+
+## Sources
+- Sysmon event IDs and names: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).
+- Audit record types (`CONFIG_CHANGE`, `NETFILTER_CFG`, `ANOM_ABEND`, `BPF`, ...): [linux/audit.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h).
+- Open flags: [open(2)](https://man7.org/linux/man-pages/man2/open.2.html), values in [asm-generic/fcntl.h](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/fcntl.h).
+- File types: [mknod(2)](https://man7.org/linux/man-pages/man2/mknod.2.html), [inode(7)](https://man7.org/linux/man-pages/man7/inode.7.html), values in [linux/stat.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/stat.h).
+- Laurel's event layout (record order, `SYSCALL.SYSCALL`, `SYSCALL.ARGV`, `key`): lab-observed with Laurel 0.8.2.
+- DET and MITRE: [detection-registry.md](detection-registry.md).

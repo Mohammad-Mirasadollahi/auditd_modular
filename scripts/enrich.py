@@ -12,6 +12,8 @@ ParentCommandLine (and, for non-exec events, the acting process's own CommandLin
   SYSCALL.PID.ARGV / ARGV_STR          command line of the acting process (non-exec events only;
                                        for exec events it is EXECVE.ARGV itself)
   ...ARGV_SOURCE = "proc"              only when the value was read from /proc instead of a logged exec
+  EVENT {EventID, EventName, DET, MITRE}  Sysmon-style event type, written right after ID on every event
+                                       (docs/event-ids.md is the specification; the tables below follow it)
 
 How an event ID is resolved:
   1. Laurel sets PID/PPID/SPAWNED_BY.EVENT_ID to the event in which that process was last exec'd (lab-observed,
@@ -78,7 +80,248 @@ class ArgvCache:
             self.put(k, argv, src)
 
 
+# ---------------------------------------------------------------- event IDs (docs/event-ids.md)
+# Change docs/event-ids.md first, then these tables, then run tests/event-ids/check.py.
+EVENT_NAMES = {
+    0: "Other", 1: "ProcessCreate", 2: "FileCreateTime", 3: "NetworkConnect", 4: "AuditServiceStateChange",
+    6: "DriverLoad", 9: "RawAccessRead", 10: "ProcessAccess", 11: "FileCreate", 16: "AuditConfigChange",
+    17: "PipeCreated", 26: "FileDeleteDetected",
+    100: "FileRename", 101: "FileLink", 102: "FileTruncate", 103: "FilePermissionChange", 104: "FileOwnerChange",
+    105: "FileAttributeChange", 106: "FileRead", 107: "MemoryFileCreate", 108: "DeviceNodeCreate",
+    110: "ProcessFork", 111: "PrivilegeChange", 112: "ProcessSignal", 113: "ProcessNameChange",
+    114: "NamespaceChange", 115: "MountChange", 116: "ExploitPrimitive",
+    120: "KernelModuleUnload", 121: "KernelImageLoad", 122: "BpfProgram", 123: "SocketFilterAttach",
+    124: "IoUringSetup", 125: "NetworkBind", 126: "RawSocketCreate", 127: "RawMemoryAccess", 128: "KernelLogClear",
+    130: "AccountChange", 131: "ProcessCrash", 133: "FirewallConfigChange", 135: "ServiceStateChange",
+    140: "IntegrityCheck", 141: "CapacityWarning",
+}
+AUDIT_UNITS = ("auditd", "audit-rules", "auditd-modular-enrich", "auditd-modular-capacity", "auditd-modular-integrity")
+ACCOUNT_RECORDS = ("ADD_USER", "DEL_USER", "USER_MGMT", "ADD_GROUP", "DEL_GROUP", "GRP_MGMT")
+# Step 1, in order; condition: None, ("unit", units) / ("unit_other",) / ("prefix", text)
+RECORD_RULES = [
+    (("CONFIG_CHANGE", "DAEMON_CONFIG"), 16, None),
+    (("NETFILTER_CFG",), 133, None),
+    (("ANOM_ABEND",), 131, None),
+    (ACCOUNT_RECORDS, 130, None),
+    (("DAEMON_START", "DAEMON_END", "DAEMON_ABORT"), 4, None),
+    (("SERVICE_START", "SERVICE_STOP"), 4, ("unit", AUDIT_UNITS)),
+    (("SERVICE_START", "SERVICE_STOP"), 135, ("unit_other",)),
+    (("USER",), 140, ("prefix", "auditd-modular-integrity")),
+    (("USER",), 141, ("prefix", "auditd-modular-capacity")),
+    (("BPF",), 122, None),
+]
+# Step 2; "open", "mknod", "socket" are decided by arguments or key (by_args below)
+SYSCALL_IDS = {}
+for _ids, _n in (
+        (("execve", "execveat"), 1), (("utime", "utimes", "utimensat", "futimesat"), 2), (("connect",), 3),
+        (("init_module", "finit_module"), 6), (("ptrace", "process_vm_readv", "process_vm_writev"), 10),
+        (("creat", "mkdir", "mkdirat"), 11), (("open", "openat", "openat2"), "open"), (("mknod", "mknodat"), "mknod"),
+        (("unlink", "unlinkat", "rmdir"), 26), (("rename", "renameat", "renameat2"), 100),
+        (("link", "linkat", "symlink", "symlinkat"), 101), (("truncate", "ftruncate"), 102),
+        (("chmod", "fchmod", "fchmodat", "fchmodat2"), 103), (("chown", "fchown", "lchown", "fchownat"), 104),
+        (("setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "ioctl"), 105),
+        (("memfd_create",), 107), (("fork", "vfork", "clone", "clone3"), 110),
+        (("setuid", "setgid", "setreuid", "setregid", "setresuid", "setresgid"), 111),
+        (("kill", "tkill", "tgkill"), 112), (("prctl",), 113), (("unshare", "setns", "chroot", "pivot_root"), 114),
+        (("mount", "umount2", "move_mount"), 115), (("userfaultfd",), 116), (("socket",), "socket"),
+        (("delete_module",), 120), (("kexec_load", "kexec_file_load"), 121), (("bpf",), 122), (("setsockopt",), 123),
+        (("io_uring_setup",), 124), (("bind",), 125), (("syslog",), 128)):
+    for _sc in _ids:
+        SYSCALL_IDS[_sc] = _n
+OPEN_FLAGS_ARG = {"open": 1, "openat": 2}           # openat2: flags are in a struct audit does not record
+MKNOD_MODE_ARG = {"mknod": 1, "mknodat": 2}
+O_ACCMODE, O_CREAT, O_TRUNC, O_TMPFILE_BIT = 3, 0x40, 0x200, 0x400000   # asm-generic/fcntl.h
+S_IFMT, S_IFIFO = 0xF000, 0x1000                                        # linux/stat.h
+READ_KEYS = {"tactic_cred_raw_disk": 9, "tactic_cred_raw_mem": 127}
+SOCKET_KEYS = {"tactic_privesc_exploit": 116, "tactic_collection_raw_socket": 126}
+KEY_DETS = {
+    "tactic_execution": ["DET-001"], "fork_tracking": ["DET-002"],
+    "tactic_evasion_fileless": ["DET-003", "DET-067"], "tactic_persistence_rootkit": ["DET-004"],
+    "tactic_evasion_injection": ["DET-005"], "tactic_evasion_ebpf": ["DET-006"],
+    "tactic_evasion_tamper": ["DET-007", "DET-078"], "tactic_evasion_mem_access": ["DET-008"],
+    "tactic_evasion_iouring": ["DET-009"], "tactic_execution_pipe": ["DET-010"],
+    "tactic_privesc_namespace": ["DET-011", "DET-073"], "tactic_evasion_mount": ["DET-012"],
+    "tactic_cred_raw_mem": ["DET-013"], "tactic_cred_raw_disk": ["DET-013"], "tactic_evasion_kill": ["DET-014"],
+    "tactic_persistence_systemd": ["DET-015", "DET-033"], "tactic_persistence_init": ["DET-015", "DET-035"],
+    "tactic_persistence_cron": ["DET-016", "DET-036"], "tactic_persistence_ldpreload": ["DET-017"],
+    "tactic_persistence_ssh": ["DET-018", "DET-044"], "tactic_persistence_pam": ["DET-019", "DET-045"],
+    "tactic_persistence_account": ["DET-020"], "tactic_persistence_shell": ["DET-021", "DET-043"],
+    "tactic_evasion_timestomp": ["DET-022"], "tactic_evasion_file_delete": ["DET-023"],
+    "tactic_evasion_file_truncate": ["DET-023"], "tactic_evasion_log_wipe": ["DET-024", "DET-065"],
+    "tactic_cred_access": ["DET-025"], "tactic_privesc_sudo": ["DET-026", "DET-061", "DET-074"],
+    "tactic_privesc_perm": ["DET-027"], "tactic_privesc_uid": ["DET-028"], "tactic_c2_network_out": ["DET-029"],
+    "tactic_c2_network_bind": ["DET-030"], "tactic_collection_raw_socket": ["DET-031"],
+    "tactic_persistence_generator": ["DET-034"], "tactic_persistence_motd": ["DET-037"],
+    "tactic_persistence_udev": ["DET-038"], "tactic_persistence_autostart": ["DET-039"],
+    "tactic_persistence_pkg_hook": ["DET-040"], "tactic_persistence_pkg_scripts": ["DET-041"],
+    "tactic_persistence_kmod_conf": ["DET-042"], "tactic_persistence_python": ["DET-046"],
+    "tactic_persistence_polkit": ["DET-047"], "tactic_persistence_dbus": ["DET-048"],
+    "tactic_persistence_netdispatch": ["DET-049"], "tactic_persistence_boot": ["DET-050"],
+    "tactic_persistence_binary": ["DET-051"], "tactic_persistence_capability": ["DET-052"],
+    "tactic_persistence_webshell": ["DET-053"], "tactic_execution_tmp": ["DET-054"],
+    "tactic_evasion_root_cert": ["DET-055"], "tactic_evasion_firewall": ["DET-056"], "tactic_evasion_mac": ["DET-057"],
+    "tactic_evasion_sysctl": ["DET-058"], "tactic_evasion_log_config": ["DET-059"],
+    "tactic_evasion_history": ["DET-060"], "tactic_evasion_perm": ["DET-062"], "tactic_evasion_immutable": ["DET-063"],
+    "tactic_evasion_socket_filter": ["DET-064"], "tactic_evasion_proc_name": ["DET-066"],
+    "tactic_privesc_exec": ["DET-068"], "tactic_privesc_suid": ["DET-069"],
+    "tactic_privesc_exploit": ["DET-070", "DET-071"], "tactic_privesc_kexec": ["DET-072"],
+    "tactic_privesc_capability": ["DET-075"],
+}
+KEY_DET_BY_SYSCALL = {
+    "tactic_evasion_fileless": {"memfd_create": ["DET-003"], "open": ["DET-067"], "openat": ["DET-067"]},
+    "tactic_privesc_namespace": {"unshare": ["DET-011"], "setns": ["DET-011"], "chroot": ["DET-073"],
+                                 "pivot_root": ["DET-073"]},
+    "tactic_evasion_log_wipe": {"syslog": ["DET-065"], "*": ["DET-024"]},
+    "tactic_privesc_exploit": {"userfaultfd": ["DET-070"], "socket": ["DET-071"]},
+}
+# Records that add a DET (before the key's); MITRE None = from the registry (DET_MITRE)
+RECORD_DETS = [
+    (("NETFILTER_CFG",), "DET-056", None), (("ANOM_ABEND",), "DET-076", ["T1068"]),
+    (("BPRM_FCAPS",), "DET-076", ["T1548"]), (("ADD_GROUP", "DEL_GROUP", "GRP_MGMT"), "DET-076", ["T1098.007"]),
+    (("ADD_USER", "DEL_USER", "USER_MGMT"), "DET-076", ["T1136.001"]),
+    (("CONFIG_CHANGE",), "DET-078", None), (("USER:auditd-modular-integrity",), "DET-078", None),
+]
+# MITRE of each DET, as in docs/detection-registry.md (parent technique left out when a sub-technique is listed)
+DET_MITRE = {
+    "DET-001": ["T1059"], "DET-002": [], "DET-003": ["T1620"], "DET-004": ["T1547.006"], "DET-005": ["T1055.008"],
+    "DET-006": ["T1205.002"], "DET-007": ["T1685.004"], "DET-008": ["T1055"], "DET-009": [], "DET-010": ["T1559"],
+    "DET-011": ["T1611"], "DET-012": ["T1611", "T1564.013"], "DET-013": ["T1006"], "DET-014": ["T1685"],
+    "DET-015": ["T1543.002"], "DET-016": ["T1053.003"], "DET-017": ["T1574.006"], "DET-018": ["T1098.004"],
+    "DET-019": ["T1556.003"], "DET-020": ["T1136.001"], "DET-021": ["T1546.004"], "DET-022": ["T1070.006"],
+    "DET-023": ["T1070.004"], "DET-024": ["T1685.006"], "DET-025": ["T1003.008"], "DET-026": ["T1548.003"],
+    "DET-027": ["T1548.001", "T1222.002"], "DET-028": ["T1548"], "DET-029": ["T1071"], "DET-030": ["T1571"],
+    "DET-031": ["T1040", "T1095"], "DET-033": ["T1543.002", "T1053.006"], "DET-034": ["T1543.002"],
+    "DET-035": ["T1037.004"], "DET-036": ["T1053.002", "T1053.003"], "DET-037": ["T1037"], "DET-038": ["T1546.017"],
+    "DET-039": ["T1547.013"], "DET-040": ["T1546.016"], "DET-041": ["T1546.016"], "DET-042": ["T1547.006"],
+    "DET-043": ["T1546.004"], "DET-044": ["T1098.004"], "DET-045": ["T1556.003"], "DET-046": ["T1546.018"],
+    "DET-047": [], "DET-048": [], "DET-049": [], "DET-050": ["T1542"], "DET-051": ["T1554"],
+    "DET-052": ["T1548", "T1222.002", "T1564.014"], "DET-053": ["T1505.003"], "DET-054": ["T1027.011"],
+    "DET-055": ["T1553.004"], "DET-056": ["T1686"], "DET-057": ["T1685"], "DET-058": ["T1685"], "DET-059": ["T1685"],
+    "DET-060": ["T1070.003", "T1690"], "DET-061": ["T1548.003"], "DET-062": ["T1222.002"], "DET-063": ["T1222.002"],
+    "DET-064": ["T1205.002"], "DET-065": ["T1685.006"], "DET-066": ["T1036"], "DET-067": ["T1027.011"],
+    "DET-068": ["T1548.001", "T1548.003"], "DET-069": ["T1548.001"], "DET-070": ["T1068"], "DET-071": ["T1068"],
+    "DET-072": ["T1547.006"], "DET-073": ["T1611"], "DET-074": ["T1548.003"], "DET-075": ["T1548"],
+    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"],
+}
+
+
+def _arg(args, n):
+    try:
+        return int(args[n], 16)
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def classify(types, sc_name, key, args, user_msg=None, unit=None):
+    """EventID, DET list and MITRE list of one event (docs/event-ids.md, "How the EventID is chosen").
+    types: record types in the event; sc_name/key/args: SYSCALL.SYSCALL, SYSCALL.key, SYSCALL.ARGV (or None);
+    user_msg: text of a USER record; unit: unit of a SERVICE_START/STOP record."""
+    eid = None
+    for recs, n, cond in RECORD_RULES:
+        if not any(t in types for t in recs):
+            continue
+        if cond is None:
+            eid = n
+        elif cond[0] == "unit" and unit in cond[1]:
+            eid = n
+        elif cond[0] == "unit_other" and unit not in AUDIT_UNITS:
+            eid = n
+        elif cond[0] == "prefix" and isinstance(user_msg, str) and user_msg.startswith(cond[1]):
+            eid = n
+        if eid is not None:
+            break
+    if eid is None and sc_name is not None:
+        n = SYSCALL_IDS.get(sc_name, 0)
+        if n == "open":
+            if sc_name == "openat2":            # rule 5: no flags in the record
+                n = READ_KEYS.get(key, 11)
+            else:
+                flags = _arg(args, OPEN_FLAGS_ARG[sc_name])
+                if flags is None:                  # rule 4
+                    n = 0
+                elif flags & O_TMPFILE_BIT:        # rule 1
+                    n = 107
+                elif flags & O_ACCMODE or flags & (O_CREAT | O_TRUNC):   # rule 2
+                    n = 11
+                else:                              # rule 3
+                    n = READ_KEYS.get(key, 106)
+        elif n == "mknod":
+            mode = _arg(args, MKNOD_MODE_ARG[sc_name])
+            n = 17 if mode is not None and mode & S_IFMT == S_IFIFO else 108
+        elif n == "socket":
+            n = SOCKET_KEYS.get(key, 0)
+        eid = n
+    if eid is None:
+        eid = 0
+    dets, mitre = [], []
+    is_integrity = "USER" in types and isinstance(user_msg, str) and user_msg.startswith("auditd-modular-integrity")
+    for recs, det, mt in RECORD_DETS:
+        hit = is_integrity if recs[0].startswith("USER:") else any(t in types for t in recs)
+        if hit and det not in dets:
+            dets.append(det)
+            mitre += mt if mt is not None else DET_MITRE.get(det, [])
+    if key in KEY_DETS:
+        by = KEY_DET_BY_SYSCALL.get(key, {})
+        for det in by.get(sc_name) or by.get("*") or KEY_DETS[key]:
+            if det not in dets:
+                dets.append(det)
+                mitre += DET_MITRE.get(det, [])
+    mitre = list(dict.fromkeys(mitre))
+    mitre = [t for t in mitre if not any(u.startswith(t + ".") for u in mitre)]
+    return eid, dets, mitre
+
+
+_EVENT_FRAGS = {}
+
+
+def event_fragment(eid, dets, mitre):
+    """',"EVENT":{...}' as bytes (cached: there are few distinct values)."""
+    k = (eid, tuple(dets), tuple(mitre))
+    f = _EVENT_FRAGS.get(k)
+    if f is None:
+        f = (',"EVENT":' + json.dumps(event_object(eid, dets, mitre), separators=(",", ":"))).encode()
+        if len(_EVENT_FRAGS) < 10000:
+            _EVENT_FRAGS[k] = f
+    return f
+
+
+def event_object(eid, dets, mitre):
+    o = {"EventID": eid, "EventName": EVENT_NAMES[eid]}
+    if dets:
+        o["DET"] = dets
+    if mitre:
+        o["MITRE"] = mitre
+    return o
+
+
+def classify_event(ev):
+    """classify() for a parsed event (the reference path)."""
+    types = {k for k in ev if k not in ("ID", "EVENT")}
+    sc = ev.get("SYSCALL")
+    sc = sc if isinstance(sc, dict) else {}
+    sc_name = sc.get("SYSCALL") if isinstance(sc.get("SYSCALL"), str) else None
+    key = sc.get("key") if isinstance(sc.get("key"), str) else None
+    args = sc.get("ARGV") if isinstance(sc.get("ARGV"), list) else None
+    u = ev.get("USER")
+    user_msg = u.get("msg") if isinstance(u, dict) else None
+    if isinstance(user_msg, dict):  # Laurel splits "text: key: value" into an object; the text is in "text"
+        user_msg = user_msg.get("text")
+    unit = None
+    for t in ("SERVICE_START", "SERVICE_STOP"):
+        r = ev.get(t)
+        if isinstance(r, dict) and isinstance(r.get("msg"), dict):
+            unit = r["msg"].get("unit")
+    return classify(types, sc_name, key, args, user_msg, unit)
+
+
 SLOW = object()
+# Laurel's SYSCALL record starts with these fields in this order (lab-observed in 83 855 of 83 855 events)
+RE_SCFIELDS = re.compile(rb'"key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)"')
+# Record order: the kernel writes a syscall's SYSCALL record at syscall exit, followed by its auxiliary records
+# (EXECVE, PATH, CWD, SOCKADDR, BPRM_FCAPS, ...); records logged during the syscall (CONFIG_CHANGE,
+# NETFILTER_CFG, BPF, AVC) come before it (kernel/auditsc.c audit_log_exit, inferred; lab: 711 792 events, the
+# only special record after a first SYSCALL record was BPRM_FCAPS). So the fast path takes events whose first
+# record is SYSCALL and that have no BPRM_FCAPS; all others are parsed.
 RE_ID = re.compile(rb'^\{"ID":"([^"\\]+)"')
 RE_OBJS = [
     ("PPID", re.compile(rb'"PPID":\{"EVENT_ID":"([^"\\]+)"\}'), b'"PPID":{'),
@@ -123,6 +366,7 @@ class Enricher:
     def __init__(self, args):
         self.a = args
         self.cache = ArgvCache(args.cache_entries)
+        self.ev_frags = {}
         self.stats = collections.Counter()
 
     def own_argv(self, ev):
@@ -167,9 +411,32 @@ class Enricher:
         parsed (to learn their command line); other events get the cached fragment spliced into the original
         bytes. A JSON string cannot contain an unescaped quote, so '"PPID":{"EVENT_ID":"' can only be a key."""
         m = RE_ID.match(ln)
-        i = ln.find(b'"SYSCALL":{')
-        if not m or i < 0:
+        if not m:
             return None
+        i = m.end() + 1
+        if not ln.startswith(b'"SYSCALL":{', i) or b'"BPRM_FCAPS":' in ln:
+            return SLOW  # first record is not SYSCALL, or BPRM_FCAPS (see the record order above): parse
+        f = RE_SCFIELDS.search(ln, i)
+        if f is None:
+            return SLOW
+        # Without special records the result depends only on syscall, key and (open/mknod) one argument:
+        # computed once per combination
+        keyb, argsb, name = f.group(1), f.group(2), f.group(3)
+        kind = SYSCALL_IDS.get(name.decode())
+        pos = (OPEN_FLAGS_ARG.get(name.decode()) if kind == "open" else
+               MKNOD_MODE_ARG.get(name.decode()) if kind == "mknod" else None)
+        parts = argsb.split(b",") if pos is not None else None
+        ck = (name, keyb, parts[pos] if parts is not None and pos < len(parts) else None)
+        ev_frag = self.ev_frags.get(ck)
+        if ev_frag is None:
+            try:
+                key = None if keyb == b"null" else json.loads(keyb)
+                args = [a.strip(b'"').decode() for a in argsb.split(b",")] if argsb else []
+            except ValueError:
+                return SLOW
+            ev_frag = event_fragment(*classify((), name.decode(), key, args))
+            if len(self.ev_frags) < 20000:
+                self.ev_frags[ck] = ev_frag
         eid = m.group(1).decode()
         is_exec = b'"EXECVE":{' in ln
         if is_exec:
@@ -186,8 +453,6 @@ class Enricher:
                 return SLOW
             objs[name] = mm
         pp, sb, pd = objs["PPID"], objs["SPAWNED_BY"], objs["PID"]
-        if pp is None and sb is None and pd is None:
-            return None
         def sb_obj():
             # decoded only when the cache misses; a bad shape returns {} (no /proc guard -> no /proc read)
             try:
@@ -215,7 +480,7 @@ class Enricher:
                 return json.loads(cm.group(1)) if cm else None
             except ValueError:
                 return ""
-        inserts = []
+        inserts = [(m.end(), ev_frag)]
         if pp is not None:
             res = self.lookup(pp.group(1).decode(), sb_pid if same else num(RE_PPIDNUM),
                               sb_comm if same else None, recent)
@@ -232,24 +497,30 @@ class Enricher:
             self.stats["hit_PID" if res else "miss_PID"] += 1
             if res:
                 inserts.append((pd.end() - 1, self.fragment(res)))
-        if not inserts:
-            return None
         for pos, frag in sorted(inserts, reverse=True):
             ln = ln[:pos] + frag + ln[pos:]
         return ln
 
     def enrich(self, ev):
+        """Reference path on a parsed event; changes it in place, returns True when it changed."""
         eid = ev.get("ID")
+        if not isinstance(eid, str):
+            return False
+        if "EVENT" not in ev:
+            rest = {k: v for k, v in ev.items() if k != "ID"}
+            ev.clear()
+            ev["ID"] = eid
+            ev["EVENT"] = event_object(*classify_event(rest | {"ID": eid}))
+            ev.update(rest)
         sc = ev.get("SYSCALL")
         if not isinstance(sc, dict):
-            return False
+            return True
         is_exec = isinstance(ev.get("EXECVE"), dict)
         if is_exec and eid:
             argv = self.own_argv(ev)
             if argv is not None:
                 self.cache.put(eid, argv, "exec")
         recent = (time.time() - event_time(eid)) < self.a.proc_max_age
-        changed = False
         sb = sc.get("SPAWNED_BY")
         sb = sb if isinstance(sb, dict) else {}
         pp = sc.get("PPID")
@@ -278,8 +549,7 @@ class Enricher:
             if src != "exec":
                 o["ARGV_SOURCE"] = src
             self.stats["hit_" + field] += 1
-            changed = True
-        return changed
+        return True
 
 
 class RotatingWriter:

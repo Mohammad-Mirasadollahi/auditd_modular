@@ -108,6 +108,7 @@ Laurel reads `/etc/laurel/config.toml` only at start: after a config change run 
 | `SYSCALL.SPAWNED_BY` | Parent: `EVENT_ID` (or `START_TIME` for processes started before auditing), `pid`, `comm`, `exe` |
 | `SYSCALL.PPID.EVENT_ID` | Event in which the parent (`ppid`) was last exec'd (lab-observed); join key to its `EXECVE` |
 | `SYSCALL.PPID.ARGV`, `.ARGV_STR` | Enricher: parent command line (Sysmon `ParentCommandLine`) |
+| `EVENT.EventID`, `.EventName`, `.DET`, `.MITRE` | Enricher: Sysmon-style event type, second field of every event ([event-ids.md](event-ids.md)) |
 | `SYSCALL.SPAWNED_BY.ARGV`, `.ARGV_STR` | Enricher: only when `SPAWNED_BY` differs from `PPID` (the image replaced by an exec without fork) |
 | `SYSCALL.PID.ARGV`, `.ARGV_STR` | Enricher, non-exec events: command line of the acting process (who connected, wrote, deleted) |
 | `...ARGV_SOURCE` | Enricher: `"proc"` when read from `/proc/<pid>/cmdline` instead of a logged exec |
@@ -174,7 +175,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | CPU, all modules (steady state) | auditd ≈ 1.1%, Laurel ≈ 1.8% of one core |
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
-| Enricher | ≈ 30–40 MB RAM (the cgroup also counts its log's page cache, up to `MemoryMax`); 4–6% of a core at 3 000 events/s; output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
+| Enricher | ≈ 30–40 MB RAM (the cgroup also counts its log's page cache, up to `MemoryMax`); ≈ 6–7% of a core at 3 000 events/s with event IDs (4–6% without); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
 | Reboot with `-e 2` | Rules, lock and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron

@@ -95,6 +95,9 @@ DET-017 and DET-027.
 
 ## Registry
 
+Each event in the enricher's log names its detection in `EVENT.DET` and its techniques in `EVENT.MITRE`
+([event-ids.md](event-ids.md)); `tests/event-ids/check.py` checks those lists against this registry.
+
 | ID | Name | Key / module | MITRE | Technical sources | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | DET-001 | Process execution | `tactic_execution` / 10 | [T1059](https://attack.mitre.org/techniques/T1059/) Command and Scripting Interpreter | execve(2), S-AUDITCTL, S-LAUREL-RULES | Lab tested (#1 #2 #7) | Generic execution telemetry. Sub-techniques T1059.004 / .006 for SIEM rules. |

@@ -1,0 +1,155 @@
+#!/usr/bin/python3 -I
+"""Checks that scripts/enrich.py follows docs/event-ids.md, and that its MITRE lists follow the registry.
+
+Usage: python3 -I tests/event-ids/check.py     (exit 0 = in step; prints every difference otherwise)
+"""
+import importlib.util
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+spec = importlib.util.spec_from_file_location("enrich", os.path.join(ROOT, "scripts", "enrich.py"))
+E = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(E)
+DOC = open(os.path.join(ROOT, "docs", "event-ids.md"), encoding="utf-8").read()
+REG = open(os.path.join(ROOT, "docs", "detection-registry.md"), encoding="utf-8").read()
+FAIL = []
+
+
+def check(name, doc, code):
+    if doc == code:
+        return
+    if isinstance(doc, dict) and isinstance(code, dict):  # show only the entries that differ
+        keys = sorted({k for k in doc.keys() | code.keys() if doc.get(k, "-") != code.get(k, "-")}, key=str)
+        doc, code = {k: doc.get(k, "-") for k in keys}, {k: code.get(k, "-") for k in keys}
+    FAIL.append(f"{name}:\n  document: {doc}\n  code:     {code}")
+
+
+def table(header):
+    """Rows (lists of cells) of the table whose header line starts with `header`."""
+    lines = DOC.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith(header):
+            rows = []
+            for r in lines[i + 2:]:
+                if not r.startswith("|"):
+                    break
+                rows.append([c.strip() for c in r.strip().strip("|").split("|")])
+            return rows
+    FAIL.append(f"table not found: {header}")
+    return []
+
+
+def ticks(s):
+    return re.findall(r"`([^`]+)`", s)
+
+
+# EventID list
+check("EventID list", {int(r[0]): r[1] for r in table("| EventID | EventName |")}, E.EVENT_NAMES)
+
+# Step 1: special records
+doc_rules = []
+for r in table("| Record type | EventID | Condition |"):
+    cond = r[2]
+    if cond.startswith("unit is"):
+        c = ("unit", tuple(ticks(cond)))
+    elif cond.startswith("any other unit"):
+        c = ("unit_other",)
+    elif cond.startswith("text starts with"):
+        c = ("prefix", ticks(cond)[0])
+    else:
+        c = None
+    doc_rules.append((tuple(ticks(r[0])), int(r[1]), c))
+check("Step 1 records", doc_rules, [(tuple(t), n, c) for t, n, c in E.RECORD_RULES])
+
+# Step 2: syscalls
+SPECIAL = {"by flags": "open", "17 if": "mknod", "116 with key": "socket"}
+doc_sc = {}
+for r in table("| Syscall | EventID |"):
+    if r[0] == "any other":
+        continue
+    v = next((k for p, k in SPECIAL.items() if r[1].startswith(p)), None) or int(r[1])
+    for sc in ticks(r[0]):
+        doc_sc[sc] = v
+    if v == "socket":
+        check("socket keys", {k: int(n) for n, k in re.findall(r"(\d+) with key `([^`]+)`", r[1])}, E.SOCKET_KEYS)
+check("Step 2 syscalls", doc_sc, E.SYSCALL_IDS)
+check("read-only open keys", {k: int(n) for k, n in re.findall(r"key `(tactic_cred_raw_\w+)` → (\d+)", DOC.split(
+    "Flags that cannot be read")[0].split("by their flags")[1])}, E.READ_KEYS)
+
+# DET by key
+doc_keys, doc_by = {}, {}
+for r in table("| Key | DET | Narrowed by syscall |"):
+    dets = re.findall(r"DET-\d{3}", r[1])
+    for k in ticks(r[0]):
+        doc_keys[k] = dets
+        for part in filter(None, (p.strip() for p in r[2].split(";"))):
+            lhs, rhs = part.split("→")
+            names = ticks(lhs) or (["*"] if "other syscalls" in lhs else [])
+            for sc in names:
+                doc_by.setdefault(k, {})[sc] = re.findall(r"DET-\d{3}", rhs)
+check("DET by key", doc_keys, E.KEY_DETS)
+check("DET narrowed by syscall", doc_by, E.KEY_DET_BY_SYSCALL)
+
+# DET added by records
+doc_rec = {}
+for r in table("| Record | DET | MITRE |"):
+    mt = None if r[2].startswith("from the registry") else re.findall(r"T\d{4}(?:\.\d{3})?", r[2].split("(")[0])
+    for item in (x.strip() for x in r[0].split(",")):
+        t = ticks(item)
+        if not t:
+            continue
+        doc_rec[t[0] if len(t) == 1 else f"{t[0]}:{t[1]}"] = (r[1], mt)
+check("DET added by records", doc_rec, {rec: (det, mt) for recs, det, mt in E.RECORD_DETS for rec in recs})
+
+# MITRE of each DET against the registry
+reg = {}
+for ln in REG.splitlines():
+    if ln.startswith("| DET-"):
+        c = [x.strip() for x in ln.split("|")]
+        t = list(dict.fromkeys(re.findall(r"T\d{4}(?:\.\d{3})?", c[4])))
+        reg[c[1]] = [x for x in t if not any(y.startswith(x + ".") for y in t)]
+for det, mt in E.DET_MITRE.items():
+    check(f"MITRE of {det} (registry)", reg.get(det), mt)
+used = {d for v in E.KEY_DETS.values() for d in v} | {d for _, d, _ in E.RECORD_DETS}
+check("DETs without a MITRE entry in the code", [], sorted(used - set(E.DET_MITRE)))
+check("DETs used but not in the registry", [], sorted(used - set(reg)))
+
+# Behaviour described in the text of the document
+C = E.classify
+cases = [
+    ("openat read, other key → 106", C((), "openat", "tactic_cred_access", ["0x0", "0x0", "0x0", "0x0"])[0], 106),
+    ("openat O_WRONLY|O_CREAT|O_TRUNC → 11", C((), "openat", "x", ["0x0", "0x0", "0x241", "0x0"])[0], 11),
+    ("open O_TMPFILE → 107", C((), "open", "tactic_evasion_fileless", ["0x0", "0x410002", "0x0", "0x0"]), (107, ["DET-067"], ["T1027.011"])),
+    ("openat read raw disk → 9", C((), "openat", "tactic_cred_raw_disk", ["0x0", "0x0", "0x0", "0x0"])[0], 9),
+    ("openat2 raw mem → 127", C((), "openat2", "tactic_cred_raw_mem", ["0x0", "0x0", "0x0", "0x0"])[0], 127),
+    ("openat2 other key → 11", C((), "openat2", "tactic_persistence_cron", ["0x0"] * 4)[0], 11),
+    ("openat unreadable flags → 0", C((), "openat", "x", ["0x0", "0x0"])[0], 0),
+    ("mknodat FIFO → 17", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x11a4", "0x0"])[0], 17),
+    ("mknodat block device → 108", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x61a4", "0x0"])[0], 108),
+    ("unknown syscall → 0", C((), "read", None, [])[0], 0),
+    ("log_wipe syslog → DET-065", C((), "syslog", "tactic_evasion_log_wipe", ["0x5"])[1], ["DET-065"]),
+    ("log_wipe unlinkat → DET-024", C((), "unlinkat", "tactic_evasion_log_wipe", ["0x0"] * 4)[1], ["DET-024"]),
+    ("NETFILTER_CFG before SYSCALL → 133", E.classify_event({"ID": "1:1", "NETFILTER_CFG": [{}], "SYSCALL": {
+        "SYSCALL": "sendmsg", "key": None, "ARGV": []}}), (133, ["DET-056"], ["T1686"])),
+    ("exec with BPRM_FCAPS → 1, DET-076 first", E.classify_event({"ID": "1:1", "SYSCALL": {
+        "SYSCALL": "execve", "key": "tactic_execution", "ARGV": []}, "BPRM_FCAPS": {}}),
+        (1, ["DET-076", "DET-001"], ["T1548", "T1059"])),
+    ("USER integrity, msg split by Laurel → 140", E.classify_event({"ID": "1:1", "USER": {
+        "msg": {"text": "auditd-modular-integrity OK"}}}), (140, ["DET-078"], ["T1685.004"])),
+    ("USER capacity → 141", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-capacity WARN x"}})[0], 141),
+    ("USER other → 0", E.classify_event({"ID": "1:1", "USER": {"msg": "something else"}})[0], 0),
+    ("SERVICE_START auditd → 4", E.classify_event({"ID": "1:1", "SERVICE_START": {"msg": {"unit": "auditd"}}})[0], 4),
+    ("SERVICE_STOP other unit → 135", E.classify_event({"ID": "1:1", "SERVICE_STOP": {"msg": {"unit": "cron"}}})[0], 135),
+    ("ADD_USER → 130, T1136.001", E.classify_event({"ID": "1:1", "ADD_USER": {}}), (130, ["DET-076"], ["T1136.001"])),
+]
+for name, got, want in cases:
+    check(f"case: {name}", want, got)
+
+if FAIL:
+    print("\n".join(FAIL))
+    print(f"FAIL: {len(FAIL)} difference(s) between docs/event-ids.md and scripts/enrich.py")
+    sys.exit(1)
+print(f"OK: docs/event-ids.md and scripts/enrich.py agree ({len(E.EVENT_NAMES)} EventIDs, {len(E.SYSCALL_IDS)} "
+      f"syscalls, {len(E.KEY_DETS)} keys, {len(cases)} cases); MITRE matches the registry")

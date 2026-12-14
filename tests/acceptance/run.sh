@@ -368,6 +368,52 @@ t62() { mon="$REPO/scripts/capacity.py"; st="$REPO/tests/perf/stress.py"
         done
         nat 62 capacity USER 'auditd-modular-capacity WARN over_ceiling'; }
 
+# Event IDs (docs/event-ids.md): real actions must get the EventID and DET the document gives them.
+t63() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] || { echo "SKIP  #63 enricher not installed (deploy.sh --enrich)"; return; }
+        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test63.json"
+        cf="/etc/cron.d/.$TAG-t63"; ff="/tmp/$TAG-t63.fifo"; sf="/tmp/$TAG-t63.suid"
+        bash -c ": $TAG-t63-exec; true"
+        echo "# $TAG" > "$cf"; rm -f "$cf"
+        mkfifo "$ff"; rm -f "$ff"
+        : > "$sf"; chmod 4644 "$sf"; rm -f "$sf"
+        python3 -I -c "import socket; s = socket.socket(2, 2); s.connect(('192.0.2.1', 9))  # $TAG-t63-net"
+        [ -x /usr/local/sbin/auditd-modular-integrity ] && /usr/local/sbin/auditd-modular-integrity >/dev/null
+        sleep 4
+        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+import json, sys
+tag, cap = sys.argv[1], sys.argv[2]
+# name, text that identifies the event, syscall name(s) (None: an event without SYSCALL), EventID, DET
+want = [("exec", tag + "-t63-exec", "execve", 1, "DET-001"),
+        ("cron write", ".%s-t63" % tag, "openat", 11, "DET-016"),
+        ("cron delete", ".%s-t63" % tag, "unlinkat", 26, "DET-016"),
+        ("fifo", tag + "-t63.fifo", "mknodat", 17, "DET-010"),
+        ("suid chmod", tag + "-t63.suid", ("chmod", "fchmodat", "fchmodat2"), 103, "DET-069"),
+        ("connect", tag + "-t63-net", "connect", 3, "DET-029"),
+        ("integrity", "auditd-modular-integrity", None, 140, "DET-078")]
+found = {}
+for ln in sys.stdin:
+    e = json.loads(ln)
+    for name, text, sc, eid, det in want:
+        if name in found or text not in ln:
+            continue
+        got = e["SYSCALL"].get("SYSCALL") if isinstance(e.get("SYSCALL"), dict) else None
+        if got not in (sc if isinstance(sc, tuple) else (sc,)):
+            continue
+        ev = e.get("EVENT", {})
+        found[name] = ev.get("EventID") == eid and det in ev.get("DET", []) and list(e)[1] == "EVENT"
+        if found[name]:
+            open(cap, "a").write(ln)
+        else:
+            print("      got", ev)
+fail = 0
+for name, text, sc, eid, det in want:
+    ok = found.get(name)
+    fail += not ok
+    print(("PASS" if ok else "FAIL") + "  #63 event id %s: EventID %d, %s%s" % (name, eid, det, "" if name in found else " (event not found)"))
+sys.exit(fail)' "$TAG" "$CAP/EVENT-test63.json"
+        r=$?; PASS=$((PASS + 7 - r)); FAIL=$((FAIL + r)); }
+
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done
 echo "== summary: pass=$PASS fail=$FAIL (tag $TAG, captures in $CAP)"

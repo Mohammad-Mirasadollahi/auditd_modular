@@ -86,15 +86,18 @@ Check the host-specific values before deploying:
 
 ```sh
 cd /opt/auditd-modular
-sh scripts/deploy.sh --laurel --auditd-conf --host-rules            # dry run: shows what would change
-sh scripts/deploy.sh --laurel --auditd-conf --host-rules --apply    # all modules except 99 (the lock)
-systemctl restart auditd                                            # starts Laurel with its config
+sh scripts/deploy.sh --all                  # dry run: shows what would change
+sh scripts/deploy.sh --all --apply          # everything, except rule module 99 (the lock)
+systemctl restart auditd                    # starts Laurel with its config
 
-# Optional
-sh scripts/deploy.sh --enrich --apply                 # command-line enricher (parent command lines)
-python3 tests/perf/stress.py --capacity --secs 15     # measure this host's ceiling (twice; take the lowest)
-sh scripts/deploy.sh --capacity --ceiling 2500 --apply   # log when this host goes above that ceiling
+python3 tests/perf/stress.py --capacity --secs 15        # measure this host's ceiling (twice; take the lowest)
+sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
+
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity` with all rule modules except 99.
+It never installs `99-finalize.rules`; to lock the rules see "Protect the configuration" below. Single parts:
+`--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--rules 00,10,...`
+(`--rules none` = no rule module).
 
 #### Command-line enricher (`--enrich`)
 Laurel gives each process event its own command line (`EXECVE.ARGV`), but for the parent only an event ID. The
@@ -109,9 +112,11 @@ Laurel's log (`/var/log/laurel/audit.log`): who started `tar` is only an event I
   "PPID":{"EVENT_ID":"1797238082.710:3801565"}},
  "EXECVE":{"ARGV":["tar","-czf","/dev/null","/etc/hostname"]}}
 ```
-Enricher's log (`/var/log/auditd-modular/audit.log`): the same event, with the parent's command line.
+Enricher's log (`/var/log/auditd-modular/audit.log`): the same event, with a Sysmon-style event ID (`EVENT`) and the
+parent's command line.
 ```json
-{"ID":"1797238082.713:3801567","SYSCALL":{"ppid":215702,"pid":215703,"comm":"tar","exe":"/usr/bin/tar","key":"tactic_execution",
+{"ID":"1797238082.713:3801567","EVENT":{"EventID":1,"EventName":"ProcessCreate","DET":["DET-001"],"MITRE":["T1059"]},
+ "SYSCALL":{"ppid":215702,"pid":215703,"comm":"tar","exe":"/usr/bin/tar","key":"tactic_execution",
   "PPID":{"EVENT_ID":"1797238082.710:3801565",
           "ARGV":["sh","-c","echo backup-job; tar -czf /dev/null /etc/hostname; true"],
           "ARGV_STR":"sh -c echo backup-job; tar -czf /dev/null /etc/hostname; true"}},
@@ -120,6 +125,7 @@ Enricher's log (`/var/log/auditd-modular/audit.log`): the same event, with the p
 
 | Sysmon (event 1) | Auditd-Modular field |
 | :--- | :--- |
+| `EventID` | `EVENT.EventID` (enricher) |
 | `CommandLine` | `EXECVE.ARGV` |
 | `ParentCommandLine` | `SYSCALL.PPID.ARGV` / `ARGV_STR` (enricher) |
 | `ParentProcessId`, `ParentImage` | `SYSCALL.ppid`, parent event's `SYSCALL.exe` (`PPID.EVENT_ID`) |
@@ -127,6 +133,22 @@ Enricher's log (`/var/log/auditd-modular/audit.log`): the same event, with the p
 When the parent forked without a logged exec (a subshell), the command line is read from `/proc` and marked
 `"ARGV_SOURCE":"proc"`; when `bash -c` replaced itself with its last command, the replaced process is in
 `SYSCALL.SPAWNED_BY.ARGV`. Other fields and limits: [docs/design.md](docs/design.md#command-line-enricher-optional).
+
+#### Event IDs (`EVENT`)
+Every event in the enricher's log starts with `EVENT`: what happened, as a number like Sysmon's `EventID`, plus the
+detection (`DET`, see the registry) and MITRE techniques. Numbers 1–29 are used only where the meaning is the same
+as in Sysmon; Linux-only events have their own numbers from 100; 0 means not classified.
+
+| EventID | Event | EventID | Event |
+| ---: | :--- | ---: | :--- |
+| 1 | ProcessCreate (exec) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
+| 2 | FileCreateTime (timestomp) | 110–116 | fork, uid change, kill, name change, namespace, mount, exploit primitives |
+| 3 | NetworkConnect (outbound) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
+| 4 / 16 | audit service state / audit configuration change | 130–135 | account change, crash, firewall change, other services |
+| 6 | DriverLoad (kernel module) | 140 / 141 | integrity check / capacity warning |
+| 9, 10, 11, 17, 26 | RawAccessRead, ProcessAccess, FileCreate, PipeCreated, FileDeleteDetected | 0 | Other |
+
+Full list, how each number is chosen and the differences from Sysmon: [docs/event-ids.md](docs/event-ids.md).
 
 #### Capacity of each host (`--capacity`, `--ceiling N`)
 Per-host capacity knobs: `--backlog N`, `--raw-log yes|no`, `--no-enrich`. Measure a host's ceiling with
@@ -145,7 +167,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 62)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 63)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -244,6 +266,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
 | `scripts/capacity.py` | Optional capacity monitor: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
+| `tests/event-ids/check.py` | Checks that the enricher's event-ID tables match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
 | `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher and the capacity monitor |
 | `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
@@ -260,6 +283,7 @@ key to its detection, MITRE technique and sources.
 | :--- | :--- |
 | [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
+| [docs/event-ids.md](docs/event-ids.md) | Sysmon-style event IDs (`EVENT`) of the enricher's log: numbers, how they are chosen, differences from Sysmon |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check, optional lock) and roll back in detail |
 

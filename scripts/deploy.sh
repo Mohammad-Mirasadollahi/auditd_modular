@@ -3,9 +3,14 @@
 # Default is a dry run: shows what would change and touches nothing.
 #
 # Usage:
+#   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below except rule module 99 (the lock)
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N]
-#     --rules LIST     rule modules by numeric prefix (default: all except 99)
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity, with all rule modules
+#                      except 99. Never installs 99-finalize.rules (the lock); --all with --rules 99 is refused.
+#                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
+#     --rules LIST     rule modules by numeric prefix (default: all except 99); "none" installs no rule module
+#                      (to install or update only a component, e.g. --rules none --enrich)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
 #     --host-rules     generate 32-persistence-host.rules for this host (scripts/gen-host-rules.sh)
@@ -28,10 +33,11 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
+    --all) ALL=1 ;;
     --rules) shift; RULES="$1" ;;
     --laurel) DO_LAUREL=1 ;;
     --auditd-conf) DO_CONF=1 ;;
@@ -51,6 +57,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+if [ "$ALL" -eq 1 ]; then
+  case ",$RULES," in *",99,"*) echo "--all never installs rule module 99 (the lock); remove 99 from --rules" >&2; exit 2 ;; esac
+  [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1
+fi
+
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; }
 
@@ -67,7 +79,9 @@ fi
 select_rules() {
   for f in "$REPO"/rules.d/*.rules; do
     p=$(basename "$f" | cut -c1-2)
-    if [ -z "$RULES" ]; then
+    if [ "$RULES" = "none" ]; then
+      continue
+    elif [ -z "$RULES" ]; then
       [ "$p" = "99" ] && continue
       echo "$f"
     else
@@ -78,6 +92,12 @@ select_rules() {
 
 run mkdir -p "$BACKUP"
 echo "== Rule modules"
+[ "$ALL" -eq 1 ] && echo "(--all: every module except 99; 99-finalize.rules is not installed)"
+if [ -f /etc/audit/rules.d/99-finalize.rules ] && [ -z "$RULES" ]; then
+  echo "WARNING: /etc/audit/rules.d/99-finalize.rules (the lock, -e 2) is installed on this host from an earlier"
+  echo "         deploy. deploy.sh does not install it and does not remove it. To remove the lock:"
+  echo "         mv /etc/audit/rules.d/99-finalize.rules /root/  then reboot (a locked kernel keeps -e 2 until reboot)"
+fi
 for f in $(select_rules); do
   dst=/etc/audit/rules.d/$(basename "$f")
   if [ -f "$dst" ] && cmp -s "$f" "$dst"; then echo "unchanged: $dst"; continue; fi
