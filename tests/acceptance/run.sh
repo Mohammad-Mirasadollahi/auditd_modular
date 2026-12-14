@@ -618,6 +618,52 @@ sys.exit(fail)' "$CAP/EVENT-test66.json" "$b32" "$trusted"
         r=$?; n=4; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
         PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); }
 
+# DET-007: the tuning file's directory is watched like the audit and Laurel configuration (docs/tuning.md section 13)
+t67() { f=/etc/auditd-modular/.$TAG-t67; mkdir -p /etc/auditd-modular; touch "$f"; rm -f "$f"
+        check 67 DET-007 tactic_evasion_tamper "$TAG-t67"; }
+
+# Tuning file in the running enricher (docs/tuning.md): a test-mode rule marks, a drop rule drops (the event is
+# still in Laurel's log), other events are untouched. The operator's file is put back afterwards.
+t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/tuning.toml; en=/usr/local/sbin/auditd-modular-enrich
+        [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich || { echo "SKIP  #68 enricher not running"; return; }
+        "$en" --help 2>&1 | grep -q -- --tuning || { echo "SKIP  #68 the installed enricher has no tuning file (deploy.sh --enrich)"; return; }
+        rm -f "$CAP/TUNING-test68.json"; bak=$(mktemp); had=no
+        [ -f "$tf" ] && { cp -p "$tf" "$bak"; had=yes; }
+        tx=$(readlink -f /usr/bin/true)   # the file that runs (events hold the resolved path); not the shell builtin
+        { echo 'version = 1'
+          for m in mark:test drop:drop; do
+            printf '[[exclude]]\nname = "acc-t68-%s"\neventid = [1]\nmode = "%s"\n[exclude.match]\n' "${m%%:*}" "${m#*:}"
+            printf '"SYSCALL.exe" = { is = "%s" }\n"EXECVE.ARGV" = { is = "%s-t68%s" }\n' "$tx" "$TAG" "$(echo "${m%%:*}" | cut -c1)"
+          done; } > "$tf"
+        chown root:_laurel "$tf" 2>/dev/null; chmod 0640 "$tf"
+        systemctl reload auditd-modular-enrich; sleep 2
+        es=$(wc -l < "$elog")
+        /usr/bin/true "$TAG-t68m"; /usr/bin/true "$TAG-t68d"; /usr/bin/true "$TAG-t68k"
+        sleep 4
+        if [ "$had" = yes ]; then cp -p "$bak" "$tf"; else rm -f "$tf"; fi
+        rm -f "$bak"; systemctl reload auditd-modular-enrich
+        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+import json, sys
+tag, cap = sys.argv[1], sys.argv[2]
+seen = {}
+for ln in sys.stdin:
+    if tag + "-t68" not in ln:
+        continue
+    e = json.loads(ln)
+    a = (e.get("EXECVE") or {}).get("ARGV") or []
+    if len(a) == 2 and a[1].startswith(tag + "-t68"):
+        seen[a[1][-1]] = e["EVENT"].get("TuningTest")
+        open(cap, "a").write(ln)
+r = [("m" in seen and seen["m"] == "acc-t68-mark", "test mode: event kept and marked EVENT.TuningTest = acc-t68-mark"),
+     ("d" not in seen, "drop: event not in the final log"),
+     ("k" in seen and seen["k"] is None, "other event: kept, not marked")]
+for ok, t in r:
+    print(("PASS" if ok else "FAIL") + "  #68 " + t)
+sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/TUNING-test68.json"
+        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r))
+        check 68 DET-001 tactic_execution "$TAG-t68d"   # the dropped event is still in Laurel's log
+}
+
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done
 echo "== summary: pass=$PASS fail=$FAIL (tag $TAG, captures in $CAP)"
