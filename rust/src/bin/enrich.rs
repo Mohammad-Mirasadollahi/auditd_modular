@@ -35,14 +35,14 @@
 //!         /var/log/auditd-modular/audit.log, rotated by size like Laurel's log). The SIEM reads this file.
 //! State:  read position (state.json) and recent command lines (state.json.argv) in
 //!         /var/lib/auditd-modular-enrich, same format as the Python version.
-//! Tuning: events the tuning file (/etc/auditd-modular/tuning.toml, docs/tuning.md) excludes are dropped (or, in
-//!         test mode, marked with EVENT.TuningTest) after enrichment; SIGHUP reloads the file.
+//! Config: events the config file (/etc/auditd-modular/config.toml, docs/config.md) excludes are dropped (or, in
+//!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
 //! Sources: laurel(8) v0.8.2 https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md
 //!          proc(5) /proc/pid/cmdline, /proc/pid/comm https://man7.org/linux/man-pages/man5/proc.5.html
 //!          Sysmon Event ID 1 ParentCommandLine https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
 
-use auditd_modular::tuning::{self, Decision, Tuning};
+use auditd_modular::config::{self, Decision, Config};
 use auditd_modular::{audit_user, install_reload_signal, install_signals, laurel_decode, laurel_encode, now_s,
                      reload_pending, sleep_s, stop_signal, take_reload};
 use regex::bytes::Regex;
@@ -82,7 +82,7 @@ type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
 const SAVE_EVERY: f64 = 30.0; // read position (a few bytes)
 const ARGV_SAVE_EVERY: f64 = 300.0; // command lines: only when changed
 const POLL: f64 = 0.2;
-const TUNING_REPORT_EVERY: f64 = 3600.0; // tuning counters (docs/tuning.md section 9)
+const CONFIG_REPORT_EVERY: f64 = 3600.0; // config counters (docs/config.md section 9)
 const TABLES: &str = include_str!("../../tables.json");
 
 // ------------------------------------------------------------------ JSON as Python's json.dumps writes it
@@ -652,7 +652,7 @@ fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
             raw.pop();
         }
         // comm is at most 15 bytes (TASK_COMM_LEN 16); Laurel logs the same kernel value in its encoding
-        // (g++ as g%2b%2b, docs/tuning.md section 17): compare the bytes behind it
+        // (g++ as g%2b%2b, docs/config.md section 17): compare the bytes behind it
         let want = laurel_decode(c);
         if raw[..] != want[..want.len().min(15)] {
             return None;
@@ -1448,8 +1448,8 @@ struct Args {
     once: bool,
     slow: bool,
     classify: bool,
-    tuning: String,
-    tuning_check: Option<String>,
+    config: String,
+    config_check: Option<String>,
     dry_run: Option<String>,
     samples: usize,
     explain: bool,
@@ -1460,14 +1460,14 @@ fn parse_args() -> Args {
     let mut a = Args { input: "/var/log/laurel/audit.log".into(), output: "/var/log/auditd-modular/audit.log".into(),
                        state: "/var/lib/auditd-modular-enrich/state.json".into(), size: 50_000_000, generations: 10,
                        cache_entries: 100_000, cache_mb: 128, state_entries: 20_000, proc_max_age: 10.0, once: false,
-                       slow: false, classify: false, tuning: tuning::DEFAULT_PATH.into(), tuning_check: None,
+                       slow: false, classify: false, config: config::DEFAULT_PATH.into(), config_check: None,
                        dry_run: None, samples: 3, explain: false, rule: false };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let usage = "usage: auditd-modular-enrich [--input F] [--output F] [--state F] [--size N] [--generations N] \
                  [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify] \
-                 [--tuning FILE|none]\n       auditd-modular-enrich --tuning-check [FILE]\n       \
-                 auditd-modular-enrich --tuning-dry-run FILE --input LOG [--samples N]\n       \
+                 [--config FILE|none]\n       auditd-modular-enrich --config-check [FILE]\n       \
+                 auditd-modular-enrich --config-dry-run FILE --input LOG [--samples N]\n       \
                  auditd-modular-enrich --explain [--rule]   (event lines on stdin)";
     while i < v.len() {
         let (k, inline) = match v[i].split_once('=') {
@@ -1503,19 +1503,19 @@ fn parse_args() -> Args {
             "--once" => a.once = true,
             "--slow" => a.slow = true,
             "--classify" => a.classify = true,
-            "--tuning" => a.tuning = val(),
-            "--tuning-check" => {
+            "--config" => a.config = val(),
+            "--config-check" => {
                 // the file is optional: the next argument, unless it is another option
-                a.tuning_check = Some(match &inline {
+                a.config_check = Some(match &inline {
                     Some(x) => x.clone(),
                     None if v.get(i + 1).is_some_and(|x| !x.starts_with("--")) => {
                         i += 1;
                         v[i].clone()
                     }
-                    None => tuning::DEFAULT_PATH.into(),
+                    None => config::DEFAULT_PATH.into(),
                 })
             }
-            "--tuning-dry-run" => a.dry_run = Some(val()),
+            "--config-dry-run" => a.dry_run = Some(val()),
             "--samples" => a.samples = num(val()) as usize,
             "--explain" => a.explain = true,
             "--rule" => a.rule = true,
@@ -1573,12 +1573,12 @@ fn known_eventids() -> HashSet<i64> {
     load_tables().names.keys().copied().collect()
 }
 
-/// Free text inside a USER record: Laurel may split " key=value" tokens into fields (docs/tuning.md section 4).
+/// Free text inside a USER record: Laurel may split " key=value" tokens into fields (docs/config.md section 4).
 fn free(s: &str) -> String {
     s.replace('=', ":").replace('\n', " | ")
 }
 
-/// Problems or warnings of a tuning file, one per line, each followed by the text of the line it names.
+/// Problems or warnings of a config file, one per line, each followed by the text of the line it names.
 fn print_problems(path: &str, list: &str, tag: &str) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -1592,8 +1592,8 @@ fn print_problems(path: &str, list: &str, tag: &str) {
     }
 }
 
-/// Tuning messages: an audit record (EventID 143) in the service, stderr only in --once runs (tests, tools).
-fn tuning_msg(once: bool, text: &str) {
+/// Config messages: an audit record (EventID 143) in the service, stderr only in --once runs (tests, tools).
+fn config_msg(once: bool, text: &str) {
     if once {
         eprintln!("auditd-modular-enrich {}", text);
     } else {
@@ -1601,20 +1601,20 @@ fn tuning_msg(once: bool, text: &str) {
     }
 }
 
-/// Loads the tuning file. A file that cannot be used keeps `prev` (the rules in use) and is reported.
-fn load_tuning(path: &str, known: &HashSet<i64>, prev: Option<Tuning>, once: bool) -> Option<Tuning> {
+/// Loads the config file. A file that cannot be used keeps `prev` (the rules in use) and is reported.
+fn load_config(path: &str, known: &HashSet<i64>, prev: Option<Config>, once: bool) -> Option<Config> {
     if path == "none" {
         return None;
     }
-    match tuning::load(path, known) {
+    match config::load(path, known) {
         Ok(None) => {
-            eprintln!("enrich: no tuning file {}: nothing is filtered", path);
+            eprintln!("enrich: no config file {}: nothing is filtered", path);
             None
         }
         Ok(Some(t)) => {
-            tuning_msg(once, &format!("INFO tuning_loaded rules={} mode={} file={}", t.rules.len(), t.mode.name(), path));
+            config_msg(once, &format!("INFO config_loaded rules={} mode={} file={}", t.rules.len(), t.mode.name(), path));
             for w in &t.warnings {
-                tuning_msg(once, &format!("WARN tuning_warning file={} text={}", path, free(w)));
+                config_msg(once, &format!("WARN config_warning file={} text={}", path, free(w)));
             }
             Some(t)
         }
@@ -1623,15 +1623,15 @@ fn load_tuning(path: &str, known: &HashSet<i64>, prev: Option<Tuning>, once: boo
                 Some(t) => format!("the {} rules loaded before stay in use", t.rules.len()),
                 None => "nothing is filtered".into(),
             };
-            tuning_msg(once, &format!("ALERT tuning_invalid file={} kept={} error={}", path, free(&kept), free(&e)));
+            config_msg(once, &format!("ALERT config_invalid file={} kept={} error={}", path, free(&kept), free(&e)));
             prev
         }
     }
 }
 
-fn tuning_report(t: &mut Option<Tuning>, once: bool) {
+fn config_report(t: &mut Option<Config>, once: bool) {
     if let Some(r) = t.as_mut().and_then(|t| t.take_report()) {
-        tuning_msg(once, &format!("INFO tuning_stats {}", r));
+        config_msg(once, &format!("INFO config_stats {}", r));
     }
 }
 
@@ -1669,16 +1669,16 @@ fn head_records(v: &[u8], recs: &[String]) -> Option<Map<String, Value>> {
     Some(ev)
 }
 
-/// --tuning-check [FILE]
-fn tuning_check_mode(path: &str) -> ! {
-    match tuning::load(path, &known_eventids()) {
+/// --config-check [FILE]
+fn config_check_mode(path: &str) -> ! {
+    match config::load(path, &known_eventids()) {
         Ok(None) => {
             println!("no file {}: nothing is filtered", path);
             std::process::exit(0)
         }
         Ok(Some(t)) => {
             print_problems(path, &t.warnings.join("\n"), "WARN: ");
-            let test = t.rules.iter().filter(|r| r.mode == tuning::Mode::Test).count();
+            let test = t.rules.iter().filter(|r| r.mode == config::Mode::Test).count();
             println!("OK: {}: {} rules ({} drop, {} test), {} warnings", path, t.rules.len(), t.rules.len() - test, test,
                      t.warnings.len());
             std::process::exit(0)
@@ -1693,16 +1693,16 @@ fn tuning_check_mode(path: &str) -> ! {
     }
 }
 
-/// --tuning-dry-run FILE --input LOG: what the file would do to a final log; writes nothing.
+/// --config-dry-run FILE --input LOG: what the file would do to a final log; writes nothing.
 fn dry_run_mode(path: &str, input: &str, samples: usize) -> ! {
-    let t = match tuning::load(path, &known_eventids()) {
+    let t = match config::load(path, &known_eventids()) {
         Ok(Some(t)) => t,
         Ok(None) => {
             println!("ERROR: no file {}", path);
             std::process::exit(1)
         }
         Err(e) => {
-            println!("ERROR: {}: the file has problems (--tuning-check {}):", path, path);
+            println!("ERROR: {}: the file has problems (--config-check {}):", path, path);
             print_problems(path, &e, "ERROR: ");
             std::process::exit(1)
         }
@@ -1721,7 +1721,7 @@ fn dry_run_mode(path: &str, input: &str, samples: usize) -> ! {
             _ => continue,
         };
         total += 1;
-        let eid = match tuning::event_id(&ev) {
+        let eid = match config::event_id(&ev) {
             Some(e) => e,
             None => continue,
         };
@@ -1740,7 +1740,7 @@ fn dry_run_mode(path: &str, input: &str, samples: usize) -> ! {
     let pct = |x: u64| if total == 0 { 0.0 } else { 100.0 * x as f64 / total as f64 };
     println!("{} on {}: {} events", path, input, total);
     for (i, r) in t.rules.iter().enumerate() {
-        let verb = if r.mode == tuning::Mode::Drop { "drops" } else { "marks (test)" };
+        let verb = if r.mode == config::Mode::Drop { "drops" } else { "marks (test)" };
         println!("rule {}: {} {} events ({:.2} %)", r.name, verb, hit[i], pct(hit[i]));
         for e in &ex[i] {
             println!("    {}", e);
@@ -1767,10 +1767,10 @@ fn explain_mode(rule: bool) {
             }
         };
         let text = if rule {
-            tuning::rule_from(&ev).unwrap_or_else(|| "# no EVENT.EventID: not an event of the enricher's log\n".into())
+            config::rule_from(&ev).unwrap_or_else(|| "# no EVENT.EventID: not an event of the enricher's log\n".into())
         } else {
             let mut s = String::new();
-            tuning::explain(&ev, &mut s);
+            config::explain(&ev, &mut s);
             s
         };
         let _ = writeln!(out, "{}", text);
@@ -1783,8 +1783,8 @@ fn main() {
     if a.classify {
         return classify_mode();
     }
-    if let Some(p) = &a.tuning_check {
-        tuning_check_mode(p);
+    if let Some(p) = &a.config_check {
+        config_check_mode(p);
     }
     if let Some(p) = &a.dry_run {
         dry_run_mode(p, &a.input, a.samples);
@@ -1795,7 +1795,7 @@ fn main() {
     install_signals();
     install_reload_signal();
     let known = known_eventids();
-    let mut tun = load_tuning(&a.tuning, &known, None, a.once);
+    let mut tun = load_config(&a.config, &known, None, a.once);
     let mut last_report = Instant::now();
     let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
     let argv_file = format!("{}.argv", a.state);
@@ -1885,7 +1885,7 @@ fn main() {
         }
     };
     let mut line_out = Vec::with_capacity(1 << 16);
-    // tuning: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
+    // config: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
     let mut tstat = [0u64; 4];
     loop {
         let mut n = 0u64;
@@ -1895,7 +1895,7 @@ fn main() {
             n += 1;
             let res = if slow { Res::Slow } else { en.enrich_line(ln) };
             line_out.clear();
-            // tuning decision after enrichment (docs/tuning.md section 2); Keep = write line_out as it is
+            // config decision after enrichment (docs/config.md section 2); Keep = write line_out as it is
             let mut decision = Decision::Keep;
             match res {
                 Res::Unchanged => line_out.extend_from_slice(ln), // not an event: never filtered
@@ -1924,7 +1924,7 @@ fn main() {
                             }
                             if let Decision::Mark(i) = decision {
                                 if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(&v) {
-                                    tuning::mark(&mut ev, &t.rules[i].name);
+                                    config::mark(&mut ev, &t.rules[i].name);
                                     js_val(&mut line_out, &Value::Object(ev));
                                     done = true;
                                 }
@@ -1941,12 +1941,12 @@ fn main() {
                         Ok(Value::Object(mut ev)) => {
                             let changed = en.enrich(&mut ev);
                             if let Some(t) = &tun {
-                                if let Some(eid) = tuning::event_id(&ev).filter(|&e| t.covers(e)) {
+                                if let Some(eid) = config::event_id(&ev).filter(|&e| t.covers(e)) {
                                     decision = t.decide(eid, &ev);
                                 }
                             }
                             if let (Decision::Mark(i), Some(t)) = (&decision, &tun) {
-                                tuning::mark(&mut ev, &t.rules[*i].name);
+                                config::mark(&mut ev, &t.rules[*i].name);
                                 js_val(&mut line_out, &Value::Object(ev))
                             } else if changed {
                                 js_val(&mut line_out, &Value::Object(ev))
@@ -1999,12 +1999,12 @@ fn main() {
         }
         if take_reload() {
             // between two lines: counters of the old rules first; a file that cannot be used keeps the old rules
-            tuning_report(&mut tun, a.once);
-            tun = load_tuning(&a.tuning, &known, tun.take(), a.once);
+            config_report(&mut tun, a.once);
+            tun = load_config(&a.config, &known, tun.take(), a.once);
             last_report = Instant::now();
         }
-        if last_report.elapsed().as_secs_f64() >= TUNING_REPORT_EVERY {
-            tuning_report(&mut tun, a.once);
+        if last_report.elapsed().as_secs_f64() >= CONFIG_REPORT_EVERY {
+            config_report(&mut tun, a.once);
             last_report = Instant::now();
         }
         if a.once || stop_signal() != 0 {
@@ -2015,8 +2015,8 @@ fn main() {
         }
     }
     save(&mut en, &mut out, &src, true);
-    tuning_report(&mut tun, a.once);
-    for (k, v) in ["tuning_parse", "tuning_drop", "tuning_mark", "tuning_protected"].iter().zip(tstat) {
+    config_report(&mut tun, a.once);
+    for (k, v) in ["config_parse", "config_drop", "config_mark", "config_protected"].iter().zip(tstat) {
         if v > 0 {
             en.stats.insert(k.to_string(), v);
         }

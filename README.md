@@ -208,16 +208,16 @@ sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, a
 Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
 commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
 
-To leave noisy events out of the final log, list them in one file, `/etc/auditd-modular/tuning.toml`, like a Sysmon
-configuration: a rule names EventIDs and fields of the event as they appear in it ([docs/tuning.md](docs/tuning.md)).
+To leave noisy events out of the final log, list them in one file, `/etc/auditd-modular/config.toml`, like a Sysmon
+configuration: a rule names EventIDs and fields of the event as they appear in it ([docs/config.md](docs/config.md)).
 
 ```sh
 grep -m1 '"EventID":1,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule   # a rule to start from
-auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1
-sh scripts/deploy.sh --tuning --apply   # check the file, reload the enricher, update the integrity baseline
+auditd-modular-enrich --config-dry-run /etc/auditd-modular/config.toml --input /var/log/auditd-modular/audit.log.1
+sh scripts/deploy.sh --config --apply   # check the file, reload the enricher, update the integrity baseline
 ```
 
-New rules start in test mode (events kept, marked `EVENT.TuningTest`); switch them to `drop` once they mark only what
+New rules start in test mode (events kept, marked `EVENT.ConfigTest`); switch them to `drop` once they mark only what
 you meant.
 
 ### 8. Protect the configuration
@@ -310,7 +310,7 @@ key to its detection, MITRE technique and sources.
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich.rs` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
 | `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
-| `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the tuning file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
+| `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
@@ -337,7 +337,7 @@ key to its detection, MITRE technique and sources.
 | [docs/network.md](docs/network.md) | Network connections (EventID 3): what is recorded, the trusted list and the ways around it |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
-| [docs/tuning.md](docs/tuning.md) | The tuning file: leave noisy events out of the final log by any field, like a Sysmon configuration |
+| [docs/config.md](docs/config.md) | The config file: leave noisy events out of the final log by any field, like a Sysmon configuration |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

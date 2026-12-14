@@ -103,8 +103,8 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 60 | integrity check (`deploy.sh --integrity`; skipped when not installed, or while an old lock is active) |
 | 61 | command-line enricher (`deploy.sh --enrich`; skipped when not installed): `PPID.ARGV` from an exec and from `/proc`, `SPAWNED_BY.ARGV` |
 | 67 | 20: watch on `/etc/auditd-modular/` (DET-007) |
-| 68 | tuning file in the running enricher: test mode marks `EVENT.TuningTest`, drop leaves the event out of the final log (it stays in Laurel's), other events untouched; the operator's file is put back |
-| 69 | filters moved into the tuning file: threads, forks, loopback (also `::ffff:127.0.0.1`), cgroupfs xattrs reach Laurel's log and are left out of the final log; a control address and a `/sys/fs/cgroup/../..` path are kept |
+| 68 | config file in the running enricher: test mode marks `EVENT.ConfigTest`, drop leaves the event out of the final log (it stays in Laurel's), other events untouched; the operator's file is put back |
+| 69 | filters moved into the config file: threads, forks, loopback (also `::ffff:127.0.0.1`), cgroupfs xattrs reach Laurel's log and are left out of the final log; a control address and a `/sys/fs/cgroup/../..` path are kept |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
@@ -149,23 +149,23 @@ Summaries cover UTC hours; `complete = false` means that hour started before the
 Measure with no interactive monitoring running: SSH clients with a remote-monitoring bar (for example MobaXterm) run
 `head`, `tail`, `df`, `who` and `sleep` every second in the session, about 500 `tactic_execution` events per minute
 (found in the lab). Turn that feature off rather than filtering it.
-On a host with the enricher, every exclusion is a rule of the tuning file (below), including the filters this
+On a host with the enricher, every exclusion is a rule of the config file (below), including the filters this
 project ships (forks, threads, cgroup xattrs, loopback, trusted network programs: rules named `builtin-*`). A kernel
 `never` rule saves more CPU; use one only for very high volume from an exact `exe` + path, placed before the rule it
 excludes. Without the enricher, use Laurel labels and filters.
 
-For everything else, the tuning file `/etc/auditd-modular/tuning.toml` ([tuning.md](tuning.md)) drops events from
+For everything else, the config file `/etc/auditd-modular/config.toml` ([config.md](config.md)) drops events from
 the final log by any field of the event, after enrichment:
 
 1. `grep -m1 '"EventID":N,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule` prints a rule
    from a noisy event (program, user, parent); narrow it down and add it with `mode = "test"`.
-2. `auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1`
+2. `auditd-modular-enrich --config-dry-run /etc/auditd-modular/config.toml --input /var/log/auditd-modular/audit.log.1`
    shows how many events each rule would take, with samples.
-3. `sh scripts/deploy.sh --tuning --apply` checks the file, reloads the enricher (`systemctl reload`), and records the
+3. `sh scripts/deploy.sh --config --apply` checks the file, reloads the enricher (`systemctl reload`), and records the
    integrity baseline. A file with errors is not loaded; the rules in use stay.
-4. Marked events carry `EVENT.TuningTest`; when they are the ones you meant, set `mode = "drop"` and apply again.
+4. Marked events carry `EVENT.ConfigTest`; when they are the ones you meant, set `mode = "drop"` and apply again.
 
-Each hour the enricher reports how many events each rule took (`INFO tuning_stats`, EventID 143). Write rules on the
+Each hour the enricher reports how many events each rule took (`INFO config_stats`, EventID 143). Write rules on the
 program and the user, not on command lines alone (an attacker chooses those). EventIDs 4, 16, 140–143 and
 audit-tampering events cannot be dropped.
 
@@ -174,7 +174,7 @@ Set `filter-action = "drop"` and disable `[filterlog]` in `laurel/config.toml` f
 
 The rules are **not locked** (no `-e 2`): rule changes, fixes of noisy rules and rollbacks apply at once, without a
 reboot. Tampering stays visible: every rule change or disable writes a native `CONFIG_CHANGE` record with the user's
-`auid` and the key; DET-007 watches the audit and Laurel files and `/etc/auditd-modular/` (the tuning file); DET-001 records the `auditctl`/`systemctl` command
+`auid` and the key; DET-007 watches the audit and Laurel files and `/etc/auditd-modular/` (the config file); DET-001 records the `auditctl`/`systemctl` command
 line; and the integrity check below compares everything with a trusted hash baseline. **Forward the logs to the SIEM
 in near real time**: root can delete local logs, so detection depends on the events leaving the host first.
 
@@ -213,9 +213,9 @@ host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal
 raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
 
 ### Network trusted list
-With the enricher, the trusted programs are `builtin-net-*` rules of the tuning file; add this host's own (a UDP log
+With the enricher, the trusted programs are `builtin-net-*` rules of the config file; add this host's own (a UDP log
 shipper, a DNS/NTP server this host runs, a monitoring agent) as rules there, with the same three conditions, and run
-`deploy.sh --tuning --apply`: it also writes the DET-081 watches of those programs into `49-network-trusted.rules`.
+`deploy.sh --config --apply`: it also writes the DET-081 watches of those programs into `49-network-trusted.rules`.
 Without the enricher:
 `deploy.sh --net-filter` (part of `--all`) writes `/etc/audit/rules.d/49-network-trusted.rules` from
 `auditd/network-trusted.conf` and `/etc/auditd-modular/network-trusted.conf` (this host's additions: a UDP log

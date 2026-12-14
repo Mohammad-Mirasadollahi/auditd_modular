@@ -55,10 +55,10 @@ if [ -f /etc/systemd/system/auditd-modular-procwatch.service ]; then
   systemctl daemon-reload
   echo "process watcher removed"
 fi
-if [ -f /etc/auditd-modular/tuning.toml ]; then
+if [ -f /etc/auditd-modular/config.toml ]; then
   # kept in place (and copied): the operator's work; nothing reads it once the enricher is gone
-  cp -p /etc/auditd-modular/tuning.toml "$BACKUP/"
-  echo "tuning file kept: /etc/auditd-modular/tuning.toml (copy in $BACKUP)"
+  cp -p /etc/auditd-modular/config.toml "$BACKUP/"
+  echo "config file kept: /etc/auditd-modular/config.toml (copy in $BACKUP)"
 fi
 if [ -f /etc/systemd/system/auditd-modular-enrich.service ]; then
   systemctl disable --now auditd-modular-enrich.service 2>/dev/null || true

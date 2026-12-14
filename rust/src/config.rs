@@ -1,4 +1,4 @@
-//! Tuning file: events to drop from the enricher's log, by any field of the final event (docs/tuning.md is the
+//! Config file: events to drop from the enricher's log, by any field of the final event (docs/config.md is the
 //! specification; section numbers below refer to it).
 //!
 //! A rule names EventIDs and conditions `"PATH.TO.FIELD" = { operator = value }`; all conditions of a rule must
@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
-pub const DEFAULT_PATH: &str = "/etc/auditd-modular/tuning.toml";
+pub const DEFAULT_PATH: &str = "/etc/auditd-modular/config.toml";
 /// Section 8: never dropped.
 pub const PROTECTED_EVENTIDS: &[i64] = &[4, 16, 140, 141, 142, 143];
 pub const PROTECTED_KEY: &str = "tactic_evasion_tamper";
@@ -59,7 +59,7 @@ const RECORDS: &[&str] = &[
     "USER_TTY", "AVC", "IPC", "MQ_OPEN", "MQ_SENDRECV", "MQ_NOTIFY", "MQ_GETSETATTR", "TIME_INJOFFSET",
     "TIME_ADJNTPVAL", "OPENAT2", "URINGOP", "FANOTIFY", "UNKNOWN",
 ];
-const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "TuningTest"];
+const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "ConfigTest"];
 const PROCESS_KEYS: &[&str] = &[
     "ProcessId", "ProcessGuid", "ProcessStartTime", "Image", "CommandLine", "CommandLineSource", "Hashes", "User",
     "LoginUser", "Service", "ParentProcessId", "ParentProcessGuid", "ParentImage", "ParentCommandLine",
@@ -137,7 +137,7 @@ pub struct Rule {
     pub keep_first: bool,
 }
 
-pub struct Tuning {
+pub struct Config {
     pub rules: Vec<Rule>,
     pub mode: Mode,
     by_eid: HashMap<i64, Vec<usize>>,
@@ -162,7 +162,7 @@ pub enum Decision {
 // ------------------------------------------------------------------ loading
 
 /// Reads and checks a file. Ok(None): the file does not exist.
-pub fn load(path: &str, known: &HashSet<i64>) -> Result<Option<Tuning>, String> {
+pub fn load(path: &str, known: &HashSet<i64>) -> Result<Option<Config>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -323,9 +323,9 @@ fn syntax_problem(text: &str, e: &toml::de::Error) -> (usize, String) {
     (line, format!("{} ({})", msg, hint))
 }
 
-/// Parses and checks the text of a tuning file (section 11). `known`: the EventIDs of docs/event-ids.md.
+/// Parses and checks the text of a config file (section 11). `known`: the EventIDs of docs/event-ids.md.
 /// Err: every problem found, one per line ("line N: ..."), sorted by line.
-pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Tuning, String> {
+pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
     if text.len() > MAX_FILE {
         return Err(format!("the file is larger than {} bytes", MAX_FILE));
     }
@@ -338,7 +338,7 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Tuning, String> {
     let root: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         Problems::render(vec![syntax_problem(text, &e)])
     })?;
-    let mut t = Tuning { rules: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new() };
+    let mut t = Config { rules: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new() };
     if root.is_empty() {
         return Ok(t); // nothing but comments: no rules
     }
@@ -419,7 +419,7 @@ fn mode_of(v: &toml::Value, at: &str) -> Result<Mode, String> {
         Some("drop") => Ok(Mode::Drop),
         Some("test") => Ok(Mode::Test),
         Some(s) => Err(format!("mode at {} is \"{}\"{}; write \"drop\" (leave matching events out) or \"test\" \
-                                (keep them, marked EVENT.TuningTest)", at, s, did_you_mean(s, &["drop", "test"]))),
+                                (keep them, marked EVENT.ConfigTest)", at, s, did_you_mean(s, &["drop", "test"]))),
         None => Err(format!("mode at {} must be \"drop\" or \"test\" in quotes, not {}", at, v)),
     }
 }
@@ -446,7 +446,7 @@ fn parse_rule(i: usize, r: &toml::Value, top: Mode, known: &HashSet<i64>, names:
         }
         None => {
             pr.add(&base, format!("rule {}: 'name' is missing: give each rule a name, for example name = \"backup-agent\" \
-                                   (it is written in the counters and in EVENT.TuningTest)", n));
+                                   (it is written in the counters and in EVENT.ConfigTest)", n));
             format!("#{}", n)
         }
     };
@@ -487,7 +487,7 @@ fn parse_rule(i: usize, r: &toml::Value, top: Mode, known: &HashSet<i64>, names:
                                                    example eventid = [1, 3]", at, e)),
                     Some(e) if PROTECTED_EVENTIDS.contains(&e) => pr.add(&here, format!(
                         "{}: EventID {} is protected and cannot be filtered (4, 16, 140-143 report the auditing itself; \
-                         docs/tuning.md section 8): remove it from the list", at, e)),
+                         docs/config.md section 8): remove it from the list", at, e)),
                     Some(e) if !known.contains(&e) => pr.add(&here, format!(
                         "{}: EventID {} does not exist (the list is in docs/event-ids.md; --explain shows an event's EventID)", at, e)),
                     Some(e) => {
@@ -957,7 +957,7 @@ fn tamper(ev: &Map<String, Value>) -> bool {
     }
 }
 
-impl Tuning {
+impl Config {
     /// Does any rule name this EventID?
     pub fn covers(&self, eid: i64) -> bool {
         self.by_eid.contains_key(&eid)
@@ -973,7 +973,7 @@ impl Tuning {
         self.records.get(&eid).map_or(&[], |v| v.as_slice())
     }
 
-    /// Programs whose network events a drop rule drops, named with is/in (docs/tuning.md section 15): the list
+    /// Programs whose network events a drop rule drops, named with is/in (docs/config.md section 15): the list
     /// auditd-modular-net-filter watches (DET-081). Sorted, without duplicates.
     pub fn trusted_programs(&self) -> Vec<String> {
         let mut out: Vec<String> = self.rules.iter()
@@ -1042,10 +1042,10 @@ pub fn event_id(ev: &Map<String, Value>) -> Option<i64> {
     ev.get("EVENT")?.get("EventID")?.as_i64()
 }
 
-/// Test mode: EVENT.TuningTest = the rule's name.
+/// Test mode: EVENT.ConfigTest = the rule's name.
 pub fn mark(ev: &mut Map<String, Value>, rule: &str) {
     if let Some(Value::Object(e)) = ev.get_mut("EVENT") {
-        e.insert("TuningTest".into(), Value::from(rule));
+        e.insert("ConfigTest".into(), Value::from(rule));
     }
 }
 
@@ -1102,7 +1102,7 @@ fn get_path<'a>(ev: &'a Map<String, Value>, p: &str) -> Option<&'a Value> {
 pub fn rule_from(ev: &Map<String, Value>) -> Option<String> {
     let eid = event_id(ev)?;
     if PROTECTED_EVENTIDS.contains(&eid) {
-        return Some(format!("# EventID {} is protected (docs/tuning.md section 8): no rule can drop it\n", eid));
+        return Some(format!("# EventID {} is protected (docs/config.md section 8): no rule can drop it\n", eid));
     }
     let fields: &[(&str, &str)] = if eid == 3 || eid == 125 {
         &[("EVENT.Process.Image", "is"), ("EVENT.Process.User", "is"), ("EVENT.Process.ParentImage", "is"),
@@ -1152,7 +1152,7 @@ mod tests {
         serde_json::from_str(s).unwrap()
     }
 
-    fn one(rule: &str) -> Tuning {
+    fn one(rule: &str) -> Config {
         parse(&format!("version = 1\n[[exclude]]\nname = \"r\"\neventid = [1, 3]\n[exclude.match]\n{}\n", rule), &known())
             .unwrap_or_else(|e| panic!("{}", e))
     }

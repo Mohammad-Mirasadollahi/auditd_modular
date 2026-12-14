@@ -1,6 +1,6 @@
-# Auditd-Modular tuning file: events to leave out of the final log (docs/tuning.md).
+# Auditd-Modular config file: events to leave out of the final log (docs/config.md).
 #
-# Installed as /etc/auditd-modular/tuning.toml by "sh scripts/deploy.sh --tuning --apply" when that file does not
+# Installed as /etc/auditd-modular/config.toml by "sh scripts/deploy.sh --config --apply" when that file does not
 # exist yet; an existing file is never overwritten (a file left exactly as an earlier version shipped it is
 # updated). As shipped, it holds the filters this project used to set in the kernel rules and in Laurel (rules
 # named builtin-*, below); every other rule is an example in a comment. Change or remove any of them like your own.
@@ -8,11 +8,11 @@
 # Daily use:
 #   1. Find the fields of a noisy event and a rule to start from:
 #        grep -m1 '"EventID":3,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule
-#   2. Add the rule below with mode = "test": matching events are kept, marked with EVENT.TuningTest.
+#   2. Add the rule below with mode = "test": matching events are kept, marked with EVENT.ConfigTest.
 #   3. Check it on yesterday's log:
-#        auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1
+#        auditd-modular-enrich --config-dry-run /etc/auditd-modular/config.toml --input /var/log/auditd-modular/audit.log.1
 #   4. Apply (checks the file, reloads the enricher, updates the integrity baseline):
-#        sh scripts/deploy.sh --tuning --apply
+#        sh scripts/deploy.sh --config --apply
 #   5. When the marked events are the ones you meant, change mode to "drop" and apply again.
 #
 # A rule: a name, the EventIDs it applies to, and conditions "FIELD" = { operator = value }. All conditions of a
@@ -26,8 +26,8 @@
 version = 1
 mode = "drop"            # the default for rules without their own mode
 
-# --- Filters moved from the kernel rules and Laurel (docs/tuning.md section 15) ---
-# Same result as before; the events are now created and then left out here, and counted per rule (tuning_stats).
+# --- Filters moved from the kernel rules and Laurel (docs/config.md section 15) ---
+# Same result as before; the events are now created and then left out here, and counted per rule (config_stats).
 # On a host without the enricher (deploy.sh --no-enrich) the old filters are used instead and this file is not read.
 
 # Thread creation: clone with CLONE_VM (0x100) in its flags, the first argument (a0, written as hex). Was a kernel

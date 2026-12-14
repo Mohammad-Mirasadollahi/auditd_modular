@@ -1,5 +1,5 @@
 //! Shared helpers of the Auditd-Modular daemons: the kernel audit netlink socket (status and USER records),
-//! signal flags, local time formatting, Laurel's text encoding and the tuning file (module `tuning`).
+//! signal flags, local time formatting, Laurel's text encoding and the config file (module `config`).
 //!
 //! Sources: linux/audit.h (AUDIT_GET, AUDIT_USER, struct audit_status)
 //!          https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h
@@ -8,7 +8,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-pub mod tuning;
+pub mod config;
 
 pub const NETLINK_AUDIT: i32 = 9;
 pub const AUDIT_GET: u16 = 1000;
@@ -172,7 +172,7 @@ pub fn reload_pending() -> bool {
 
 /// Text as Laurel v0.8.2 writes the strings it decodes (exe, comm, cwd, path names, ARGV, PROCTITLE): `%` as
 /// `%25`, `+` as `%2b`, control characters (below 0x20, and 0x7f) and bytes that are not valid UTF-8 as `%xx`
-/// (two lowercase hex digits); everything else, valid non-ASCII UTF-8 included, unchanged (lab, docs/tuning.md
+/// (two lowercase hex digits); everything else, valid non-ASCII UTF-8 included, unchanged (lab, docs/config.md
 /// section 6).
 pub fn laurel_encode(raw: &[u8]) -> String {
     fn push(out: &mut String, s: &str) {
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn encode_like_laurel() {
-        // lab: Laurel v0.8.2 output for the same bytes (docs/tuning.md section 6)
+        // lab: Laurel v0.8.2 output for the same bytes (docs/config.md section 6)
         assert_eq!(laurel_encode(b"tail -n +5 %x"), "tail -n %2b5 %25x");
         assert_eq!(laurel_encode(b"a\x7fb\tc\x00d"), "a%7fb%09c%00d");
         assert_eq!(laurel_encode(b"x\xff\x01y"), "x%ff%01y");

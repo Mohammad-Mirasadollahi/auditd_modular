@@ -124,5 +124,5 @@
 # Neo23x0 perm_mod https://github.com/Neo23x0/auditd/blob/master/audit.rules ; Elastic part 2 https://www.elastic.co/security-labs/sequel-on-persistence-mechanisms
 # Lab: the per-user systemd manager runs with the user's auid and removes xattrs on cgroupfs every time a user
 # service restarts (572 events in 10 minutes). cgroupfs holds no executables: those events are left out by the
-# tuning file (builtin-cgroup-xattr, docs/tuning.md section 15), or by 03-kernel-filters.rules without the enricher.
+# config file (builtin-cgroup-xattr, docs/config.md section 15), or by 03-kernel-filters.rules without the enricher.
 -a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid!=unset -k tactic_persistence_capability

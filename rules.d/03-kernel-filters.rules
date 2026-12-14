@@ -1,6 +1,6 @@
 ## 03-kernel-filters.rules - kernel filters for hosts WITHOUT the enricher (deploy.sh --no-enrich).
-## On a host with the enricher these filters are rules of the tuning file (builtin-threads, builtin-cgroup-xattr;
-## docs/tuning.md section 15) and deploy.sh does not install this module. "never" rules must come before the
+## On a host with the enricher these filters are rules of the config file (builtin-threads, builtin-cgroup-xattr;
+## docs/config.md section 15) and deploy.sh does not install this module. "never" rules must come before the
 ## "always" rules they exclude: 03 sorts before 11 and 31.
 
 # Thread creation (clone with CLONE_VM = 0x00000100, verified in /usr/include/linux/sched.h on the lab host); used by

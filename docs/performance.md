@@ -374,14 +374,14 @@ the challenge also counting events auditd dropped for Laurel):
 5. Laurel (v0.8.2, not part of this project): its process table and caches grow while thousands of processes
    start; open.
 
-### Filters moved into the tuning file
+### Filters moved into the config file
 With the enricher, the filters that dropped events in the kernel (threads, cgroupfs xattrs, trusted network
-programs) and in Laurel (fork events, loopback) are rules of the tuning file
-([tuning.md](tuning.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)): the events are now
+programs) and in Laurel (fork events, loopback) are rules of the config file
+([config.md](config.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)): the events are now
 created, written by Laurel and read by the enricher before they are dropped. Lab, 2 vCPU, 2026-12-14, CPU of auditd +
 Laurel + enricher per operation, 5 000 operations each, same host and script before and after:
 
-| Operation | Before (kernel / Laurel filter) | After (tuning file) | Laurel's log (RAM) | Final log |
+| Operation | Before (kernel / Laurel filter) | After (config file) | Laurel's log (RAM) | Final log |
 | :--- | ---: | ---: | ---: | :--- |
 | thread creation (`clone` with `CLONE_VM`) | 2 µs | 110 µs | +996 bytes | unchanged (0) |
 | fork + exit of the child | 404 µs | 512 µs | +1 012 bytes | unchanged (the exit event) |

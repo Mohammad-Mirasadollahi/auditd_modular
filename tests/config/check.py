@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""check.py - the tuning file of the enricher (docs/tuning.md) on real events.
+"""check.py - the config file of the enricher (docs/config.md) on real events.
 
 Runs auditd-modular-enrich --once on a copy of Laurel's log (all generations, oldest first, or the given file) and
 checks, in a temporary directory:
 
-  1. no rules: without a file, with --tuning none, with an empty file and with rules that match nothing, the output
-     is byte for byte the output of a run without tuning (fast and reference path);
+  1. no rules: without a file, with --config none, with an empty file and with rules that match nothing, the output
+     is byte for byte the output of a run without config (fast and reference path);
   2. rules: rules built from the events themselves (is, in, begins_with, contains, regex, cidr, numbers, arrays,
      test mode, a rule on a protected event); the decision for every line is computed again here, independently of
      the enricher, and the output must be exactly the kept lines (marked lines: the same event plus
-     EVENT.TuningTest), on the fast path and on the reference path;
-  3. counters (tuning_stats) and --tuning-dry-run give the same numbers;
-  4. --tuning-check: a valid file passes, a broken one fails with the line of the error;
+     EVENT.ConfigTest), on the fast path and on the reference path;
+  3. counters (config_stats) and --config-dry-run give the same numbers;
+  4. --config-check: a valid file passes, a broken one fails with the line of the error;
   5. reload: a running enricher (not --once) takes a new file on SIGHUP, keeps the old rules when the new file is
      broken, and reports both;
-  6. /proc (docs/tuning.md section 17): a command line read from /proc is written in Laurel's encoding, and a
+  6. /proc (docs/config.md section 17): a command line read from /proc is written in Laurel's encoding, and a
      process named g++ is found.
 
 Step 5 writes the enricher's INFO/ALERT records into the audit trail (EventID 143), as the service does.
-Usage: python3 -I tests/tuning/check.py [--bin PATH] [FILE]   (as root; default binary rust/target/release/...)
+Usage: python3 -I tests/config/check.py [--bin PATH] [FILE]   (as root; default binary rust/target/release/...)
 Exit 1 on any failure.
 """
 import glob
@@ -59,7 +59,7 @@ def run(d, name, extra, inp):
         return f.read().split(b"\n")[:-1], r.stderr
 
 
-# ------------------------------------------------------------------ the decision, written again (docs/tuning.md)
+# ------------------------------------------------------------------ the decision, written again (docs/config.md)
 
 def leaves(v, path):
     if isinstance(v, list):
@@ -232,7 +232,7 @@ def build_rules(events):
 # ------------------------------------------------------------------ steps
 
 def compare(rules, base, out, label):
-    """out must be the kept lines of base, marked ones with EVENT.TuningTest."""
+    """out must be the kept lines of base, marked ones with EVENT.ConfigTest."""
     want, n = [], Counter()
     for ln in base:
         try:
@@ -247,7 +247,7 @@ def compare(rules, base, out, label):
             continue
         if d == "mark":
             n[rules[i]["name"]] += 1
-            ev["EVENT"]["TuningTest"] = rules[i]["name"]
+            ev["EVENT"]["ConfigTest"] = rules[i]["name"]
             want.append(("ev", ev))
         else:
             want.append(("raw", ln))
@@ -257,7 +257,7 @@ def compare(rules, base, out, label):
         if k == "raw" and got != w:
             # the reference path may write a key Laurel repeated once (tests/enrich/compare.sh)
             try:
-                if json.loads(got) == json.loads(w) and "TuningTest" not in json.loads(got).get("EVENT", {}):
+                if json.loads(got) == json.loads(w) and "ConfigTest" not in json.loads(got).get("EVENT", {}):
                     continue
             except ValueError:
                 pass
@@ -273,21 +273,21 @@ def step_no_rules(d, inp):
     print("== 1. no rules: output unchanged")
     for path in ("fast", "slow"):
         x = ["--slow"] if path == "slow" else []
-        base, _ = run(d, "base-" + path, x + ["--tuning", "none"], inp)
+        base, _ = run(d, "base-" + path, x + ["--config", "none"], inp)
         open(d + "/empty.toml", "w").close()
         with open(d + "/nomatch.toml", "w") as f:
             f.write('version = 1\n[[exclude]]\nname = "n"\neventid = [1, 3]\n[exclude.match]\n'
                     '"SYSCALL.exe" = { is = "/nonexistent/x" }\n')
-        for name, extra in (("nofile", ["--tuning", d + "/missing.toml"]), ("empty", ["--tuning", d + "/empty.toml"]),
-                            ("nomatch", ["--tuning", d + "/nomatch.toml"])):
+        for name, extra in (("nofile", ["--config", d + "/missing.toml"]), ("empty", ["--config", d + "/empty.toml"]),
+                            ("nomatch", ["--config", d + "/nomatch.toml"])):
             out, _ = run(d, name + "-" + path, x + extra, inp)
-            check(out == base, "%s path, %s: byte-identical to no tuning (%d lines)" % (path, name, len(base)))
+            check(out == base, "%s path, %s: byte-identical to no config (%d lines)" % (path, name, len(base)))
 
 
 def step_rules(d, inp):
     print("== 2./3. rules from the events, decision checked line by line")
-    base_fast, _ = run(d, "r-base-fast", ["--tuning", "none"], inp)
-    base_slow, _ = run(d, "r-base-slow", ["--slow", "--tuning", "none"], inp)
+    base_fast, _ = run(d, "r-base-fast", ["--config", "none"], inp)
+    base_slow, _ = run(d, "r-base-slow", ["--slow", "--config", "none"], inp)
     events = [e for e in (json.loads(x) for x in base_slow if x.startswith(b"{")) if "EVENT" in e]
     rules = build_rules(events)
     # a rule on events that carry the tamper key must not drop them: make one such event and a rule for it
@@ -306,8 +306,8 @@ def step_rules(d, inp):
         shutil.copy(inp, tin)
         with open(tin, "a") as f:
             f.write(json.dumps(tam, separators=(",", ":")) + "\n")
-        base_fast, _ = run(d, "r-base-fast2", ["--tuning", "none"], tin)
-        base_slow, _ = run(d, "r-base-slow2", ["--slow", "--tuning", "none"], tin)
+        base_fast, _ = run(d, "r-base-fast2", ["--config", "none"], tin)
+        base_slow, _ = run(d, "r-base-slow2", ["--slow", "--config", "none"], tin)
         t_eid = json.loads(base_slow[-1])["EVENT"]["EventID"]
         rules[-1]["eventid"] = [t_eid]
     else:
@@ -315,12 +315,12 @@ def step_rules(d, inp):
     with open(d + "/rules.toml", "w") as f:
         f.write(toml_of(rules))
     print("   rules: " + ", ".join("%s%s" % (r["name"], "(test)" if r.get("mode") == "test" else "") for r in rules))
-    r = subprocess.run([BIN, "--tuning-check", d + "/rules.toml"], capture_output=True, text=True)
-    check(r.returncode == 0, "--tuning-check accepts the rules: " + r.stdout.strip().splitlines()[-1])
+    r = subprocess.run([BIN, "--config-check", d + "/rules.toml"], capture_output=True, text=True)
+    check(r.returncode == 0, "--config-check accepts the rules: " + r.stdout.strip().splitlines()[-1])
     res = {}
     for path, base in (("fast", base_fast), ("slow", base_slow)):
         x = ["--slow"] if path == "slow" else []
-        out, err = run(d, "rules-" + path, x + ["--tuning", d + "/rules.toml"], tin)
+        out, err = run(d, "rules-" + path, x + ["--config", d + "/rules.toml"], tin)
         n = compare(rules, base, out, path + " path")
         res[path] = (n, err)
         if path == "slow":
@@ -332,43 +332,43 @@ def step_rules(d, inp):
                           % (rl["name"], hits, n[rl["name"]]))
         if tam:
             check(n["protected"] >= 1, "%s path: the tamper-key event matched a rule and was kept" % path)
-        m = re.search(r"tuning_stats total=(\d+) rules=(\S+)", err)
+        m = re.search(r"config_stats total=(\d+) rules=(\S+)", err)
         total = n["drop"] + n["mark"]
-        check(bool(m) and int(m.group(1)) == total, "%s path: tuning_stats total=%s, expected %d"
+        check(bool(m) and int(m.group(1)) == total, "%s path: config_stats total=%s, expected %d"
               % (path, m.group(1) if m else "none", total))
         if m:
             got = dict(x.rsplit(":", 1) for x in m.group(2).split(","))
             check(all(int(got.get(rl["name"], 0)) == n[rl["name"]] for rl in rules if rl["name"] != "tamper-protected"),
-                  "%s path: tuning_stats per rule" % path)
-    # dry run on the final log without tuning (the slow base: one value per key, as parsed)
-    r = subprocess.run([BIN, "--tuning-dry-run", d + "/rules.toml", "--input", d + "/r-base-slow2/out.log"
+                  "%s path: config_stats per rule" % path)
+    # dry run on the final log without config (the slow base: one value per key, as parsed)
+    r = subprocess.run([BIN, "--config-dry-run", d + "/rules.toml", "--input", d + "/r-base-slow2/out.log"
                         if tam else d + "/r-base-slow/out.log", "--samples", "1"], capture_output=True, text=True)
     n = res["slow"][0]
     okd = r.returncode == 0
     for rl in rules:
         mm = re.search(r"^rule %s: \S+(?: \(test\))? (\d+) events" % re.escape(rl["name"]), r.stdout, re.M)
         okd = okd and bool(mm) and int(mm.group(1)) == n[rl["name"]]
-    check(okd, "--tuning-dry-run gives the same count per rule")
+    check(okd, "--config-dry-run gives the same count per rule")
     if tam:
-        check("protected events, which are kept" in r.stdout, "--tuning-dry-run reports the protected match")
+        check("protected events, which are kept" in r.stdout, "--config-dry-run reports the protected match")
 
 
 def step_check(d):
-    print("== 4. --tuning-check")
+    print("== 4. --config-check")
     bad = d + "/bad.toml"
     with open(bad, "w") as f:
         f.write('version = 1\n[[exclude]]\nname = "x"\neventid = [1]\n[exclude.match]\n'
                 '"SYSCALL.exe" = { contians = "a", is = "b" }\n')
-    r = subprocess.run([BIN, "--tuning-check", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-check", bad], capture_output=True, text=True)
     check(r.returncode == 1 and "unknown operator 'contians'; did you mean 'contains'" in r.stdout,
           "typo in an operator: " + r.stdout.strip().splitlines()[1])
     with open(bad, "w") as f:
         f.write('version = 1\n[[exclude]]\nname = "x"\neventid = [143]\n[exclude.match]\n"USER.msg" = { contains = "a" }\n')
-    r = subprocess.run([BIN, "--tuning-check", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-check", bad], capture_output=True, text=True)
     check(r.returncode == 1 and "protected" in r.stdout, "protected EventID refused: " + r.stdout.strip().splitlines()[1])
     with open(bad, "w") as f:
         f.write('version = 1\n[[exclude]]\nname = "x"\neventid = [1]\n[exclude.match]\n"SYSCALL.exe" = { is = "a" \n')
-    r = subprocess.run([BIN, "--tuning-check", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-check", bad], capture_output=True, text=True)
     check(r.returncode == 1 and "line 6" in r.stdout, "syntax error with its line: " + r.stdout.strip().splitlines()[1])
     # every problem of a file in one run, in file order, each with the text of its line and how to write it
     src = ['version = 1', 'mode = "dorp"', '[[exclude]]', 'name = "backup agent"', 'eventid = [3, 143, 999]',
@@ -377,7 +377,7 @@ def step_check(d):
            'eventids = [1]', '[exclude.match]', '"SYSCALL.UID" = { equals = "root" }']
     with open(bad, "w") as f:
         f.write("\n".join(src) + "\n")
-    r = subprocess.run([BIN, "--tuning-check", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-check", bad], capture_output=True, text=True)
     want = [(2, '"drop"'), (4, '"backup-agent"'), (5, "143 is protected"), (5, "999 does not exist"), (7, "10.0.0.0/33"),
             (8, "write gt = 1000"), (9, '{ is = "/usr/bin/true" }'), (10, "'eventid' is missing"),
             (12, "did you mean 'eventid'"), (14, "did you mean 'is'")]
@@ -391,16 +391,16 @@ def step_check(d):
     check(ok, "%d problems on 9 lines: all reported at once, in file order, each with its line" % len(errs))
     if not ok:
         print(r.stdout)
-    r = subprocess.run([BIN, "--tuning-dry-run", bad, "--input", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-dry-run", bad, "--input", bad], capture_output=True, text=True)
     check(r.returncode == 1 and sum(ln.startswith("ERROR: line ") for ln in r.stdout.splitlines()) == len(want),
-          "--tuning-dry-run refuses the file with the same list")
+          "--config-dry-run refuses the file with the same list")
     with open(bad, "w") as f:
         f.write('version = 1\n[[exclude]]\nname = "x"\neventid = [1]\n[exclude.match]\n"EXECVE.ARGV" = { is = "+5" }\n')
-    r = subprocess.run([BIN, "--tuning-check", bad], capture_output=True, text=True)
+    r = subprocess.run([BIN, "--config-check", bad], capture_output=True, text=True)
     check(r.returncode == 0 and "%2b" in r.stdout and "chooses itself" in r.stdout, "warnings printed, file accepted")
-    ex = os.path.join(REPO, "auditd/tuning.example.toml")
+    ex = os.path.join(REPO, "auditd/config.example.toml")
     if os.path.exists(ex):
-        r = subprocess.run([BIN, "--tuning-check", ex], capture_output=True, text=True)
+        r = subprocess.run([BIN, "--config-check", ex], capture_output=True, text=True)
         check(r.returncode == 0, "the example file is valid: " + r.stdout.strip().splitlines()[-1])
 
 
@@ -408,12 +408,12 @@ NET_SYSCALLS = ["connect", "sendto", "sendmsg", "sendmmsg", "socketcall"]
 
 
 def step_shipped(d, inp):
-    """The shipped file (auditd/tuning.example.toml): valid, the same trusted programs as auditd/network-trusted.conf,
-    and every builtin-* rule drops what the filter it replaces dropped, and nothing else (docs/tuning.md section 15)."""
+    """The shipped file (auditd/config.example.toml): valid, the same trusted programs as auditd/network-trusted.conf,
+    and every builtin-* rule drops what the filter it replaces dropped, and nothing else (docs/config.md section 15)."""
     print("== 4b. the shipped file: the filters moved from the kernel rules and Laurel")
     import tomllib
-    ex = os.path.join(REPO, "auditd/tuning.example.toml")
-    r = subprocess.run([BIN, "--tuning-check", ex], capture_output=True, text=True)
+    ex = os.path.join(REPO, "auditd/config.example.toml")
+    r = subprocess.run([BIN, "--config-check", ex], capture_output=True, text=True)
     check(r.returncode == 0 and r.stdout.strip().endswith("0 warnings"), "valid, no warning: " + r.stdout.strip().splitlines()[-1])
     rules = tomllib.load(open(ex, "rb"))["exclude"]
     # same trusted programs, users and syscalls as auditd/network-trusted.conf
@@ -497,7 +497,7 @@ def step_shipped(d, inp):
         for _, _, e in cases:
             f.write(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n")
     for label, extra in (("fast path", []), ("slow path", ["--slow"])):
-        out, err = run(d, "shipped-" + label.split()[0], ["--tuning", ex] + extra, src)
+        out, err = run(d, "shipped-" + label.split()[0], ["--config", ex] + extra, src)
         kept = {json.loads(ln)["ID"] for ln in out}
         wrong = []
         for name, want, e in cases:
@@ -536,7 +536,7 @@ def step_reload(d, inp):
     open(src, "wb").close()
     with open(o + "/state.json", "w") as f:
         json.dump({"ino": os.stat(src).st_ino, "offset": 0}, f)
-    tun = o + "/tuning.toml"
+    tun = o + "/config.toml"
     rule = 'version = 1\n[[exclude]]\nname = "%s"\neventid = %s\n[exclude.match]\n"SYSCALL.exe" = { is = %s }\n'
     known = json.load(open(os.path.join(REPO, "rust/tables.json")))["event_names"]
     eids = [int(k) for k in known if int(k) not in PROTECTED]
@@ -544,10 +544,10 @@ def step_reload(d, inp):
         f.write(rule % ("reload-a", json.dumps(eids), json.dumps(exe)))
     err = open(o + "/err", "w")
     p = subprocess.Popen([BIN, "--input", src, "--output", o + "/out.log", "--state", o + "/state.json",
-                          "--proc-max-age", "0", "--tuning", tun], stderr=err)
+                          "--proc-max-age", "0", "--config", tun], stderr=err)
     with open(o + "/all.log", "wb") as f:
         f.writelines(lines)
-    enriched, _ = run(o, "base", ["--tuning", "none"], o + "/all.log")
+    enriched, _ = run(o, "base", ["--config", "none"], o + "/all.log")
     rule_a = [{"name": "reload-a", "eventid": eids, "match": {"SYSCALL.exe": {"is": exe}}}]
     try:
         parts = [lines[0:2000], lines[2000:4000], lines[4000:6000]]
@@ -577,9 +577,9 @@ def step_reload(d, inp):
         p.wait(timeout=20)
         err.close()
     e = open(o + "/err").read()
-    check(e.count("INFO tuning_loaded") == 2, "two loads reported (start, first reload)")
-    check("ALERT tuning_invalid" in e and "rules loaded before stay in use" in e, "broken file reported, old rules kept")
-    check(re.search(r"tuning_stats total=\d+ rules=reload-a:\d+", e) is not None, "counters of rule A reported at reload")
+    check(e.count("INFO config_loaded") == 2, "two loads reported (start, first reload)")
+    check("ALERT config_invalid" in e and "rules loaded before stay in use" in e, "broken file reported, old rules kept")
+    check(re.search(r"config_stats total=\d+ rules=reload-a:\d+", e) is not None, "counters of rule A reported at reload")
 
 
 def step_proc(d):
@@ -613,7 +613,7 @@ def step_proc(d):
             with open(o + "/in.log", "w") as f:
                 f.write(json.dumps(e, separators=(",", ":")) + "\n")
             subprocess.run([BIN, "--input", o + "/in.log", "--output", o + "/out.log", "--state", o + "/state.json",
-                            "--once", "--tuning", "none"], capture_output=True)
+                            "--once", "--config", "none"], capture_output=True)
             pr = json.loads(open(o + "/out.log").readline())["EVENT"].get("Process", {})
             want = "python3 -I -c %s tail -n %%2b5 %%25x a%%09b" % child.replace("+", "%2b")
             check(pr.get("CommandLineSource") == "proc" and pr.get("CommandLine") == want,
@@ -626,7 +626,7 @@ def step_proc(d):
 def main():
     if not os.access(BIN, os.X_OK):
         sys.exit("no binary %s (sh scripts/build.sh)" % BIN)
-    d = tempfile.mkdtemp(prefix="auditd-modular-tuning.", dir="/var/tmp")
+    d = tempfile.mkdtemp(prefix="auditd-modular-config.", dir="/var/tmp")
     try:
         inp = d + "/in.log"
         if args:

@@ -24,5 +24,5 @@
 -w /var/log/laurel/ -p wa -k tactic_evasion_tamper
 -w /etc/audit/ -p wa -k tactic_evasion_tamper
 -w /etc/laurel/ -p wa -k tactic_evasion_tamper
-# The tuning file decides which events reach the SIEM (docs/tuning.md section 13): same protection
+# The config file decides which events reach the SIEM (docs/config.md section 13): same protection
 -w /etc/auditd-modular/ -p wa -k tactic_evasion_tamper

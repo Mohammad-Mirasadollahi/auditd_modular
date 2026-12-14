@@ -1,8 +1,8 @@
 ## 11-fork-tracking.rules — fork/clone events for Laurel's process tree (DET-002, support only)
 ## Source: laurel-audit-rules(7). CLONE_VM = 0x00000100 (verified in /usr/include/linux/sched.h on the lab host).
-## The fork_tracking key feeds Laurel's process tracking. The events are left out of the final log by the tuning
+## The fork_tracking key feeds Laurel's process tracking. The events are left out of the final log by the config
 ## file (builtin-fork-tracking keeps the first event of each process, builtin-threads drops thread creation;
-## docs/tuning.md section 15); on a host without the enricher by Laurel's filter-keys and 03-kernel-filters.rules.
+## docs/config.md section 15); on a host without the enricher by Laurel's filter-keys and 03-kernel-filters.rules.
 ## Measured cost on the lab host (kernel and Laurel filters): +0.4 pp of one core per daemon.
 
 # clone3 is not tracked: its flags are inside struct clone_args (clone(2): "clone3(struct clone_args *cl_args, size_t

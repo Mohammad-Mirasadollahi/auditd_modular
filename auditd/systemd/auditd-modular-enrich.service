@@ -7,10 +7,10 @@ Wants=auditd.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/auditd-modular-enrich
-# rereads /etc/auditd-modular/tuning.toml (docs/tuning.md). The file is checked first: with a problem,
+# rereads /etc/auditd-modular/config.toml (docs/config.md). The file is checked first: with a problem,
 # `systemctl reload` fails and lists every problem with its line (journalctl -u auditd-modular-enrich), and the
 # enricher keeps the rules in use (it would also refuse the file itself).
-ExecReload=/usr/local/sbin/auditd-modular-enrich --tuning-check
+ExecReload=/usr/local/sbin/auditd-modular-enrich --config-check
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 # Laurel's log is a bounded RAM buffer: catch up quickly (docs/design.md, "Log storage")

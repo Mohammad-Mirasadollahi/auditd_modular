@@ -1,12 +1,13 @@
-# Tuning file (design)
+# Config file (design)
 
 **Status: implemented** (not in a release yet; design accepted 2026-12-14). The code follows this document
-(rust/src/tuning.rs, rust/src/bin/enrich.rs); a change of behaviour changes this document first. Tests:
-tests/tuning/check.py and acceptance tests #67 and #68. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
+(rust/src/config.rs, rust/src/bin/enrich.rs); a change of behaviour changes this document first. Tests:
+tests/config/check.py and acceptance tests #67 and #68. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
 no source states are marked "inferred".
 
-One file, `/etc/auditd-modular/tuning.toml`, in which an operator lists the events to drop from the final log, the
-way a Sysmon configuration excludes noise. Each rule names the EventIDs it applies to and conditions on fields of the
+One file, `/etc/auditd-modular/config.toml`, in which an operator lists the events to drop from the final log, the
+way a Sysmon configuration excludes noise. "The config file" in these documents is this file, not Laurel's
+`/etc/laurel/config.toml` or auditd's `auditd.conf`. Each rule names the EventIDs it applies to and conditions on fields of the
 event, written exactly as they appear in the event.
 
 ## 0. Principles: least overhead, least complexity for the user
@@ -29,13 +30,13 @@ overhead or asks more of the user is accepted only with a measured or stated rea
 
 | Rule | How this design meets it |
 | :--- | :--- |
-| One file, one place | everything is in `/etc/auditd-modular/tuning.toml`; no other file to edit for filtering |
+| One file, one place | everything is in `/etc/auditd-modular/config.toml`; no other file to edit for filtering |
 | Nothing to translate | keys and values are written as they appear in the event; `--explain --rule` prints a ready rule from an event (section 5) |
 | Short rules | a rule is a name, the EventIDs and a few `field = { operator = value }` lines; defaults cover everything else (`mode = "drop"`) |
 | Few, plain operators | `is`, `in`, `begins_with`, `ends_with`, `contains`, `regex`, `cidr` and four numeric comparisons; nothing else |
-| Safe to try | test mode and `--tuning-dry-run` show the effect before anything is dropped (sections 9, 10) |
+| Safe to try | test mode and `--config-dry-run` show the effect before anything is dropped (sections 9, 10) |
 | Mistakes are reported, not hidden | errors and warnings name the rule and the key, and say what to write instead (section 11) |
-| One command to apply | `deploy.sh --tuning` checks, reloads and re-baselines; no restart, no other step (section 10) |
+| One command to apply | `deploy.sh --config` checks, reloads and re-baselines; no restart, no other step (section 10) |
 | Nothing breaks the pipeline | a wrong file never stops logging and never drops more than before (section 10) |
 
 Features left out on purpose for these reasons: include rules, negative operators, rule ordering or priorities,
@@ -55,7 +56,7 @@ cases the existing rules already cover.
 
 ```
 kernel rules ──▶ auditd ──▶ Laurel (filter-keys, filter-labels, filter-sockaddr) ──▶ enricher ──▶ log ──▶ SIEM
-                                                                                    └─ tuning file
+                                                                                    └─ config file
 ```
 
 The enricher applies the file to each event **after** enriching it, just before writing it
@@ -75,13 +76,13 @@ Events dropped earlier (kernel rules, Laurel's filters) never reach the enricher
 
 | Item | Value |
 | :--- | :--- |
-| Path | `/etc/auditd-modular/tuning.toml` (outside the repository: an upgrade never overwrites it) |
+| Path | `/etc/auditd-modular/config.toml` (outside the repository: an upgrade never overwrites it) |
 | Owner, mode | `root:_laurel`, `0640` (the enricher runs as `_laurel` with `ProtectSystem=strict`: it can read `/etc`, not write) |
-| Missing file | no filtering, normal operation; one line in the journal (`no tuning file ...`) |
+| Missing file | no filtering, normal operation; one line in the journal (`no config file ...`) |
 | Empty file, or only comments | valid, no rules; any other content needs `version = 1` |
 | Format | [TOML v1.0.0](https://toml.io/en/v1.0.0), UTF-8 (read with the `toml` crate, which also accepts TOML 1.1); a leading BOM and CRLF line ends are accepted (files edited on Windows) |
 | Size limits | file ≤ 1 MiB, ≤ 1 000 rules, ≤ 32 conditions per rule, value ≤ 4 096 bytes, each regex ≤ 1 MiB compiled |
-| Example | `auditd/tuning.example.toml` in the repository; `deploy.sh --tuning` copies it only when the file does not exist |
+| Example | `auditd/config.example.toml` in the repository; `deploy.sh --config` copies it only when the file does not exist |
 
 **Why TOML.** Laurel's configuration and Cargo already use it. Regular expressions are written as literal strings
 (`'...'`) without escaping. A duplicate key is an error, values never change type silently, and indentation has no
@@ -196,7 +197,7 @@ control character, a non-ASCII UTF-8 character and an invalid byte (lab):
 
 So `tail -n +5` appears as `tail -n %2b5`, a program `/opt/x+y` as `/opt/x%2by`, a process `g++` as `g%2b%2b`.
 Values in the file are compared with the field **as it appears in the event** (after JSON decoding, so `\"` in the
-line is `"`); nothing is decoded further. `--explain` prints values in that form. `--tuning-check` warns about a value
+line is `"`); nothing is decoded further. `--explain` prints values in that form. `--config-check` warns about a value
 that holds `+`, or `%` not followed by two lowercase hex digits: such a value can never match a string Laurel wrote.
 
 ## 7. Operators
@@ -234,30 +235,30 @@ again before dropping (both, so a future code path cannot skip the check):
 ## 9. Modes, counters and alerts
 
 - **drop:** a matching event is not written.
-- **test:** a matching event is written with one more field, `EVENT.TuningTest` = the rule's name (the first rule that
+- **test:** a matching event is written with one more field, `EVENT.ConfigTest` = the rule's name (the first rule that
   matched, in file order). Nothing else in the event changes. Use it for a new rule, then switch the rule to `drop`.
 - **Both kinds match:** a matching drop rule drops the event, wherever it is in the file; otherwise the first matching
   test rule marks it.
 - **Counters:** per rule, events dropped (or marked) since the last report. Once an hour, and before a reload or stop,
-  the enricher writes `auditd-modular-enrich INFO tuning_stats total=N rules=NAME:N,NAME:N` (only rules with N > 0;
+  the enricher writes `auditd-modular-enrich INFO config_stats total=N rules=NAME:N,NAME:N` (only rules with N > 0;
   nothing when no event was dropped or marked) as a `USER` record (EventID 143, text in `USER.msg`): the SIEM can
   alert on a sudden rise, or on a rule that drops most events.
 - **Messages** (EventID 143, `USER` record, also in the journal); free text comes last and its `=` characters are
   written as `:`:
-  - `INFO tuning_loaded rules=N mode=drop|test file=PATH` at start and after each reload;
-  - `ALERT tuning_invalid file=PATH kept=TEXT error=TEXT` (the file is refused; `kept` says which rules stay in use;
+  - `INFO config_loaded rules=N mode=drop|test file=PATH` at start and after each reload;
+  - `ALERT config_invalid file=PATH kept=TEXT error=TEXT` (the file is refused; `kept` says which rules stay in use;
     see section 10);
-  - `WARN tuning_warning file=PATH text=TEXT` for each warning of section 11.
+  - `WARN config_warning file=PATH text=TEXT` for each warning of section 11.
 - In `--once` runs (tests, tools) these messages go to stderr only, not into the audit trail.
 
 ## 10. Loading, reload and failure
 
 | Situation | Behaviour |
 | :--- | :--- |
-| Start, valid file | rules active; `INFO tuning_loaded` |
-| Start, invalid file | **runs without rules** (drops nothing: more events, never fewer) and writes `ALERT tuning_invalid`; never refuses to start (a stopped enricher would stop the whole log) |
+| Start, valid file | rules active; `INFO config_loaded` |
+| Start, invalid file | **runs without rules** (drops nothing: more events, never fewer) and writes `ALERT config_invalid`; never refuses to start (a stopped enricher would stop the whole log) |
 | Reload (`systemctl reload auditd-modular-enrich`, i.e. `SIGHUP`), valid file | counters of the old rules written, new rules swapped in between two lines |
-| Reload, invalid file | **old rules stay**; `ALERT tuning_invalid` |
+| Reload, invalid file | **old rules stay**; `ALERT config_invalid` |
 | File deleted, then reload | no rules (as a missing file at start) |
 
 `SIGHUP` sets a reload flag next to the stop flag (`install_reload_signal`, rust/src/lib.rs); the output loop checks
@@ -267,20 +268,20 @@ New options of `auditd-modular-enrich`:
 
 | Option | Does |
 | :--- | :--- |
-| `--tuning FILE` | the file to use (default `/etc/auditd-modular/tuning.toml`); `--tuning none` disables it |
-| `--tuning-check [FILE]` | validates only: prints every problem and warning (section 11); exit 0 valid or no file, 1 invalid |
-| `--tuning-dry-run FILE --input LOG [--samples N]` | applies the file to an existing final log (for example yesterday's `audit.log.1`) and prints per rule: events matched, share of all events, N sample lines; also matches it refused because they were protected. Writes nothing |
+| `--config FILE` | the file to use (default `/etc/auditd-modular/config.toml`); `--config none` disables it |
+| `--config-check [FILE]` | validates only: prints every problem and warning (section 11); exit 0 valid or no file, 1 invalid |
+| `--config-dry-run FILE --input LOG [--samples N]` | applies the file to an existing final log (for example yesterday's `audit.log.1`) and prints per rule: events matched, share of all events, N sample lines; also matches it refused because they were protected. Writes nothing |
 | `--explain [--rule]` | reads event lines on stdin and prints `path = value` for every value (section 5) |
 
-`sh scripts/deploy.sh --tuning --apply` installs the example (every rule commented out) if no file exists, sets
-`root:_laurel 0640`, runs `--tuning-check`, reloads the enricher only when the check passes, then records the new
+`sh scripts/deploy.sh --config --apply` installs the example (every rule commented out) if no file exists, sets
+`root:_laurel 0640`, runs `--config-check`, reloads the enricher only when the check passes, then records the new
 state with `auditd-modular-integrity --baseline`. Alone it does only this: no rule module is installed or loaded.
 With other options (and in `--all`) it is one step of the deployment.
 
 The file is checked automatically before every reload: the unit runs
-`ExecReload=/usr/local/sbin/auditd-modular-enrich --tuning-check`, then `ExecReload=/bin/kill -HUP $MAINPID`. With a
+`ExecReload=/usr/local/sbin/auditd-modular-enrich --config-check`, then `ExecReload=/bin/kill -HUP $MAINPID`. With a
 problem, `systemctl reload auditd-modular-enrich` fails, the list is in `journalctl -u auditd-modular-enrich`, and the
-enricher is not signalled (it keeps its rules and keeps running). `deploy.sh --tuning` prints the same list and does not
+enricher is not signalled (it keeps its rules and keeps running). `deploy.sh --config` prints the same list and does not
 reload.
 
 ## 11. Validation
@@ -290,14 +291,14 @@ duplicate or outside `[A-Za-z0-9_-]{1,64}`; `eventid` missing, empty, not in the
 `match` empty; unknown operator; value of the wrong type for the operator; invalid regex or address; any size limit.
 
 **Every problem at once.** The check does not stop at the first problem: it lists all of them (at most 50), sorted by
-line. Each one names its line, the rule and the field, says what is wrong and how to write it; `--tuning-check`,
-`--tuning-dry-run` and `deploy.sh --tuning` print the text of the line under it:
+line. Each one names its line, the rule and the field, says what is wrong and how to write it; `--config-check`,
+`--config-dry-run` and `deploy.sh --config` print the text of the line under it:
 
 ```text
-ERROR: /etc/auditd-modular/tuning.toml: 3 problems; the file is not used (the enricher keeps the rules it has):
+ERROR: /etc/auditd-modular/config.toml: 3 problems; the file is not used (the enricher keeps the rules it has):
 ERROR: line 3: rule 'lab test': a name may only hold letters, digits, '_' and '-' (1 to 64), for example "lab-test"
        3 | name = "lab test"
-ERROR: line 4: rule 'lab test': EventID 143 is protected and cannot be filtered (4, 16, 140-143 report the auditing itself; docs/tuning.md section 8): remove it from the list
+ERROR: line 4: rule 'lab test': EventID 143 is protected and cannot be filtered (4, 16, 140-143 report the auditing itself; docs/config.md section 8): remove it from the list
        4 | eventid = [1, 143]
 ERROR: line 6: rule 'lab test': field 'SYSCALL.exe': unknown operator 'contians'; did you mean 'contains'? (operators: is, in, begins_with, ends_with, contains, regex, cidr, lt, le, gt, ge)
        6 | "SYSCALL.exe" = { contians = "x" }
@@ -312,9 +313,9 @@ ERROR: line 6: rule 'lab test': field 'SYSCALL.exe': unknown operator 'contians'
 - A key or operator close to a known one gets "did you mean" (`contians` → `contains`, `starts_with` →
   `begins_with`, `eventids` → `eventid`, `dorp` → `drop`); so do unknown fields in warnings (`SYSCAL` → `SYSCALL`,
   `EVENT.Proces` → `Process`).
-- The service writes the same list on one line, items separated by ` | `, in `ALERT tuning_invalid ... error=`.
+- The service writes the same list on one line, items separated by ` | `, in `ALERT config_invalid ... error=`.
 
-**Warnings** (the file is accepted; each warning, with its line, is printed by `--tuning-check` and written once as
+**Warnings** (the file is accepted; each warning, with its line, is printed by `--config-check` and written once as
 `WARN`):
 
 | Warning | Why |
@@ -354,7 +355,7 @@ event than the fast path (derived from the two runs).
   the challenge items exec, network, longargv and soak.
 
 Result (lab, same 46 021 events, user CPU, median of 3): without a file, with an empty file and with rules that match
-nothing, the output is byte-identical to the version before (tests/tuning/check.py, step 1). With 19 typical rules
+nothing, the output is byte-identical to the version before (tests/config/check.py, step 1). With 19 typical rules
 (`is`, `in`, `regex`, `cidr`, numbers, two conditions per rule) on the EventIDs of most events: 1.29 s → 1.41 s, about
 2.6 µs per event on average; with the same rules on an EventID no event has: 1.36 s (≈ 0.2 µs per event, the
 lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding only `EVENT` and `SYSCALL`: 40 µs).
@@ -362,7 +363,7 @@ lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding 
 ## 13. Security
 
 - The file decides what the SIEM never sees, so it is protected like the rules:
-  - the integrity check hashes it (`ALERT changed: file /etc/auditd-modular/tuning.toml`); `deploy.sh --tuning`
+  - the integrity check hashes it (`ALERT changed: file /etc/auditd-modular/config.toml`); `deploy.sh --config`
     re-baselines after a deliberate change (section 10);
   - a watch on `/etc/auditd-modular/` with key `tactic_evasion_tamper` (DET-007; today `/etc/laurel/` and the audit
     configuration are watched, not this directory) records every write, so a change is an event that cannot itself
@@ -382,7 +383,7 @@ some rules into `never` rules in the kernel, only where the meaning is the same:
 - `SYSCALL.exe` `is` → `-F exe=` (the kernel compares the executable's inode, not the string: a replaced binary or a
   bind mount can differ; inferred, to be tested);
 - `SYSCALL.uid`/`auid` `is` (numbers) → `-F uid=`/`-F auid=`;
-- the EventIDs of the rule translated to their syscalls; written to a generated `03-tuning.rules`, after the skip rule
+- the EventIDs of the rule translated to their syscalls; written to a generated `03-config.rules`, after the skip rule
   and its open gate (whose generator treats them like any loaded rule: they are copied before the gate when they can
   match a read-only open).
 
@@ -392,11 +393,11 @@ kernel equivalent and stay in the enricher. Phase 2 gets its own design review b
 ## 15. The filters of the kernel rules and Laurel, moved into this file
 
 On a host with the enricher (the default; `--all`), every exclusion the project ships is a rule of this file, so all
-of them are in one place, can be read and changed like any rule, and are counted per rule (`tuning_stats`). The
-shipped file (`auditd/tuning.example.toml`, installed as `/etc/auditd-modular/tuning.toml`) holds them, active, in a
+of them are in one place, can be read and changed like any rule, and are counted per rule (`config_stats`). The
+shipped file (`auditd/config.example.toml`, installed as `/etc/auditd-modular/config.toml`) holds them, active, in a
 section of their own:
 
-| Before | Where it was | Rule in the tuning file | Same result because |
+| Before | Where it was | Rule in the config file | Same result because |
 | :--- | :--- | :--- | :--- |
 | thread creation: `clone` with `CLONE_VM` (`a0&0x100`) | kernel `never`, `11-fork-tracking.rules` | `builtin-threads`: EventID 110, `SYSCALL.SYSCALL` = `clone`, `SYSCALL.ARGV.0` (a0, hex) with bit `0x100` set | the same bit of the same argument; Laurel writes `a0` as `0x` and lowercase hex (lab) |
 | fork events, key `fork_tracking` | Laurel `filter-keys`, with `keep-first-per-process` | `builtin-fork-tracking`: EventID 110, `SYSCALL.key` = `fork_tracking`, `keep_first_per_process = true` | Laurel keeps the first event of a process; the rule keeps the event whose `ID` is its process's first (section 4) |
@@ -408,37 +409,37 @@ What changes:
 
 - **Cost.** These events are now created by the kernel, written by auditd and Laurel and read by the enricher before
   they are dropped. Lab: about +0.1 ms of one core per thread or fork, +0.07 ms per loopback event; the final log is
-  unchanged ([performance.md](performance.md#filters-moved-into-the-tuning-file)). On a host where that is too much, deploy it with `--no-enrich`
+  unchanged ([performance.md](performance.md#filters-moved-into-the-config-file)). On a host where that is too much, deploy it with `--no-enrich`
   (below), or put a kernel `never` rule back for that one program.
 - **Laurel's log** (RAM, the enricher's input) holds the events the rules drop; the final log and the SIEM do not.
-- **DET-081 stays.** `auditd-modular-net-filter` now takes its list from the tuning file: every program named
+- **DET-081 stays.** `auditd-modular-net-filter` now takes its list from the config file: every program named
   (`is`/`in` on `SYSCALL.exe` or `EVENT.Process.Image`) in a drop rule on EventID 3 or 125 gets the watch and the
   `link`/`linkat` rules (key `tactic_evasion_net_filter`) in `49-network-trusted.rules`, which then holds no `never`
   rule. A replaced program file is still reported. A hardlink is reported too, though it would not be trusted any
   more: the rule compares the path the event names, and a hardlink has another path. Programs under `/snap` are on
-  read-only images and get no watch. `deploy.sh --tuning` regenerates the file and loads the rules when it changed.
+  read-only images and get no watch. `deploy.sh --config` regenerates the file and loads the rules when it changed.
 - **Generic tools** in a network drop rule draw a warning (section 11); the old list refused them.
-- **Host additions** that used to go into `/etc/auditd-modular/network-trusted.conf` are now rules of the tuning
+- **Host additions** that used to go into `/etc/auditd-modular/network-trusted.conf` are now rules of the config
   file. `deploy.sh` reports a host file that still exists.
 
-**Hosts without the enricher** (`deploy.sh --no-enrich`): nothing reads the tuning file, so the filters stay where they
+**Hosts without the enricher** (`deploy.sh --no-enrich`): nothing reads the config file, so the filters stay where they
 were: Laurel's `filter-keys` and `filter-sockaddr`, the kernel `never` rules (now in their own module,
 `03-kernel-filters.rules`, installed only on such hosts) and the generated `never` rules of the trusted list.
 `deploy.sh` chooses per host: with the enricher installed or being installed it empties Laurel's two filter lists in
 the installed `/etc/laurel/config.toml`, removes `03-kernel-filters.rules` and generates `49-network-trusted.rules`
 without `never` rules; otherwise the reverse. `auditd/network-trusted.conf` is still the list for those hosts;
-tests/tuning/check.py checks that it and the shipped tuning file name the same programs, users and syscalls.
+tests/config/check.py checks that it and the shipped config file name the same programs, users and syscalls.
 
 Layers that remain:
 
 | Layer | Configured in | Saves | Use for |
 | :--- | :--- | :--- | :--- |
 | Rule modules | `deploy.sh --rules` | everything after the kernel | whole areas a host does not need |
-| **Tuning file** | `/etc/auditd-modular/tuning.toml` | the log and the SIEM | every exclusion, with any field of the event |
+| **Config file** | `/etc/auditd-modular/config.toml` | the log and the SIEM | every exclusion, with any field of the event |
 | SIEM | the SIEM | nothing upstream | views and alerts; keeps the raw data |
 
-An event missing from the final log was left out by a rule module not installed or by the tuning file;
-`--tuning-dry-run` and the counters show the tuning file's share.
+An event missing from the final log was left out by a rule module not installed or by the config file;
+`--config-dry-run` and the counters show the config file's share.
 
 ## 16. Known limits
 
@@ -447,14 +448,14 @@ An event missing from the final log was left out by a rule module not installed 
 - `PATH.name` is the name the program passed, possibly relative (to the working directory or to a directory fd);
   `CWD.cwd` does not resolve the second case.
 - Field paths follow the event format. A release that renames or moves a field lists it in its notes;
-  `--tuning-check` then warns about the unknown path.
+  `--config-check` then warns about the unknown path.
 - A change to the file between a stop and a restart applies to the lines read after the restart, also to lines that
   were read once before the stop and are read again.
 
 ## 17. Prerequisite: one form for command lines read from /proc (fixed)
 
 Two faults of the enricher made the same process look different in different events; a rule on a command line would
-then match some of its events and miss others. Both are fixed (lab, 2026-12-14; tests/tuning/check.py step 6):
+then match some of its events and miss others. Both are fixed (lab, 2026-12-14; tests/config/check.py step 6):
 
 | Fault | Test | Effect |
 | :--- | :--- | :--- |
@@ -471,12 +472,12 @@ say so. Command lines cached before the update keep their old form until they le
 | Step | Where |
 | :--- | :--- |
 | 1. Command lines from /proc in Laurel's form (section 17) | rust/src/lib.rs (`laurel_encode`, `laurel_decode`), rust/src/bin/enrich.rs (`read_proc`) |
-| 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/tuning.rs (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
+| 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/config.rs (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
 | 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich.rs, rust/src/lib.rs (`install_reload_signal`) |
-| 4. `--tuning-check`, `--tuning-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich.rs, auditd/tuning.example.toml |
-| 5. Unit `ExecReload`, `deploy.sh --tuning`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
+| 4. `--config-check`, `--config-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich.rs, auditd/config.example.toml |
+| 5. Unit `ExecReload`, `deploy.sh --config`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
 | 6. Watch on `/etc/auditd-modular/` (DET-007) | rules.d/20-execution-evasion.rules, docs/detection-registry.md |
-| 7. Tests | tests/tuning/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--tuning-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service) |
+| 7. Tests | tests/config/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--config-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service) |
 | 8. Documents | this document, README (step 7 Tune), operations.md, event-ids.md, design.md, detection-registry.md |
 
 ## Sources

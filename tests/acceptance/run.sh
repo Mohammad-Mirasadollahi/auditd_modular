@@ -557,9 +557,9 @@ ASM
           as --32 -o "$d/c32.o" "$d/c32.s" 2>/dev/null && ld -m elf_i386 -o "$d/c32" "$d/c32.o" 2>/dev/null && "$d/c32" && b32=yes
         fi
         trusted=no
-        # trusted by a kernel rule (host without the enricher) or by the tuning file (docs/tuning.md section 15)
+        # trusted by a kernel rule (host without the enricher) or by the config file (docs/config.md section 15)
         if [ -x "$m" ] && id _apt >/dev/null 2>&1 && { grep -q "exe=$m " /etc/audit/rules.d/49-network-trusted.rules 2>/dev/null ||
-             { grep -q "\"SYSCALL.exe\" = { is = \"$m\" }" /etc/auditd-modular/tuning.toml 2>/dev/null &&
+             { grep -q "\"SYSCALL.exe\" = { is = \"$m\" }" /etc/auditd-modular/config.toml 2>/dev/null &&
                grep -q "^-w $m " /etc/audit/rules.d/49-network-trusted.rules 2>/dev/null; }; }; then
           trusted=yes
           acq() { printf '600 URI Acquire\nURI: http://%s/%s\nFilename: /tmp/acc66\n\n' "$1" "$TAG"; }
@@ -626,16 +626,16 @@ sys.exit(fail)' "$CAP/EVENT-test66.json" "$b32" "$trusted"
         r=$?; n=4; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
         PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); }
 
-# DET-007: the tuning file's directory is watched like the audit and Laurel configuration (docs/tuning.md section 13)
+# DET-007: the config file's directory is watched like the audit and Laurel configuration (docs/config.md section 13)
 t67() { f=/etc/auditd-modular/.$TAG-t67; mkdir -p /etc/auditd-modular; touch "$f"; rm -f "$f"
         check 67 DET-007 tactic_evasion_tamper "$TAG-t67"; }
 
-# Tuning file in the running enricher (docs/tuning.md): a test-mode rule marks, a drop rule drops (the event is
+# Config file in the running enricher (docs/config.md): a test-mode rule marks, a drop rule drops (the event is
 # still in Laurel's log), other events are untouched. The operator's file is put back afterwards.
-t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/tuning.toml; en=/usr/local/sbin/auditd-modular-enrich
+t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.toml; en=/usr/local/sbin/auditd-modular-enrich
         [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich || { echo "SKIP  #68 enricher not running"; return; }
-        "$en" --help 2>&1 | grep -q -- --tuning || { echo "SKIP  #68 the installed enricher has no tuning file (deploy.sh --enrich)"; return; }
-        rm -f "$CAP/TUNING-test68.json"; bak=$(mktemp); had=no
+        "$en" --help 2>&1 | grep -q -- --config || { echo "SKIP  #68 the installed enricher has no config file (deploy.sh --enrich)"; return; }
+        rm -f "$CAP/CONFIG-test68.json"; bak=$(mktemp); had=no
         [ -f "$tf" ] && { cp -p "$tf" "$bak"; had=yes; }
         tx=$(readlink -f /usr/bin/true)   # the file that runs (events hold the resolved path); not the shell builtin
         { echo 'version = 1'
@@ -660,25 +660,25 @@ for ln in sys.stdin:
     e = json.loads(ln)
     a = (e.get("EXECVE") or {}).get("ARGV") or []
     if len(a) == 2 and a[1].startswith(tag + "-t68"):
-        seen[a[1][-1]] = e["EVENT"].get("TuningTest")
+        seen[a[1][-1]] = e["EVENT"].get("ConfigTest")
         open(cap, "a").write(ln)
-r = [("m" in seen and seen["m"] == "acc-t68-mark", "test mode: event kept and marked EVENT.TuningTest = acc-t68-mark"),
+r = [("m" in seen and seen["m"] == "acc-t68-mark", "test mode: event kept and marked EVENT.ConfigTest = acc-t68-mark"),
      ("d" not in seen, "drop: event not in the final log"),
      ("k" in seen and seen["k"] is None, "other event: kept, not marked")]
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #68 " + t)
-sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/TUNING-test68.json"
+sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/CONFIG-test68.json"
         r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r))
         check 68 DET-001 tactic_execution "$TAG-t68d"   # the dropped event is still in Laurel's log
 }
 
-# The filters moved from the kernel rules and Laurel into the tuning file (docs/tuning.md section 15), on a host with
+# The filters moved from the kernel rules and Laurel into the config file (docs/config.md section 15), on a host with
 # the enricher: each event now reaches Laurel's log and is left out of the final log by its builtin-* rule; the
 # control events and a path that only looks like cgroupfs are kept.
-t69() { elog=/var/log/auditd-modular/audit.log; llog=/var/log/laurel/audit.log; tf=/etc/auditd-modular/tuning.toml
+t69() { elog=/var/log/auditd-modular/audit.log; llog=/var/log/laurel/audit.log; tf=/etc/auditd-modular/config.toml
         { [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich && grep -q '^name = "builtin-threads"' "$tf" 2>/dev/null; } ||
-          { echo "SKIP  #69 the shipped filters are not tuning rules on this host (enricher, deploy.sh --tuning)"; return; }
-        es=$(wc -l < "$elog"); ls=$(wc -l < "$llog"); rm -f "$CAP/TUNING-test69.json"
+          { echo "SKIP  #69 the shipped filters are not config rules on this host (enricher, deploy.sh --config)"; return; }
+        es=$(wc -l < "$elog"); ls=$(wc -l < "$llog"); rm -f "$CAP/CONFIG-test69.json"
         d=$(mktemp -d /var/tmp/acc69.XXXXXX); chmod 755 "$d"; thr=no
         if command -v cc >/dev/null; then
           printf '%s\n' '#define _GNU_SOURCE' '#include <sched.h>' '#include <stdlib.h>' '#include <sys/wait.h>' \
@@ -705,7 +705,7 @@ for p in (cg, '/sys/fs/cgroup/../../$d/'.replace('//', '/') + 'x-' + tag):
 os.rmdir(cg)" 2>/dev/null
         sleep 4
         tail -n +"$((ls + 1))" "$llog" > "$d/laurel"; tail -n +"$((es + 1))" "$elog" > "$d/final"
-        python3 -I - "$TAG" "$d" "$thr" "$CAP/TUNING-test69.json" <<'PY'
+        python3 -I - "$TAG" "$d" "$thr" "$CAP/CONFIG-test69.json" <<'PY'
 import json, sys
 tag, d, thr, cap = sys.argv[1:]
 def load(f):
