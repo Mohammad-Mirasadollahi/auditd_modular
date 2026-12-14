@@ -8,6 +8,39 @@ One file, `/etc/auditd-modular/tuning.toml`, in which an operator lists the even
 way a Sysmon configuration excludes noise. Each rule names the EventIDs it applies to and conditions on fields of the
 event, written exactly as they appear in the event.
 
+## 0. Principles: least overhead, least complexity for the user
+
+Every part of this design, and every later addition to it, must meet both goals at once. An addition that adds
+overhead or asks more of the user is accepted only with a measured or stated reason in this document.
+
+**Least overhead (CPU, memory, latency):**
+
+| Rule | How this design meets it |
+| :--- | :--- |
+| No file, no cost | without a file (or an empty one) the enricher does no extra work and its output is byte-identical to today's (section 12) |
+| Pay only for what can match | an event whose EventID no rule names costs one table lookup; a fast-path event is parsed only when every cheap check passes (section 12) |
+| Never parse twice | events the enricher already parses are matched in place |
+| Work once, at load | expressions, networks and paths are compiled when the file is loaded, never per event |
+| Fixed limits | size limits on the file, rules and expressions (section 3), so a large file cannot slow the pipeline without bound |
+| Measured, not assumed | each step of the implementation is checked by the challenge suite with the budgets of section 12 |
+
+**Least complexity for the user:**
+
+| Rule | How this design meets it |
+| :--- | :--- |
+| One file, one place | everything is in `/etc/auditd-modular/tuning.toml`; no other file to edit for filtering |
+| Nothing to translate | keys and values are written as they appear in the event; `--explain --rule` prints a ready rule from an event (section 5) |
+| Short rules | a rule is a name, the EventIDs and a few `field = { operator = value }` lines; defaults cover everything else (`mode = "drop"`) |
+| Few, plain operators | `is`, `in`, `begins_with`, `ends_with`, `contains`, `regex`, `cidr` and four numeric comparisons; nothing else |
+| Safe to try | test mode and `--tuning-dry-run` show the effect before anything is dropped (sections 9, 10) |
+| Mistakes are reported, not hidden | errors and warnings name the rule and the key, and say what to write instead (section 11) |
+| One command to apply | `deploy.sh --tuning` checks, reloads and re-baselines; no restart, no other step (section 10) |
+| Nothing breaks the pipeline | a wrong file never stops logging and never drops more than before (section 10) |
+
+Features left out on purpose for these reasons: include rules, negative operators, rule ordering or priorities,
+per-field case options, variables and includes of other files. Each would add choices the user has to understand, for
+cases the existing rules already cover.
+
 ## 1. Scope
 
 | In scope | Not in scope (this version) |
