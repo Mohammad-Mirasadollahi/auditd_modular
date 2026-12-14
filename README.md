@@ -325,6 +325,7 @@ key to its detection, MITRE technique and sources.
 | [docs/network.md](docs/network.md) | Network connections (EventID 3): what is recorded, the trusted list and the ways around it |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
+| [docs/tuning.md](docs/tuning.md) | Design (not implemented yet) of one file that excludes noisy events by any field, like a Sysmon configuration |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

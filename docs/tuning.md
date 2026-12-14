@@ -1,0 +1,368 @@
+# Tuning file (design)
+
+**Status: design, not implemented yet** (accepted 2026-12-14). The implementation follows this document; a change of
+behaviour changes this document first. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
+no source states are marked "inferred".
+
+One file, `/etc/auditd-modular/tuning.toml`, in which an operator lists the events to drop from the final log, the
+way a Sysmon configuration excludes noise. Each rule names the EventIDs it applies to and conditions on fields of the
+event, written exactly as they appear in the event.
+
+## 1. Scope
+
+| In scope | Not in scope (this version) |
+| :--- | :--- |
+| Dropping events from the enricher's log (`/var/log/auditd-modular/audit.log`, what the SIEM reads) | Saving CPU in the kernel or Laurel: the event is still made; see [Phase 2](#14-phase-2-kernel-rules-not-in-this-version) |
+| Conditions on any field of the final event, any EventID except the [protected](#8-protected-events) ones | "Include" rules (keep only what matches): one wrong rule would hide everything else |
+| A test mode that marks instead of drops, a dry run over an existing log, counters per rule | Negative operators (`is not`, `not contains`) |
+| Reload without restart; a broken file never stops the pipeline | Replacing Laurel's filters or the kernel rule selection (`deploy.sh --rules`); both stay as they are |
+
+## 2. Where it runs
+
+```
+kernel rules ──▶ auditd ──▶ Laurel (filter-keys, filter-labels, filter-sockaddr) ──▶ enricher ──▶ log ──▶ SIEM
+                                                                                    └─ tuning file
+```
+
+The enricher applies the file to each event **after** enriching it, just before writing it
+(rust/src/bin/enrich.rs, output loop):
+
+- It sees the final event, so every field the operator sees in the log or the SIEM can be used, with one meaning.
+- The command-line cache is filled before the decision (`cache.put` runs while the event is enriched), so dropping an
+  event does not change what later events say about their parents.
+- Lines that are not events (no `ID` at the start) or that are not valid JSON are written unchanged today; they are
+  never filtered.
+- The read position advances over dropped events like over written ones; after a restart the same lines get the same
+  decision (as long as the file did not change).
+
+Events dropped earlier (kernel rules, Laurel's filters) never reach the enricher; the file cannot see or count them.
+
+## 3. The file
+
+| Item | Value |
+| :--- | :--- |
+| Path | `/etc/auditd-modular/tuning.toml` (outside the repository: an upgrade never overwrites it) |
+| Owner, mode | `root:_laurel`, `0640` (the enricher runs as `_laurel` with `ProtectSystem=strict`: it can read `/etc`, not write) |
+| Missing file | no filtering, normal operation; `INFO tuning_none` once at start |
+| Format | [TOML v1.0.0](https://toml.io/en/v1.0.0), UTF-8; a leading BOM and CRLF line ends are accepted (files edited on Windows) |
+| Size limits | file ≤ 1 MiB, ≤ 1 000 rules, ≤ 32 conditions per rule, value ≤ 4 096 bytes, each regex ≤ 1 MiB compiled |
+| Example | `auditd/tuning.example.toml` in the repository; `deploy.sh --tuning` copies it only when the file does not exist |
+
+**Why TOML.** Laurel's configuration and Cargo already use it. Regular expressions are written as literal strings
+(`'...'`) without escaping. A duplicate key is an error, values never change type silently, and indentation has no
+meaning. YAML turns `no`/`off` into booleans and keeps the last of two equal keys without a word; XML needs `&lt;` and
+`&amp;` inside expressions, and looking like a Sysmon file would suggest Sysmon's semantics (case-insensitive, other
+fields), which this is not. JSON has no comments.
+
+## 4. Schema
+
+```toml
+version = 1                  # required; files of another version are refused
+mode = "drop"                # "drop" (default) or "test" (mark, do not drop; see section 9)
+
+[[exclude]]
+name = "backup-agent-lan"    # required, unique, [A-Za-z0-9_-]{1,64}
+eventid = [3]                # required, non-empty list of EventIDs from docs/event-ids.md
+mode = "test"                # optional, overrides the top-level mode for this rule
+[exclude.match]              # required, at least one condition; all must hold (AND)
+"EVENT.Process.Image" = { is = "/opt/backup/bin/agent" }
+"EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }
+
+[[exclude]]
+name = "java-app-servers"
+eventid = [1]
+[exclude.match]
+"SYSCALL.exe" = { regex = '^/usr/lib/jvm/[^/]+/bin/java$' }
+"SYSCALL.UID" = { in = ["tomcat", "jetty"] }
+```
+
+- Rules are independent: an event is dropped when **any** rule matches it (OR between rules, AND inside a rule).
+- One inline table may hold several operators for the same field; each is a condition (AND):
+  `"SYSCALL.exe" = { begins_with = "/opt/app/", ends_with = "/worker" }`.
+- A rule's `[exclude.match]` must follow its own `[[exclude]]` line (TOML: it belongs to the last array element).
+- Unknown keys, at any level, are errors: a typo (`contians`, `eventids`) is reported with the rule's name (or number)
+  and the key, and syntax errors with their line; nothing unknown is ignored.
+- Rule names appear in the counters and alerts the enricher writes as `USER` records. Laurel turns ` key=value` tokens
+  of some `USER` texts into separate fields (lab: in the integrity check's record, ` lost=0)` became the field `lost`),
+  so a name holds no space, `=`, `,` or `:`, and the counters use one field (section 9).
+
+## 5. Field paths (the "key")
+
+A path is the chain of JSON keys from the top of the event to a value, joined by dots, **exactly as in the event**:
+`SYSCALL.exe`, `EVENT.Network.DestinationIp`, `SYSCALL.PPID.exe`. Nothing is renamed or mapped, so what the operator
+sees in the log or the SIEM is what they write. Keys are case-sensitive: `SYSCALL.UID` is the user name (`"root"`),
+`SYSCALL.uid` the number (`0`).
+
+- **Quoting.** In TOML an unquoted dotted key makes nested tables; the loader reads both forms as the same path, so
+  `"SYSCALL.exe" = {...}` and `SYSCALL.exe = {...}` are equal. A nested table ends where its keys are operators.
+- **Arrays.** A path continues into each element of an array and the condition holds if it holds for **any** element:
+  `PATH.name` tests every `PATH` item, `EXECVE.ARGV` every argument, `EVENT.DET` every detection,
+  `SOCKADDR.SADDR.addr` every address. Indexes (`PATH.0.name`) are not supported.
+- **Path ends at an object** (`SYSCALL`) or the field is missing: the condition is false.
+- **A key written twice in one object:** the last one counts. Laurel writes `pid` twice in its process objects
+  `SYSCALL.PID` and `SYSCALL.PPID`; on the lab both values were equal in all 2 989 cases checked.
+
+**Where to find the paths.** In the event itself (any SIEM shows the JSON keys), in [event-ids.md](event-ids.md), and
+with the enricher:
+
+```sh
+tail -n 1 /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain     # every path = value of the event
+grep -m1 '"EventID":3,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule  # a rule to start from
+```
+
+`--explain --rule` prints a rule with `eventid` and the fields that identify the program (`exe`, user, parent) set
+to the event's values, ready to be narrowed down.
+
+Common fields (lab):
+
+| Want to filter on | EventID 1 (ProcessCreate) and other syscall events | EventIDs 3 and 125 (network) |
+| :--- | :--- | :--- |
+| Program | `SYSCALL.exe` | `EVENT.Process.Image` (or `SYSCALL.exe`) |
+| Command line | `EXECVE.ARGV_STR` (1 only), `EXECVE.ARGV`, `PROCTITLE.ARGV` | `EVENT.Process.CommandLine` |
+| User / login user | `SYSCALL.UID`, `SYSCALL.AUID` (names) | `EVENT.Process.User`, `EVENT.Process.LoginUser` |
+| Parent | `SYSCALL.PPID.exe`, `SYSCALL.PPID.comm`, `SYSCALL.ppid` | `EVENT.Process.ParentCommandLine`, `EVENT.Process.ParentProcessId` |
+| Detection | `SYSCALL.key`, `EVENT.DET`, `EVENT.MITRE` | same |
+| File | `PATH.name`, `CWD.cwd` | — |
+| Address | — | `EVENT.Network.DestinationIp`, `EVENT.Network.DestinationPort`, `SOCKADDR.SADDR.addr` |
+
+Records without a syscall have other shapes, depending on who wrote them (lab):
+
+| Record | Path of the text |
+| :--- | :--- |
+| Written by the pipeline's programs (process watcher `KILLED`, EventID 5; enricher, EventID 143) | `USER.msg`, a string: `auditd-modular-procwatch KILLED pid=... comm="sleep" cmdline="sleep 300"` |
+| Written through `auditctl -m` (integrity check, EventID 140) | `USER.msg.text` plus fields Laurel split off (`USER.msg.lost`, `USER.msg.exe`) |
+| Service start/stop (EventID 4) | `SERVICE_START.msg.unit`, `SERVICE_STOP.msg.unit` |
+
+**The program is the file that runs, after symlinks.** `SYSCALL.exe` is the resolved path: `/usr/bin/python3` runs as
+`/usr/bin/python3.14`, and on Ubuntu 26.04 `chmod` runs as `/usr/lib/cargo/bin/coreutils/chmod` while `PATH.name` says
+`/usr/bin/chmod` (lab). Always take values from `--explain`, not from memory.
+
+## 6. How values are written in the event
+
+Laurel writes the text of audit strings in an encoded form, in every string field it decodes (`exe`, `comm`,
+`CWD.cwd`, `PATH.name`, `EXECVE.ARGV`, `PROCTITLE.ARGV`, ...). Measured with every printable ASCII character, a
+control character, a non-ASCII UTF-8 character and an invalid byte (lab):
+
+| In the program's bytes | In the event |
+| :--- | :--- |
+| `%` | `%25` |
+| `+` | `%2b` |
+| control bytes (tab, 0x01, ...) | `%09`, `%01`, ... (two lowercase hex digits) |
+| bytes that are not valid UTF-8 | `%ff`, ... |
+| space, every other printable ASCII character, valid UTF-8 (`é`) | unchanged |
+
+So `tail -n +5` appears as `tail -n %2b5`, a program `/opt/x+y` as `/opt/x%2by`, a process `g++` as `g%2b%2b`.
+Values in the file are compared with the field **as it appears in the event** (after JSON decoding, so `\"` in the
+line is `"`); nothing is decoded further. `--explain` prints values in that form. `--tuning-check` warns about a value
+that holds `+`, or `%` not followed by two lowercase hex digits: such a value can never match a string Laurel wrote.
+
+## 7. Operators
+
+All comparisons are case-sensitive and byte-exact on the value as defined in section 6.
+
+| Operator | Value | Holds when the field is | Notes |
+| :--- | :--- | :--- | :--- |
+| `is` | string or number | equal to the value | compares the text: number `9` equals `9` and `"9"` |
+| `in` | list of strings/numbers | equal to one of them | same comparison as `is` |
+| `begins_with` | string | a string that starts with the value | |
+| `ends_with` | string | a string that ends with the value | |
+| `contains` | string | a string that contains the value | |
+| `regex` | string | a string the expression matches | [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax): linear time, no look-around or back-references; unanchored unless `^`/`$` are used; compiled at load |
+| `cidr` | IPv4/IPv6 network or address | an IP address inside it | an IPv4 network also matches the IPv4-mapped IPv6 form (`::ffff:a.b.c.d`, [RFC 4291 §2.5.5.2](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2)); not an address → false |
+| `lt`, `le`, `gt`, `ge` | number | a number (JSON number) <, ≤, >, ≥ the value | strings are never compared as numbers |
+
+The IPv4-mapped rule matters: a program using an IPv6 socket sends to `192.0.2.77` as `::ffff:192.0.2.77`, and that is
+the address in the event (lab, `sendto` from an `AF_INET6` socket). Laurel's own `filter-sockaddr` does **not** do this:
+with `"192.0.2.0/24"` it dropped the IPv4 form and kept the mapped one; both forms need an entry there
+(`"192.0.2.0/24", "::ffff:192.0.2.0/120"`, lab).
+
+## 8. Protected events
+
+Never dropped, whatever the file says; a rule naming one of these EventIDs is an error at load, and the matcher checks
+again before dropping (both, so a future code path cannot skip the check):
+
+| EventID / condition | Why |
+| :--- | :--- |
+| 4 AuditServiceStateChange | start/stop of auditd and of this pipeline's services |
+| 16 AuditConfigChange | audit rules or configuration changed |
+| 140 IntegrityCheck, 141 CapacityWarning, 142 ProcessWatchStatus, 143 EnricherStatus | the pipeline's own health and alerts (including this file's alerts) |
+| any event with `SYSCALL.key` = `tactic_evasion_tamper` | tampering with the audit or Laurel configuration (DET-007), including this file (section 13) |
+
+## 9. Modes, counters and alerts
+
+- **drop:** a matching event is not written.
+- **test:** a matching event is written with one more field, `EVENT.TuningTest` = the rule's name (the first rule that
+  matched, in file order). Nothing else in the event changes. Use it for a new rule, then switch the rule to `drop`.
+- **Counters:** per rule, events dropped (or marked). Once an hour, and before a reload or stop, the enricher writes
+  `auditd-modular-enrich INFO tuning_stats total=N rules=NAME:N,NAME:N` (only rules with N > 0) as a `USER` record
+  (EventID 143): the SIEM can alert on a sudden rise, or on a rule that drops most events.
+- **Alerts** (EventID 143, `USER` record); free text comes last and its `=` characters are written as `:`:
+  - `INFO tuning_loaded rules=N mode=drop|test file=PATH` at start and after each reload;
+  - `ALERT tuning_invalid file=PATH error=TEXT` (the file is refused; see section 10);
+  - `WARN tuning_warning rule=NAME text=TEXT` for each warning of section 11.
+
+## 10. Loading, reload and failure
+
+| Situation | Behaviour |
+| :--- | :--- |
+| Start, valid file | rules active; `INFO tuning_loaded` |
+| Start, invalid file | **runs without rules** (drops nothing: more events, never fewer) and writes `ALERT tuning_invalid`; never refuses to start (a stopped enricher would stop the whole log) |
+| Reload (`systemctl reload auditd-modular-enrich`, i.e. `SIGHUP`), valid file | counters of the old rules written, new rules swapped in between two lines |
+| Reload, invalid file | **old rules stay**; `ALERT tuning_invalid` |
+| File deleted, then reload | no rules (as a missing file at start) |
+
+Today the enricher ignores `SIGHUP` (`SIG_IGN` in `install_signals`, rust/src/lib.rs); reload is new code: a reload
+flag next to the stop flag, checked between lines.
+
+New options of `auditd-modular-enrich`:
+
+| Option | Does |
+| :--- | :--- |
+| `--tuning FILE` | the file to use (default `/etc/auditd-modular/tuning.toml`); `--tuning none` disables it |
+| `--tuning-check [FILE]` | validates only: prints errors and warnings; exit 0 valid, 1 invalid |
+| `--tuning-dry-run FILE --input LOG [--samples N]` | applies the file to an existing final log (for example yesterday's `audit.log.1`) and prints per rule: events matched, share of all events, N sample lines; also matches it refused because they were protected. Writes nothing |
+| `--explain [--rule]` | reads event lines on stdin and prints `path = value` for every value (section 5) |
+
+`deploy.sh --tuning` installs the example if no file exists, runs `--tuning-check`, reloads the enricher only when the
+check passes, then records the new state with `auditd-modular-integrity --baseline`. The unit gets
+`ExecReload=/bin/kill -HUP $MAINPID`.
+
+## 11. Validation
+
+**Errors** (the file is refused): TOML syntax; `version` missing or not 1; unknown key at any level; `name` missing,
+duplicate or outside `[A-Za-z0-9_-]{1,64}`; `eventid` missing, empty, not in the EventID table, or protected;
+`match` empty; unknown operator; value of the wrong type for the operator; invalid regex or address; any size limit.
+
+**Warnings** (the file is accepted; each warning is printed by `--tuning-check` and written once as `WARN`):
+
+| Warning | Why |
+| :--- | :--- |
+| the first part of a path is not a record or field the enricher writes (`SYSCAL.exe`) | the condition can never hold; the rule would silently never match |
+| a string value holds `+`, or `%` not followed by two lowercase hex digits | Laurel writes them as `%2b`/`%25` (section 6); the value can never match |
+| an `is`/`begins_with` value of `SYSCALL.exe` or `EVENT.Process.Image` is a symlink on this host | the event holds the target; the warning names it |
+| every condition of a rule is on a field the program itself controls (`EXECVE.*`, `PROCTITLE.*`, `SYSCALL.comm`, `EVENT.Process.CommandLine`, `PATH.name`) | an attacker can shape those values to match the rule; add the program and the user |
+| a program path under `/tmp`, `/var/tmp`, `/dev/shm`, `/home`, `/run/user` | any user can put a program there |
+| a `regex` on a program path without `^` and `$` | `/opt/app/bin/x` also matches `/tmp/opt/app/bin/x.evil` |
+| a `contains`/`ends_with` on `PATH.name` | `PATH.name` can be relative to the working directory or to a directory fd; a suffix also matches the attacker's own files |
+
+## 12. Performance
+
+The enricher's budgets of the [challenge suite](performance.md#challenge-suite) must hold with a file of 20 typical
+rules, and with no file the output must be **byte-identical** to today's.
+
+Measured on the lab (48 767 Laurel events, `--once`, user CPU, median of 3): all events through the parse path
+(`--slow`) 1.52 s, about 31 µs per event; normal mode 1.23 s, with 49 % of the events on the parse path anyway
+(network events and others that need the parsed event). A parse and rewrite therefore costs about 12 µs more per
+event than the fast path (derived from the two runs).
+
+- **Parsed events cost no parse.** On the parse path the matcher reads the event the enricher already holds.
+- **EventID first.** On the fast path the EventID comes with the cached `EVENT` fragment; events whose EventID no rule
+  names cost one table lookup.
+- **Literal pre-check.** On the fast path, for `is`, `in`, `begins_with`, `ends_with`, `contains` with values of
+  printable ASCII without `"` and `\`, the value must occur in the raw line; if one such value is absent, the rule
+  cannot match and the line is not parsed. Laurel writes no `\uXXXX` escapes for such characters (lab: none in the
+  48 767 events), so the check cannot miss; other values skip it.
+- **Parse only candidates.** A fast-path line is parsed only when a rule passes both checks.
+- Targets: ≤ 1 µs added to an event whose EventID no rule names; ≤ 15 µs added to a fast-path candidate; checked by
+  the challenge items exec, network, longargv and soak.
+
+## 13. Security
+
+- The file decides what the SIEM never sees, so it is protected like the rules:
+  - the integrity check hashes it (`ALERT changed: file /etc/auditd-modular/tuning.toml`); `deploy.sh --tuning`
+    re-baselines after a deliberate change (section 10);
+  - a watch on `/etc/auditd-modular/` with key `tactic_evasion_tamper` (DET-007; today `/etc/laurel/` and the audit
+    configuration are watched, not this directory) records every write, so a change is an event that cannot itself
+    be dropped ([section 8](#8-protected-events)); needs a registry update and a lab test before it is marked
+    "Lab tested";
+  - every drop is counted and reported hourly (section 9).
+- Write rules on what the attacker cannot choose: the program path (`SYSCALL.exe`, in a root-owned directory) and the
+  user, then the parent. Rules on command lines, process names or file names alone are warned about (section 11).
+- No negative operators and no include rules: a mistake drops too little, never everything.
+- A field that is missing makes a condition false: an event without the expected fields is kept.
+
+## 14. Phase 2: kernel rules (not in this version)
+
+Dropping in the enricher saves the SIEM and the disk, not the CPU of the kernel and Laurel. A later version may turn
+some rules into `never` rules in the kernel, only where the meaning is the same:
+
+- `SYSCALL.exe` `is` → `-F exe=` (the kernel compares the executable's inode, not the string: a replaced binary or a
+  bind mount can differ; inferred, to be tested);
+- `SYSCALL.uid`/`auid` `is` (numbers) → `-F uid=`/`-F auid=`;
+- the EventIDs of the rule translated to their syscalls; written to a generated `03-tuning.rules`, after the skip rule
+  and its open gate (whose generator treats them like any loaded rule: they are copied before the gate when they can
+  match a read-only open).
+
+String operators, regular expressions, paths (`PATH.name` is a string, `-F path=` an inode) and addresses have no exact
+kernel equivalent and stay in the enricher. Phase 2 gets its own design review before any code.
+
+## 15. Relation to the other filters
+
+| Layer | Configured in | Saves | Use for |
+| :--- | :--- | :--- | :--- |
+| Kernel rules: module choice, `never` rules | `deploy.sh --rules`, `rules.d/` ([operations](operations.md#4-tune)) | kernel, auditd, Laurel, enricher CPU | very high volume from one exact program and path |
+| Trusted network programs | `auditd/network-trusted.conf` ([network](network.md)) | as above, for outbound connections | system services' connections |
+| Laurel | `laurel/config.toml` `[filter]`: keys, labels, `filter-sockaddr` | Laurel's output, enricher CPU | whole keys, labelled process trees, addresses (both IPv4 forms, section 7) |
+| **Tuning file** | `/etc/auditd-modular/tuning.toml` | the log and the SIEM | everything else, with any field of the event |
+| SIEM | the SIEM | nothing upstream | views and alerts; keeps the raw data |
+
+An event missing from the log was dropped by one of these, in this order: kernel rules, Laurel, tuning file.
+`--tuning-dry-run` and the counters show the tuning file's share.
+
+## 16. Known limits
+
+- Dropping a process's EventID 1 leaves its later events pointing to a `ProcessGuid` with no start event (as in
+  Sysmon).
+- `PATH.name` is the name the program passed, possibly relative (to the working directory or to a directory fd);
+  `CWD.cwd` does not resolve the second case.
+- Field paths follow the event format. A release that renames or moves a field lists it in its notes;
+  `--tuning-check` then warns about the unknown path.
+- A change to the file between a stop and a restart applies to the lines read after the restart, also to lines that
+  were read once before the stop and are read again.
+
+## 17. Prerequisite: one form for command lines read from /proc
+
+Two existing faults of the enricher make the same process look different in different events; a rule on a command
+line would then match some of its events and miss others. Both are fixed first, in their own commit (lab, 2026-12-14):
+
+| Fault | Test | Effect |
+| :--- | :--- | :--- |
+| A command line read from `/proc` (`CommandLineSource` `proc`) is written raw, while Laurel's (`exec`) is encoded (section 6); invalid bytes become `\xff` instead of `%ff` (`decode_backslash`) | a live process with arguments `tail -n +5 %x`: `proc` gave `tail -n +5 %x`, Laurel writes `tail -n %2b5 %25x` | `EVENT.Process.CommandLine`, `ParentCommandLine`, `SYSCALL.PID.ARGV` and `SYSCALL.PPID.ARGV` differ by source |
+| `read_proc` checks that the pid was not reused by comparing the event's `comm` (encoded) with `/proc/PID/comm` (raw) | a live process named `g++`: with the event's real `comm` `g%2b%2b` no command line; with `g++` it was found | processes whose name holds `+`, `%`, control or non-UTF-8 bytes never get a command line from `/proc` |
+
+Fix: `read_proc` encodes the bytes of `/proc/PID/cmdline` and `/proc/PID/comm` with Laurel's rule of section 6 before
+using them. The log then shows `proc` command lines in Laurel's form; the release notes say so.
+
+## 18. Implementation plan
+
+In this order; each step is tested before the next:
+
+1. The fix of section 17, with a test that feeds the enricher events of a live process (`+`, `%`, a control byte, an
+   invalid byte in its arguments and name) and compares with Laurel's output for the same bytes.
+2. `rust/`: module `tuning` in the enricher: TOML loading (new dependency `toml`, pinned in `Cargo.lock`; `serde` is
+   already there through `serde_json`), validation (section 11), matching (sections 5-8), CIDR with `std::net` (no
+   extra crate), counters; `--tuning`, `--tuning-check`, `--explain`; unit tests for every operator, arrays, missing
+   fields, numbers, both IPv4 forms, encoded values, duplicate keys, protected events, every error and warning.
+3. Hook in the output loop (after enrichment, fast and parse paths), the EventID and literal pre-checks, test mode,
+   hourly counters; `SIGHUP` reload in `rust/src/lib.rs`.
+4. `--tuning-dry-run`; `auditd/tuning.example.toml` (commented examples, all `mode = "test"`).
+5. `auditd/systemd/auditd-modular-enrich.service` (`ExecReload`), `scripts/deploy.sh --tuning` (install if missing,
+   check, reload, re-baseline), `scripts/integrity.sh` (hash the file), `scripts/rollback.sh` (keep the file, report
+   it).
+6. Watch on `/etc/auditd-modular/` (`rules.d/20-execution-evasion.rules`, DET-007 registry entry and sources).
+7. Tests: `tests/tuning/check.sh` (no file and an empty file: output byte-identical to today on a lab log; a fixture
+   of events and rules with the expected decision per line; reload valid → invalid keeps the old rules and alerts;
+   protected events kept), new acceptance tests (a rule drops a real event; a rule on a protected EventID is refused;
+   the watch records a write to the file), the challenge suite with a 20-rule file.
+8. Documents: README (step 7 Tune), operations.md §4, event-ids.md (`EVENT.TuningTest`, EventID 143 texts),
+   design.md (pipeline), detection-registry.md (DET-007); this document's status becomes "implemented in vX.Y".
+
+## Sources
+
+- TOML v1.0.0: https://toml.io/en/v1.0.0
+- Rust `regex` syntax and guarantees: https://docs.rs/regex/latest/regex/#syntax
+- IPv4-mapped IPv6 addresses, RFC 4291 §2.5.5.2: https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2
+- Laurel v0.8.2 (`filter-sockaddr`, labels, output format): https://github.com/threathunters-io/laurel/tree/v0.8.2
+- Sysmon (configuration model compared here): https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
+- auditctl(8), `-F exe`/`uid`/`path`: https://man7.org/linux/man-pages/man8/auditctl.8.html
+- proc(5), `/proc/PID/cmdline` and `comm`: https://man7.org/linux/man-pages/man5/proc.5.html
