@@ -40,6 +40,25 @@ pub fn known_eventids() -> HashSet<i64> {
     t["event_names"].as_object().map(|m| m.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default()
 }
 
+/// The audit keys of this project's rules (rust/tables.json): a watch may not use one (section 22).
+pub fn project_keys() -> HashSet<String> {
+    let t: Value = serde_json::from_str(include_str!("../tables.json")).expect("rust/tables.json");
+    let mut out = HashSet::new();
+    for tab in ["key_dets", "key_det_by_syscall", "read_keys"] {
+        if let Some(m) = t[tab].as_object() {
+            out.extend(m.keys().cloned());
+        }
+    }
+    if let Some(m) = t["by_key"].as_object() {
+        for v in m.values() {
+            if let Some(inner) = v.as_object() {
+                out.extend(inner.keys().cloned());
+            }
+        }
+    }
+    out
+}
+
 /// A program that can connect anywhere for anyone (by its file name).
 pub fn generic_tool(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -137,8 +156,24 @@ pub struct Rule {
     pub keep_first: bool,
 }
 
+/// A file or directory the kernel records (section 22): one `-w` line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watch {
+    pub name: String,
+    pub path: String,
+    /// auditctl -p letters, in the order r, w, a
+    pub perms: String,
+    /// line of the [[watch]] entry's path in the file
+    pub line: usize,
+}
+
+pub const MAX_WATCHES: usize = 256;
+/// The generated rule file (sorts after every module of this project: their rules match first).
+pub const WATCH_RULES: &str = "/etc/audit/rules.d/98-config-watch.rules";
+
 pub struct Config {
     pub rules: Vec<Rule>,
+    pub watches: Vec<Watch>,
     pub mode: Mode,
     by_eid: HashMap<i64, Vec<usize>>,
     /// Per EventID: the top-level records its rules read, plus SYSCALL (protected key) - all a decision needs.
@@ -338,20 +373,21 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
     let root: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         Problems::render(vec![syntax_problem(text, &e)])
     })?;
-    let mut t = Config { rules: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new() };
+    let mut t = Config { rules: Vec::new(), watches: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new() };
     if root.is_empty() {
         return Ok(t); // nothing but comments: no rules
     }
     let mut pr = Problems::new(text, doc.get_ref());
     for k in root.keys() {
-        if ["version", "mode", "exclude"].contains(&k.as_str()) {
+        if ["version", "mode", "exclude", "watch"].contains(&k.as_str()) {
             continue;
         }
         let msg = if k == "match" || k == "name" || k == "eventid" {
             format!("'{}' is outside any rule: write [[exclude]] first, then name, eventid and [exclude.match]{}", k,
                     if k == "match" { " (not [match])" } else { "" })
         } else {
-            format!("unknown key '{}' at the top{} (known: version, mode, exclude)", k, did_you_mean(k, &["version", "mode", "exclude"]))
+            format!("unknown key '{}' at the top{} (known: version, mode, exclude, watch)", k,
+                    did_you_mean(k, &["version", "mode", "exclude", "watch"]))
         };
         pr.add(&keys(&[k]), msg);
     }
@@ -404,6 +440,7 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
         warn_rule(&rule, &mut t.warnings);
         t.rules.push(rule);
     }
+    t.watches = parse_watches(&root, &mut pr, &mut t.warnings);
     if !pr.list.is_empty() {
         return Err(Problems::render(pr.list));
     }
@@ -412,6 +449,218 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
     t.warnings.truncate(MAX_WARNINGS);
     t.counts = vec![0; t.rules.len()];
     Ok(t)
+}
+
+/// The [[watch]] entries (section 22); problems go to `pr`, warnings that need no host to `warnings`.
+fn parse_watches(root: &toml::Table, pr: &mut Problems, warnings: &mut Vec<String>) -> Vec<Watch> {
+    let empty = Vec::new();
+    let list = match root.get("watch") {
+        None => &empty,
+        Some(toml::Value::Array(a)) => a,
+        Some(_) => {
+            pr.add(&keys(&["watch"]), "start each watch with a [[watch]] line (two brackets), then name, path and \
+                                       access".into());
+            &empty
+        }
+    };
+    if list.len() > MAX_WATCHES {
+        pr.add(&keys(&["watch"]), format!("{} watches; at most {}", list.len(), MAX_WATCHES));
+    }
+    let project = project_keys();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, w) in list.iter().enumerate().take(MAX_WATCHES) {
+        let n = i + 1;
+        let base = keys(&["watch", &i.to_string()]);
+        let before = pr.list.len();
+        let Some(tb) = w.as_table() else {
+            pr.add(&base, format!("watch {} is not a table: start each watch with a [[watch]] line", n));
+            continue;
+        };
+        for k in tb.keys() {
+            if !["name", "path", "access"].contains(&k.as_str()) {
+                pr.add(&with(&base, k), format!("watch {}: unknown key '{}'{} (known: name, path, access)", n, k,
+                                                did_you_mean(k, &["name", "path", "access"])));
+            }
+        }
+        let name = match tb.get("name") {
+            Some(toml::Value::String(s)) if valid_name(s) => s.clone(),
+            Some(v) => {
+                pr.add(&with(&base, "name"), format!("watch {}: name {} must be 1 to 64 letters, digits, '_' or '-' in \
+                                                       quotes (it becomes the audit key)", n, v));
+                String::new()
+            }
+            None => {
+                pr.add(&base, format!("watch {}: 'name' is missing: give each watch a name, for example name = \
+                                       \"app-secrets\" (it becomes SYSCALL.key of its events)", n));
+                String::new()
+            }
+        };
+        let label = if name.is_empty() { format!("watch {}", n) } else { format!("watch '{}'", name) };
+        if !name.is_empty() {
+            let low = name.to_lowercase();
+            if low.starts_with("tactic_") || low.starts_with("auditd_modular") || project.contains(&name) {
+                pr.add(&with(&base, "name"), format!("{}: the name is a key of this project's rules (or starts like \
+                                                       one): events would get that detection's DET; choose another", label));
+            } else if let Some(first) = names.insert(name.clone(), n) {
+                pr.add(&with(&base, "name"), format!("{}: the name is already used by watch {}", label, first));
+            }
+        }
+        let path = match tb.get("path") {
+            Some(toml::Value::String(s)) => {
+                if let Err(e) = check_watch_path(s) {
+                    pr.add(&with(&base, "path"), format!("{}: path \"{}\" {}", label, s, e));
+                }
+                s.clone()
+            }
+            Some(v) => {
+                pr.add(&with(&base, "path"), format!("{}: path must be a text in quotes, not {}", label, v));
+                String::new()
+            }
+            None => {
+                pr.add(&base, format!("{}: 'path' is missing: the absolute path of a file or directory, for \
+                                       example path = \"/opt/app/config/secrets.yml\"", label));
+                String::new()
+            }
+        };
+        let mut perms = String::new();
+        match tb.get("access") {
+            Some(toml::Value::Array(a)) if !a.is_empty() => {
+                let mut seen = Vec::new();
+                for v in a {
+                    match v.as_str() {
+                        Some(x @ ("read" | "write" | "attr")) if !seen.contains(&x) => seen.push(x),
+                        Some(x @ ("read" | "write" | "attr")) => {
+                            pr.add(&with(&base, "access"), format!("{}: access \"{}\" is listed twice", label, x))
+                        }
+                        Some(x) => pr.add(&with(&base, "access"), format!("{}: access \"{}\" is not known{}; write any \
+                                    of \"read\", \"write\", \"attr\" (program starts are EventID 1 already)", label, x,
+                                    did_you_mean(x, &["read", "write", "attr"]))),
+                        None => pr.add(&with(&base, "access"), format!("{}: access values are texts in quotes, not {}",
+                                                                        label, v)),
+                    }
+                }
+                for (word, letter) in [("read", 'r'), ("write", 'w'), ("attr", 'a')] {
+                    if seen.contains(&word) {
+                        perms.push(letter);
+                    }
+                }
+            }
+            Some(toml::Value::String(s)) => pr.add(&with(&base, "access"), format!("{}: access must be a list: \
+                                                   access = [\"{}\"]", label, s)),
+            Some(_) => pr.add(&with(&base, "access"), format!("{}: access must be a non-empty list of \"read\", \
+                                                              \"write\", \"attr\"", label)),
+            None => pr.add(&base, format!("{}: 'access' is missing: for example access = [\"read\", \"write\"]", label)),
+        }
+        if pr.list.len() != before {
+            continue;
+        }
+        let line = pr.line(&with(&base, "path"));
+        // the shape of the path cannot tell a directory; a final "/" is refused, so only the host can (warnings)
+        if perms.contains('r') && is_busy_dir(&path) {
+            warnings.push(format!("line {}: {}: read access on {} records every read below it (many events per \
+                                   second on most hosts); watch the files you need, or check the volume with \
+                                   auditd-modular-capacity --top 60", line, label, path));
+        }
+        out.push(Watch { name, path, perms, line });
+    }
+    out
+}
+
+/// Directories whose files are read all the time: a read watch on them is a flood (section 22).
+fn is_busy_dir(p: &str) -> bool {
+    const BUSY: &[&str] = &["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/opt", "/var", "/var/lib",
+                            "/var/log", "/var/cache", "/home", "/root", "/tmp", "/var/tmp", "/srv", "/run", "/proc",
+                            "/sys", "/dev", "/usr/lib", "/usr/bin", "/usr/sbin", "/usr/share", "/usr/local"];
+    BUSY.contains(&p)
+}
+
+/// The form a watch path must have (section 22). Err: why not, and what to write.
+fn check_watch_path(p: &str) -> Result<(), String> {
+    if !p.starts_with('/') {
+        return Err("is not absolute: write the full path, starting with /".into());
+    }
+    if p == "/" {
+        return Err("is the top directory: the kernel refuses a watch on it (auditctl(8)); name a file or directory".into());
+    }
+    if p.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("holds a space or a control character: the audit rule line cannot hold it".into());
+    }
+    if p.ends_with('/') || p.contains("//") || p.split('/').any(|c| c == "." || c == "..") {
+        return Err("is not in plain form: no '.' or '..' parts, no '//', no final '/'".into());
+    }
+    if p.len() > 4000 {
+        return Err("is longer than 4 000 bytes".into());
+    }
+    Ok(())
+}
+
+impl Config {
+    /// The kernel rules of the watches (section 22): the content of WATCH_RULES, or None when there is no watch.
+    pub fn watch_rules(&self, source: &str) -> Option<String> {
+        if self.watches.is_empty() {
+            return None;
+        }
+        let mut s = format!("## 98-config-watch.rules - generated by deploy.sh --config from the [[watch]] entries of\n\
+                             ## {}; do not edit (docs/config.md section 22). Sorts after this project's modules: their\n\
+                             ## rules match first.\n", source);
+        for w in &self.watches {
+            s.push_str(&format!("-w {} -p {} -k {}\n", w.path, w.perms, w.name));
+        }
+        Some(s)
+    }
+
+    /// Warnings that depend on this host (section 22): missing path or directory, a directory read in full, a path a
+    /// project watch already covers. `rules_dir`: /etc/audit/rules.d. Each starts with "line N: ".
+    pub fn watch_host_warnings(&self, rules_dir: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut project: Vec<(String, String)> = Vec::new(); // (path, file)
+        if let Ok(rd) = std::fs::read_dir(rules_dir) {
+            let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for f in files {
+                let fname = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !fname.ends_with(".rules") || WATCH_RULES.ends_with(&fname) {
+                    continue;
+                }
+                if let Ok(text) = std::fs::read_to_string(&f) {
+                    for l in text.lines() {
+                        let mut it = l.split_whitespace();
+                        if it.next() == Some("-w") {
+                            if let Some(p) = it.next() {
+                                project.push((p.trim_end_matches('/').to_string(), fname.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for w in &self.watches {
+            let at = format!("line {}: watch '{}'", w.line, w.name);
+            let path = std::path::Path::new(&w.path);
+            match std::fs::metadata(path) {
+                Ok(m) if m.is_dir() && w.perms.contains('r') && !is_busy_dir(&w.path) => out.push(format!(
+                    "{}: {} is a directory: read access records every read below it; check the volume with \
+                     auditd-modular-capacity --top 60", at, w.path)),
+                Ok(_) => {}
+                Err(_) => match path.parent().map(|d| d.is_dir()) {
+                    Some(true) => out.push(format!("{}: {} does not exist on this host: the kernel records it once \
+                                                    it is created", at, w.path)),
+                    _ => out.push(format!("{}: the directory of {} does not exist on this host: the kernel refuses \
+                                           this watch, the line is skipped when the rules are loaded", at, w.path)),
+                },
+            }
+            for (p, f) in &project {
+                if *p == w.path || w.path.starts_with(&format!("{}/", p)) {
+                    out.push(format!("{}: {} is already watched by {} ({}): its events keep that rule's key", at,
+                                     w.path, f, p));
+                } else if p.starts_with(&format!("{}/", w.path)) {
+                    out.push(format!("{}: {} below it is watched by {}: its events keep that rule's key", at, p, f));
+                }
+            }
+        }
+        out
+    }
 }
 
 fn mode_of(v: &toml::Value, at: &str) -> Result<Mode, String> {
@@ -1150,6 +1399,76 @@ mod tests {
 
     fn ev(s: &str) -> Map<String, Value> {
         serde_json::from_str(s).unwrap()
+    }
+
+    fn watch(body: &str) -> Result<Config, String> {
+        parse(&format!("version = 1\n[[watch]]\n{}\n", body), &known())
+    }
+
+    #[test]
+    fn watches() {
+        let t = watch("name = \"app-secrets\"\npath = \"/opt/app/s.yml\"\naccess = [\"write\", \"read\"]").unwrap();
+        assert_eq!(t.watches[0].perms, "rw");
+        assert_eq!(t.watches[0].line, 4);
+        let r = t.watch_rules("/x.toml").unwrap();
+        assert!(r.ends_with("-w /opt/app/s.yml -p rw -k app-secrets\n"), "{}", r);
+        assert!(parse("version = 1\n", &known()).unwrap().watch_rules("/x").is_none());
+        // the form of the path
+        for (p, want) in [("opt/x", "not absolute"), ("/", "top directory"), ("/opt/../etc/shadow", "plain form"),
+                          ("/opt//x", "plain form"), ("/opt/x/", "plain form"), ("/opt/a b", "space"),
+                          ("/opt/./x", "plain form")] {
+            let e = watch(&format!("name = \"w\"\npath = \"{}\"\naccess = [\"read\"]", p)).err().unwrap();
+            assert!(e.contains(want), "{}: {}", p, e);
+        }
+        // names: the project's keys and prefix, twice, characters
+        for (nm, want) in [("tactic_cred_access", "key of this project"), ("fork_tracking", "key of this project"),
+                           ("auditd_modular_skip", "key of this project"), ("a b", "letters, digits")] {
+            let e = watch(&format!("name = \"{}\"\npath = \"/opt/x\"\naccess = [\"read\"]", nm)).err().unwrap();
+            assert!(e.contains(want), "{}: {}", nm, e);
+        }
+        let e = watch("name = \"w\"\npath = \"/opt/x\"\naccess = [\"read\"]\n[[watch]]\nname = \"w\"\npath = \"/opt/y\"\n\
+                       access = [\"read\"]").err().unwrap();
+        assert!(e.contains("already used by watch 1"), "{}", e);
+        // access
+        for (a, want) in [("[\"exec\"]", "not known"), ("[]", "non-empty"), ("\"read\"", "must be a list"),
+                          ("[\"read\", \"read\"]", "twice"), ("[\"reed\"]", "did you mean 'read'")] {
+            let e = watch(&format!("name = \"w\"\npath = \"/opt/x\"\naccess = {}", a)).err().unwrap();
+            assert!(e.contains(want), "{}: {}", a, e);
+        }
+        let e = watch("name = \"w\"\npath = \"/opt/x\"\naccess = [\"read\"]\nkeys = 1").err().unwrap();
+        assert!(e.contains("unknown key 'keys'"), "{}", e);
+        let e = parse("version = 1\n[watch]\nname = \"w\"\n", &known()).err().unwrap();
+        assert!(e.contains("[[watch]]"), "{}", e);
+        // a read watch on a busy directory warns; a write watch on it does not
+        assert!(watch("name = \"w\"\npath = \"/etc\"\naccess = [\"read\"]").unwrap().warnings[0].contains("every read"));
+        assert!(watch("name = \"w\"\npath = \"/etc\"\naccess = [\"write\"]").unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn watch_host() {
+        let d = std::env::temp_dir().join(format!("amw-{}", std::process::id()));
+        let rd = d.join("rules.d");
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(rd.join("40-x.rules"), "-w /etc/shadow -p rwa -k tactic_cred_access\n-w /opt/app/keys/ -p wa -k k\n").unwrap();
+        std::fs::write(rd.join("98-config-watch.rules"), "-w /opt/app/s.yml -p r -k mine\n").unwrap();
+        let f = d.join("exists");
+        std::fs::write(&f, "x").unwrap();
+        let t = parse(&format!("version = 1\n[[watch]]\nname = \"a\"\npath = \"{}\"\naccess = [\"read\"]\n\
+                                [[watch]]\nname = \"b\"\npath = \"/etc/shadow\"\naccess = [\"read\"]\n\
+                                [[watch]]\nname = \"c\"\npath = \"/opt/app\"\naccess = [\"write\"]\n\
+                                [[watch]]\nname = \"d\"\npath = \"{}/no/such/file\"\naccess = [\"write\"]\n\
+                                [[watch]]\nname = \"e\"\npath = \"{}/new-file\"\naccess = [\"write\"]\n",
+                               f.display(), d.display(), d.display()), &known()).unwrap();
+        let w = t.watch_host_warnings(rd.to_str().unwrap());
+        let all = w.join("\n");
+        assert!(!all.contains("watch 'a'"), "{}", all);
+        assert!(all.contains("watch 'b': /etc/shadow is already watched by 40-x.rules"), "{}", all);
+        assert!(all.contains("watch 'c': /opt/app/keys below it is watched by 40-x.rules"), "{}", all);
+        assert!(all.contains("watch 'd': the directory of"), "{}", all);
+        assert!(all.contains("watch 'e':") && all.contains("does not exist on this host: the kernel records it once"), "{}", all);
+        // the generated file itself is not a project watch
+        assert!(!all.contains("98-config-watch"), "{}", all);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn one(rule: &str) -> Config {

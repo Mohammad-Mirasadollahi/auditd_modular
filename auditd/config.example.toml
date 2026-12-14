@@ -360,3 +360,15 @@ eventid = [3, 125]
 # [exclude.match]
 # "SYSCALL.exe" = { regex = '^/usr/lib/jvm/[^/]+/bin/java$' }
 # "SYSCALL.UID" = { in = ["tomcat", "jetty"] }
+
+# ============================================================================================================
+# More files for the kernel to record (docs/config.md section 22). Each [[watch]] becomes one kernel rule,
+# "-w PATH -p PERMS -k NAME", in /etc/audit/rules.d/98-config-watch.rules, after this project's own rules (theirs
+# match first). Unlike [[exclude]], it costs nothing for the other files. Apply with deploy.sh --config --apply
+# (it loads the rule; a reload of the enricher does not). The events: EventID from the syscall (read 106, write 11,
+# delete 26, rename 100), SYSCALL.key = the name.
+#
+# [[watch]]
+# name = "app-secrets"
+# path = "/opt/app/config/secrets.yml"
+# access = ["read", "write"]          # any of "read", "write", "attr"

@@ -458,6 +458,10 @@ def step_shipped(d, inp):
         e = json.loads(json.dumps(tpl))
         e["ID"] = "1999999999.%03d:%d" % (len(cases), 900000 + len(cases))
         sc = e["SYSCALL"]
+        # a program no shipped rule trusts, from a login session: the template is whatever connect came first in the
+        # log (on the lab once a service a builtin-net-* rule drops), the cases below set what they test
+        sc.update({"exe": "/usr/local/bin/acc-client", "comm": "acc-client", "AUID": "root", "auid": 0,
+                   "UID": "root", "uid": 0})
         sc["PID"] = {"EVENT_ID": e["ID"] if first else "1999999998.000:1", "comm": sc.get("comm"), "exe": sc.get("exe"), "pid": sc.get("pid")}
         for k, v in kw.get("sc", {}).items():
             if v is None:

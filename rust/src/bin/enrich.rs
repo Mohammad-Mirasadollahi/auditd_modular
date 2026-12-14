@@ -1450,6 +1450,7 @@ struct Args {
     classify: bool,
     config: String,
     config_check: Option<String>,
+    watch_rules: Option<String>,
     dry_run: Option<String>,
     samples: usize,
     explain: bool,
@@ -1461,12 +1462,14 @@ fn parse_args() -> Args {
                        state: "/var/lib/auditd-modular-enrich/state.json".into(), size: 50_000_000, generations: 10,
                        cache_entries: 100_000, cache_mb: 128, state_entries: 20_000, proc_max_age: 10.0, once: false,
                        slow: false, classify: false, config: config::DEFAULT_PATH.into(), config_check: None,
+                       watch_rules: None,
                        dry_run: None, samples: 3, explain: false, rule: false };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let usage = "usage: auditd-modular-enrich [--input F] [--output F] [--state F] [--size N] [--generations N] \
                  [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify] \
                  [--config FILE|none]\n       auditd-modular-enrich --config-check [FILE]\n       \
+                 auditd-modular-enrich --config-watch-rules [FILE]\n       \
                  auditd-modular-enrich --config-dry-run FILE --input LOG [--samples N]\n       \
                  auditd-modular-enrich --explain [--rule]   (event lines on stdin)";
     while i < v.len() {
@@ -1507,6 +1510,16 @@ fn parse_args() -> Args {
             "--config-check" => {
                 // the file is optional: the next argument, unless it is another option
                 a.config_check = Some(match &inline {
+                    Some(x) => x.clone(),
+                    None if v.get(i + 1).is_some_and(|x| !x.starts_with("--")) => {
+                        i += 1;
+                        v[i].clone()
+                    }
+                    None => config::DEFAULT_PATH.into(),
+                })
+            }
+            "--config-watch-rules" => {
+                a.watch_rules = Some(match &inline {
                     Some(x) => x.clone(),
                     None if v.get(i + 1).is_some_and(|x| !x.starts_with("--")) => {
                         i += 1;
@@ -1612,7 +1625,8 @@ fn load_config(path: &str, known: &HashSet<i64>, prev: Option<Config>, once: boo
             None
         }
         Ok(Some(t)) => {
-            config_msg(once, &format!("INFO config_loaded rules={} mode={} file={}", t.rules.len(), t.mode.name(), path));
+            config_msg(once, &format!("INFO config_loaded rules={} mode={} watches={} file={}", t.rules.len(), t.mode.name(),
+                                      t.watches.len(), path));
             for w in &t.warnings {
                 config_msg(once, &format!("WARN config_warning file={} text={}", path, free(w)));
             }
@@ -1669,6 +1683,24 @@ fn head_records(v: &[u8], recs: &[String]) -> Option<Map<String, Value>> {
     Some(ev)
 }
 
+/// --config-watch-rules [FILE]: the kernel rules of the file's [[watch]] entries (docs/config.md section 22), for
+/// deploy.sh; nothing when there is none; exit 1 when the file has problems.
+fn watch_rules_mode(path: &str) -> ! {
+    match config::load(path, &known_eventids()) {
+        Ok(None) => std::process::exit(0),
+        Ok(Some(t)) => {
+            if let Some(r) = t.watch_rules(path) {
+                print!("{}", r);
+            }
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("{} has problems (--config-check {}):\n{}", path, path, e);
+            std::process::exit(1)
+        }
+    }
+}
+
 /// --config-check [FILE]
 fn config_check_mode(path: &str) -> ! {
     match config::load(path, &known_eventids()) {
@@ -1677,10 +1709,12 @@ fn config_check_mode(path: &str) -> ! {
             std::process::exit(0)
         }
         Ok(Some(t)) => {
-            print_problems(path, &t.warnings.join("\n"), "WARN: ");
+            let mut w = t.warnings.clone();
+            w.extend(t.watch_host_warnings("/etc/audit/rules.d"));
+            print_problems(path, &w.join("\n"), "WARN: ");
             let test = t.rules.iter().filter(|r| r.mode == config::Mode::Test).count();
-            println!("OK: {}: {} rules ({} drop, {} test), {} warnings", path, t.rules.len(), t.rules.len() - test, test,
-                     t.warnings.len());
+            println!("OK: {}: {} rules ({} drop, {} test), {} watches, {} warnings", path, t.rules.len(),
+                     t.rules.len() - test, test, t.watches.len(), w.len());
             std::process::exit(0)
         }
         Err(e) => {
@@ -1782,6 +1816,9 @@ fn main() {
     let a = parse_args();
     if a.classify {
         return classify_mode();
+    }
+    if let Some(p) = &a.watch_rules {
+        watch_rules_mode(p);
     }
     if let Some(p) = &a.config_check {
         config_check_mode(p);

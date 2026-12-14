@@ -42,8 +42,9 @@
 #   --config         the config file /etc/auditd-modular/config.toml (docs/config.md): installs the example
 #                    (auditd/config.example.toml, every rule commented out) when the file does not exist, never
 #                    overwrites it; checks it (auditd-modular-enrich --config-check) and reloads the enricher only when
-#                    the check passes. Alone (no other option), it does only this and records the integrity baseline:
-#                    no rule module is installed or loaded.
+#                    the check passes. Its [[watch]] entries become 98-config-watch.rules (docs/config.md section 22),
+#                    loaded with the skip rule regenerated. Alone (no other option), it does only this (and the
+#                    DET-081 watches) and records the integrity baseline: no rule module is installed.
 #   --procwatch      install the process watcher (auditd-modular-procwatch, service of the same name): writes
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
@@ -153,16 +154,57 @@ nf_gen() {  # 49-network-trusted.rules for this host's mode, to stdout (notes on
   else "$BIN/auditd-modular-net-filter" --shipped "$REPO/auditd/network-trusted.conf"; fi
 }
 
+# ---- watches of the config file (docs/config.md section 22) and loading the rules
+WATCHF=/etc/audit/rules.d/98-config-watch.rules
+RULES_CHANGED=0
+watch_step() {  # the [[watch]] entries -> $WATCHF; removed when there is none
+  echo "== Watches of the config file ($WATCHF)"
+  tmp=$(mktemp)
+  if [ -f "$CFGF" ] && ! "$BIN/auditd-modular-enrich" --config-watch-rules "$CFGF" > "$tmp"; then
+    rm -f "$tmp"; echo "ERROR: $WATCHF not regenerated (above)" >&2; return 1
+  fi
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    if [ ! -f "$WATCHF" ]; then echo "none"; return 0; fi
+    echo "remove: $WATCHF (no [[watch]] in $CFGF)"
+    if [ "$APPLY" -eq 1 ]; then mkdir -p "$BACKUP"; mv "$WATCHF" "$BACKUP/"; RULES_CHANGED=1; fi
+    return 0
+  fi
+  if [ -f "$WATCHF" ] && cmp -s "$tmp" "$WATCHF"; then rm -f "$tmp"; echo "unchanged: $WATCHF"; return 0; fi
+  echo "install: $WATCHF ($(grep -c '^-w ' "$tmp") watches)"
+  if [ "$APPLY" -eq 1 ]; then
+    mkdir -p "$BACKUP"; [ -f "$WATCHF" ] && cp -p "$WATCHF" "$BACKUP/"
+    install -m 0640 "$tmp" "$WATCHF"; RULES_CHANGED=1
+  else grep -- '^-w ' "$tmp" | sed 's/^/DRY-RUN:   /'; fi
+  rm -f "$tmp"
+}
+load_quiet() {  # augenrules --load; its errors shown, auditctl's note on every -w line ("Old style ...") not
+  rc=0; out=$(augenrules --load 2>&1) || rc=$?
+  printf '%s\n' "$out" | grep -v -e '^Old style watch rules are slower' -e '^No rules' -e '^$' -e '^enabled ' \
+    -e '^failure ' -e '^pid ' -e '^rate_limit ' -e '^backlog' -e '^lost ' -e '^loginuid_immutable ' >&2 || true
+  [ "$rc" -eq 0 ] || echo "ERROR: augenrules reported a failure (above): the other rules are loaded" >&2
+}
+load_rules() {  # rules.d, then the skip rule and the read gate from the rules loaded (a new read watch needs it)
+  load_quiet
+  install -m 0700 "$REPO/scripts/gen-skip-rules.sh" /usr/local/sbin/auditd-modular-skip-rules
+  if [ "$(/usr/local/sbin/auditd-modular-skip-rules --apply)" = changed ]; then
+    echo "skip rule and read gate regenerated: loading again"
+    load_quiet
+  fi
+  /usr/local/sbin/auditd-modular-skip-rules --check || true
+}
+
 # ---- config file (docs/config.md)
 CFGF=/etc/auditd-modular/config.toml
 # sha256 of the files earlier versions shipped: such a file was never edited, so it is updated (docs/config.md)
-CFGF_SHIPPED=""   # none yet
+# 8d893f1 (first config.toml)
+CFGF_SHIPPED="d65ebf018b3d18da22dcb8f43f4fc4a913756a514c3cadfbe82f07fc8b6b568b"
 config_step() {
   echo "== Config file ($CFGF, docs/config.md)"
   if [ -f "$CFGF" ] && cmp -s "$CFGF" "$REPO/auditd/config.example.toml"; then
     echo "unchanged: $CFGF (as shipped)"
   elif [ -f "$CFGF" ] && echo "$CFGF_SHIPPED" | grep -qx "$(sha256sum "$CFGF" | cut -d' ' -f1)"; then
-    echo "update: $CFGF (left as an earlier version shipped it: the shipped filters are now rules of this file)"
+    echo "update: $CFGF (left as an earlier version shipped it, never edited: replaced by this version's example; the old one is in the backup)"
     run mkdir -p "$BACKUP"; run cp -p "$CFGF" "$BACKUP/"
     run install -m 0640 "$REPO/auditd/config.example.toml" "$CFGF"
   elif [ -f "$CFGF" ]; then
@@ -205,14 +247,16 @@ net_watch_step() {  # with the enricher: the DET-081 watches follow the config f
   echo "install: $NETF (DET-081 watches of the programs the config file trusts)"
   if [ "$APPLY" -eq 1 ]; then
     mkdir -p "$BACKUP"; [ -f "$NETF" ] && cp -p "$NETF" "$BACKUP/"
-    install -m 0640 "$tmp" "$NETF"; rm -f "$tmp"
-    augenrules --load >/dev/null || echo "ERROR: augenrules reported a failure: augenrules --load" >&2
-  else rm -f "$tmp"; echo "DRY-RUN: augenrules --load"; fi
+    install -m 0640 "$tmp" "$NETF"; rm -f "$tmp"; RULES_CHANGED=1
+  else rm -f "$tmp"; fi
 }
 if [ "$DO_CFG" -eq 1 ] && [ "$OTHER" -eq 0 ]; then
   # --config alone: the file and the watches of the programs it trusts; no rule module
   rc=0; config_step || rc=1
   [ "$rc" -eq 0 ] && { net_watch_step || rc=1; }
+  [ "$rc" -eq 0 ] && { watch_step || rc=1; }
+  if [ "$RULES_CHANGED" -eq 1 ]; then load_rules
+  elif [ "$APPLY" -ne 1 ]; then echo "DRY-RUN: augenrules --load and the skip rule, if a rule file changes"; fi
   if [ "$rc" -eq 0 ] && [ -x /usr/local/sbin/auditd-modular-integrity ]; then
     run /usr/local/sbin/auditd-modular-integrity --baseline
   fi
@@ -329,7 +373,7 @@ if [ "$DO_ENRICH" -eq 1 ]; then
   run systemctl restart auditd-modular-enrich.service
 fi
 
-if [ "$DO_CFG" -eq 1 ]; then config_step || true; fi
+if [ "$DO_CFG" -eq 1 ]; then config_step && watch_step || true; fi
 
 if [ -n "$CEILING" ]; then
   echo "== Ceiling of this host: $CEILING events/s (/etc/auditd-modular/capacity.conf)"
