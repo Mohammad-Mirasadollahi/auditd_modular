@@ -1,12 +1,14 @@
 //! Shared helpers of the Auditd-Modular daemons: the kernel audit netlink socket (status and USER records),
-//! signal flags, local time formatting and Laurel's text encoding.
+//! signal flags, local time formatting, Laurel's text encoding and the tuning file (module `tuning`).
 //!
 //! Sources: linux/audit.h (AUDIT_GET, AUDIT_USER, struct audit_status)
 //!          https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h
 //!          netlink(7) https://man7.org/linux/man-pages/man7/netlink.7.html
 
 use std::io;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+pub mod tuning;
 
 pub const NETLINK_AUDIT: i32 = 9;
 pub const AUDIT_GET: u16 = 1000;
@@ -138,6 +140,34 @@ pub fn install_signals() {
         libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
+}
+
+static RELOAD: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_reload(_sig: libc::c_int) {
+    RELOAD.store(true, Ordering::SeqCst);
+}
+
+/// SIGHUP sets a reload flag (read and cleared with `take_reload`) instead of being ignored. Call after
+/// `install_signals`. No SA_RESTART, so a blocking read or sleep returns early.
+pub fn install_reload_signal() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_reload as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut());
+    }
+}
+
+/// True once after each SIGHUP.
+pub fn take_reload() -> bool {
+    RELOAD.swap(false, Ordering::SeqCst)
+}
+
+/// Is a SIGHUP waiting (without clearing it)?
+pub fn reload_pending() -> bool {
+    RELOAD.load(Ordering::SeqCst)
 }
 
 /// Text as Laurel v0.8.2 writes the strings it decodes (exe, comm, cwd, path names, ARGV, PROCTITLE): `%` as

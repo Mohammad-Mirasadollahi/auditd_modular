@@ -35,15 +35,19 @@
 //!         /var/log/auditd-modular/audit.log, rotated by size like Laurel's log). The SIEM reads this file.
 //! State:  read position (state.json) and recent command lines (state.json.argv) in
 //!         /var/lib/auditd-modular-enrich, same format as the Python version.
+//! Tuning: events the tuning file (/etc/auditd-modular/tuning.toml, docs/tuning.md) excludes are dropped (or, in
+//!         test mode, marked with EVENT.TuningTest) after enrichment; SIGHUP reloads the file.
 //!
 //! Sources: laurel(8) v0.8.2 https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md
 //!          proc(5) /proc/pid/cmdline, /proc/pid/comm https://man7.org/linux/man-pages/man5/proc.5.html
 //!          Sysmon Event ID 1 ParentCommandLine https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
 
-use auditd_modular::{audit_user, install_signals, laurel_decode, laurel_encode, now_s, sleep_s, stop_signal};
+use auditd_modular::tuning::{self, Decision, Tuning};
+use auditd_modular::{audit_user, install_reload_signal, install_signals, laurel_decode, laurel_encode, now_s,
+                     reload_pending, sleep_s, stop_signal, take_reload};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -78,6 +82,7 @@ type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
 const SAVE_EVERY: f64 = 30.0; // read position (a few bytes)
 const ARGV_SAVE_EVERY: f64 = 300.0; // command lines: only when changed
 const POLL: f64 = 0.2;
+const TUNING_REPORT_EVERY: f64 = 3600.0; // tuning counters (docs/tuning.md section 9)
 const TABLES: &str = include_str!("../../tables.json");
 
 // ------------------------------------------------------------------ JSON as Python's json.dumps writes it
@@ -1443,17 +1448,27 @@ struct Args {
     once: bool,
     slow: bool,
     classify: bool,
+    tuning: String,
+    tuning_check: Option<String>,
+    dry_run: Option<String>,
+    samples: usize,
+    explain: bool,
+    rule: bool,
 }
 
 fn parse_args() -> Args {
     let mut a = Args { input: "/var/log/laurel/audit.log".into(), output: "/var/log/auditd-modular/audit.log".into(),
                        state: "/var/lib/auditd-modular-enrich/state.json".into(), size: 50_000_000, generations: 10,
                        cache_entries: 100_000, cache_mb: 128, state_entries: 20_000, proc_max_age: 10.0, once: false,
-                       slow: false, classify: false };
+                       slow: false, classify: false, tuning: tuning::DEFAULT_PATH.into(), tuning_check: None,
+                       dry_run: None, samples: 3, explain: false, rule: false };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let usage = "usage: auditd-modular-enrich [--input F] [--output F] [--state F] [--size N] [--generations N] \
-                 [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify]";
+                 [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify] \
+                 [--tuning FILE|none]\n       auditd-modular-enrich --tuning-check [FILE]\n       \
+                 auditd-modular-enrich --tuning-dry-run FILE --input LOG [--samples N]\n       \
+                 auditd-modular-enrich --explain [--rule]   (event lines on stdin)";
     while i < v.len() {
         let (k, inline) = match v[i].split_once('=') {
             Some((k, x)) if k.starts_with("--") => (k.to_string(), Some(x.to_string())),
@@ -1488,6 +1503,22 @@ fn parse_args() -> Args {
             "--once" => a.once = true,
             "--slow" => a.slow = true,
             "--classify" => a.classify = true,
+            "--tuning" => a.tuning = val(),
+            "--tuning-check" => {
+                // the file is optional: the next argument, unless it is another option
+                a.tuning_check = Some(match &inline {
+                    Some(x) => x.clone(),
+                    None if v.get(i + 1).is_some_and(|x| !x.starts_with("--")) => {
+                        i += 1;
+                        v[i].clone()
+                    }
+                    None => tuning::DEFAULT_PATH.into(),
+                })
+            }
+            "--tuning-dry-run" => a.dry_run = Some(val()),
+            "--samples" => a.samples = num(val()) as usize,
+            "--explain" => a.explain = true,
+            "--rule" => a.rule = true,
             "-h" | "--help" => {
                 println!("{}", usage);
                 std::process::exit(0)
@@ -1537,13 +1568,229 @@ fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// The EventIDs of docs/event-ids.md (rust/tables.json).
+fn known_eventids() -> HashSet<i64> {
+    load_tables().names.keys().copied().collect()
+}
+
+/// Free text inside a USER record: Laurel may split " key=value" tokens into fields (docs/tuning.md section 4).
+fn free(s: &str) -> String {
+    s.replace('=', ":").replace('\n', " | ")
+}
+
+/// Problems or warnings of a tuning file, one per line, each followed by the text of the line it names.
+fn print_problems(path: &str, list: &str, tag: &str) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    for p in list.lines() {
+        println!("{}{}", tag, p);
+        let n = p.strip_prefix("line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<usize>().ok());
+        if let Some(src) = n.and_then(|n| lines.get(n.wrapping_sub(1))) {
+            println!("    {:>4} | {}", n.unwrap_or(0), src.trim_end_matches('\r'));
+        }
+    }
+}
+
+/// Tuning messages: an audit record (EventID 143) in the service, stderr only in --once runs (tests, tools).
+fn tuning_msg(once: bool, text: &str) {
+    if once {
+        eprintln!("auditd-modular-enrich {}", text);
+    } else {
+        alert(text);
+    }
+}
+
+/// Loads the tuning file. A file that cannot be used keeps `prev` (the rules in use) and is reported.
+fn load_tuning(path: &str, known: &HashSet<i64>, prev: Option<Tuning>, once: bool) -> Option<Tuning> {
+    if path == "none" {
+        return None;
+    }
+    match tuning::load(path, known) {
+        Ok(None) => {
+            eprintln!("enrich: no tuning file {}: nothing is filtered", path);
+            None
+        }
+        Ok(Some(t)) => {
+            tuning_msg(once, &format!("INFO tuning_loaded rules={} mode={} file={}", t.rules.len(), t.mode.name(), path));
+            for w in &t.warnings {
+                tuning_msg(once, &format!("WARN tuning_warning file={} text={}", path, free(w)));
+            }
+            Some(t)
+        }
+        Err(e) => {
+            let kept = match &prev {
+                Some(t) => format!("the {} rules loaded before stay in use", t.rules.len()),
+                None => "nothing is filtered".into(),
+            };
+            tuning_msg(once, &format!("ALERT tuning_invalid file={} kept={} error={}", path, free(&kept), free(&e)));
+            prev
+        }
+    }
+}
+
+fn tuning_report(t: &mut Option<Tuning>, once: bool) {
+    if let Some(r) = t.as_mut().and_then(|t| t.take_report()) {
+        tuning_msg(once, &format!("INFO tuning_stats {}", r));
+    }
+}
+
+/// EventID of a fast-path line: from the EVENT fragment the enricher put right after ID.
+fn line_eventid(ln: &[u8]) -> Option<i64> {
+    const K: &[u8] = b"\"EVENT\":{\"EventID\":";
+    let at = memfind(ln, K)? + K.len();
+    let digits = ln[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+    std::str::from_utf8(&ln[at..at + digits]).ok()?.parse().ok()
+}
+
+/// Fast path: when the rules read only EVENT and SYSCALL, decode just those two objects where they are: right
+/// after ID come the EVENT fragment and then SYSCALL, the first record of the line (enrich_line takes only such
+/// lines). Exec lines are long; this reads a small part of them. None: other records needed, or not that shape.
+fn head_records(v: &[u8], recs: &[String]) -> Option<Map<String, Value>> {
+    if !recs.iter().all(|r| r == "SYSCALL" || r == "EVENT") {
+        return None;
+    }
+    let mut ev = Map::new();
+    for (name, key) in [("EVENT", &b",\"EVENT\":"[..]), ("SYSCALL", &b",\"SYSCALL\":"[..])] {
+        let at = memfind(v, key)? + key.len();
+        // the first value only (an object ends itself; what follows is not read)
+        let val = serde_json::Deserializer::from_slice(&v[at..]).into_iter::<Value>().next()?.ok()?;
+        if !val.is_object() {
+            return None;
+        }
+        ev.insert(name.into(), val);
+    }
+    Some(ev)
+}
+
+/// --tuning-check [FILE]
+fn tuning_check_mode(path: &str) -> ! {
+    match tuning::load(path, &known_eventids()) {
+        Ok(None) => {
+            println!("no file {}: nothing is filtered", path);
+            std::process::exit(0)
+        }
+        Ok(Some(t)) => {
+            print_problems(path, &t.warnings.join("\n"), "WARN: ");
+            let test = t.rules.iter().filter(|r| r.mode == tuning::Mode::Test).count();
+            println!("OK: {}: {} rules ({} drop, {} test), {} warnings", path, t.rules.len(), t.rules.len() - test, test,
+                     t.warnings.len());
+            std::process::exit(0)
+        }
+        Err(e) => {
+            let n = e.lines().filter(|l| !l.starts_with("... and")).count();
+            println!("ERROR: {}: {} problem{}; the file is not used (the enricher keeps the rules it has):", path, n,
+                     if n == 1 { "" } else { "s" });
+            print_problems(path, &e, "ERROR: ");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// --tuning-dry-run FILE --input LOG: what the file would do to a final log; writes nothing.
+fn dry_run_mode(path: &str, input: &str, samples: usize) -> ! {
+    let t = match tuning::load(path, &known_eventids()) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            println!("ERROR: no file {}", path);
+            std::process::exit(1)
+        }
+        Err(e) => {
+            println!("ERROR: {}: the file has problems (--tuning-check {}):", path, path);
+            print_problems(path, &e, "ERROR: ");
+            std::process::exit(1)
+        }
+    };
+    let f = File::open(input).unwrap_or_else(|e| {
+        println!("ERROR: cannot read {}: {}", input, e);
+        std::process::exit(1)
+    });
+    let n = t.rules.len();
+    let (mut hit, mut prot) = (vec![0u64; n], vec![0u64; n]);
+    let mut ex: Vec<Vec<String>> = vec![Vec::new(); n];
+    let mut total = 0u64;
+    for ln in BufReader::new(f).split(b'\n').map_while(Result::ok) {
+        let ev = match serde_json::from_slice::<Value>(&ln) {
+            Ok(Value::Object(ev)) => ev,
+            _ => continue,
+        };
+        total += 1;
+        let eid = match tuning::event_id(&ev) {
+            Some(e) => e,
+            None => continue,
+        };
+        match t.decide(eid, &ev) {
+            Decision::Drop(i) | Decision::Mark(i) => {
+                hit[i] += 1;
+                if ex[i].len() < samples {
+                    let s = String::from_utf8_lossy(&ln);
+                    ex[i].push(s.chars().take(400).collect());
+                }
+            }
+            Decision::Protected(i) => prot[i] += 1,
+            Decision::Keep => {}
+        }
+    }
+    let pct = |x: u64| if total == 0 { 0.0 } else { 100.0 * x as f64 / total as f64 };
+    println!("{} on {}: {} events", path, input, total);
+    for (i, r) in t.rules.iter().enumerate() {
+        let verb = if r.mode == tuning::Mode::Drop { "drops" } else { "marks (test)" };
+        println!("rule {}: {} {} events ({:.2} %)", r.name, verb, hit[i], pct(hit[i]));
+        for e in &ex[i] {
+            println!("    {}", e);
+        }
+        if prot[i] > 0 {
+            println!("    and matches {} protected events, which are kept", prot[i]);
+        }
+    }
+    let all: u64 = hit.iter().sum();
+    println!("all rules: {} events ({:.2} %)", all, pct(all));
+    std::process::exit(0)
+}
+
+/// --explain [--rule]: event lines on stdin.
+fn explain_mode(rule: bool) {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for ln in stdin.lock().lines().map_while(Result::ok) {
+        let ev = match serde_json::from_str::<Value>(&ln) {
+            Ok(Value::Object(ev)) => ev,
+            _ => {
+                let _ = writeln!(out, "# not a JSON event");
+                continue;
+            }
+        };
+        let text = if rule {
+            tuning::rule_from(&ev).unwrap_or_else(|| "# no EVENT.EventID: not an event of the enricher's log\n".into())
+        } else {
+            let mut s = String::new();
+            tuning::explain(&ev, &mut s);
+            s
+        };
+        let _ = writeln!(out, "{}", text);
+    }
+}
+
 fn main() {
     // Our process name starts with "auditd-modular-": a "pkill -HUP auditd" without -x must not kill us
     let a = parse_args();
     if a.classify {
         return classify_mode();
     }
+    if let Some(p) = &a.tuning_check {
+        tuning_check_mode(p);
+    }
+    if let Some(p) = &a.dry_run {
+        dry_run_mode(p, &a.input, a.samples);
+    }
+    if a.explain {
+        return explain_mode(a.rule);
+    }
     install_signals();
+    install_reload_signal();
+    let known = known_eventids();
+    let mut tun = load_tuning(&a.tuning, &known, None, a.once);
+    let mut last_report = Instant::now();
     let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
     let argv_file = format!("{}.argv", a.state);
     let (mut ino, mut offset): (Option<u64>, u64) = (None, 0);
@@ -1632,6 +1879,8 @@ fn main() {
         }
     };
     let mut line_out = Vec::with_capacity(1 << 16);
+    // tuning: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
+    let mut tstat = [0u64; 4];
     loop {
         let mut n = 0u64;
         let slow = a.slow;
@@ -1640,14 +1889,60 @@ fn main() {
             n += 1;
             let res = if slow { Res::Slow } else { en.enrich_line(ln) };
             line_out.clear();
+            // tuning decision after enrichment (docs/tuning.md section 2); Keep = write line_out as it is
+            let mut decision = Decision::Keep;
             match res {
-                Res::Unchanged => line_out.extend_from_slice(ln),
-                Res::New(v) => line_out.extend_from_slice(&v),
+                Res::Unchanged => line_out.extend_from_slice(ln), // not an event: never filtered
+                Res::New(v) => {
+                    let mut done = false;
+                    if let Some(t) = &tun {
+                        // fast path: EventID from the fragment, then the literal pre-check, then a parse
+                        if let Some(eid) = line_eventid(&v).filter(|&e| t.covers(e) && t.may_match(e, &v)) {
+                            tstat[0] += 1;
+                            // only the records the rules read are decoded (exec lines are long); a key repeated
+                            // in the line counts with its last value, as in a full parse
+                            let part = head_records(&v, t.records(eid)).or_else(|| {
+                                serde_json::from_slice::<HashMap<String, &serde_json::value::RawValue>>(&v).ok()
+                                .and_then(|recs| {
+                                    let mut ev = Map::new();
+                                    for r in t.records(eid) {
+                                        if let Some(raw) = recs.get(r.as_str()) {
+                                            ev.insert(r.clone(), serde_json::from_str::<Value>(raw.get()).ok()?);
+                                        }
+                                    }
+                                    Some(ev)
+                                })
+                            });
+                            if let Some(ev) = part {
+                                decision = t.decide(eid, &ev);
+                            }
+                            if let Decision::Mark(i) = decision {
+                                if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(&v) {
+                                    tuning::mark(&mut ev, &t.rules[i].name);
+                                    js_val(&mut line_out, &Value::Object(ev));
+                                    done = true;
+                                }
+                            }
+                        }
+                    }
+                    if !done {
+                        line_out.extend_from_slice(&v);
+                    }
+                }
                 Res::Slow => {
                     *en.stats.entry("slow".into()).or_insert(0) += 1;
                     match serde_json::from_slice::<Value>(ln) {
                         Ok(Value::Object(mut ev)) => {
-                            if en.enrich(&mut ev) {
+                            let changed = en.enrich(&mut ev);
+                            if let Some(t) = &tun {
+                                if let Some(eid) = tuning::event_id(&ev).filter(|&e| t.covers(e)) {
+                                    decision = t.decide(eid, &ev);
+                                }
+                            }
+                            if let (Decision::Mark(i), Some(t)) = (&decision, &tun) {
+                                tuning::mark(&mut ev, &t.rules[*i].name);
+                                js_val(&mut line_out, &Value::Object(ev))
+                            } else if changed {
                                 js_val(&mut line_out, &Value::Object(ev))
                             } else {
                                 line_out.extend_from_slice(ln)
@@ -1657,12 +1952,23 @@ fn main() {
                     }
                 }
             }
-            line_out.push(b'\n');
-            if let Err(e) = out.write(&line_out) {
-                werr = Some(e);
-                return false;
+            match decision {
+                Decision::Keep => {}
+                Decision::Drop(_) => tstat[1] += 1,
+                Decision::Mark(_) => tstat[2] += 1,
+                Decision::Protected(_) => tstat[3] += 1,
             }
-            stop_signal() == 0
+            if let Some(t) = tun.as_mut() {
+                t.count(&decision);
+            }
+            if !matches!(decision, Decision::Drop(_)) {
+                line_out.push(b'\n');
+                if let Err(e) = out.write(&line_out) {
+                    werr = Some(e);
+                    return false;
+                }
+            }
+            stop_signal() == 0 && !reload_pending()
         });
         if let Some(e) = werr {
             eprintln!("enrich: cannot write {}: {}", a.output, e);
@@ -1685,6 +1991,16 @@ fn main() {
             save(&mut en, &mut out, &src, false);
             last_save = Instant::now();
         }
+        if take_reload() {
+            // between two lines: counters of the old rules first; a file that cannot be used keeps the old rules
+            tuning_report(&mut tun, a.once);
+            tun = load_tuning(&a.tuning, &known, tun.take(), a.once);
+            last_report = Instant::now();
+        }
+        if last_report.elapsed().as_secs_f64() >= TUNING_REPORT_EVERY {
+            tuning_report(&mut tun, a.once);
+            last_report = Instant::now();
+        }
         if a.once || stop_signal() != 0 {
             break;
         }
@@ -1693,5 +2009,11 @@ fn main() {
         }
     }
     save(&mut en, &mut out, &src, true);
+    tuning_report(&mut tun, a.once);
+    for (k, v) in ["tuning_parse", "tuning_drop", "tuning_mark", "tuning_protected"].iter().zip(tstat) {
+        if v > 0 {
+            en.stats.insert(k.to_string(), v);
+        }
+    }
     eprintln!("enrich: stopped; {:?}; cache: {} entries, {} bytes accounted", en.stats, en.cache.d.len(), en.cache.bytes);
 }
