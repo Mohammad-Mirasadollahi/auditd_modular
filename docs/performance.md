@@ -234,6 +234,49 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling, then set it
 with `deploy.sh --ceiling N --apply`.
 
+## Skip rule for unwatched syscalls
+**What every process pays.** With rules loaded, every syscall of every process has an audit context, and at its exit
+the kernel walks the whole exit list, rule by rule, checking each rule's syscall mask (`__audit_filter_op` in
+[kernel/auditsc.c](https://github.com/torvalds/linux/blob/master/kernel/auditsc.c)). The walk does not stop for a
+syscall that no rule names: with 319 rules (167 of them `-w` watches) it costs the same for `getppid` as for
+`openat`. [audit.rules(7)](https://man7.org/linux/man-pages/man7/audit.rules.7.html): "The more rules, the bigger
+the performance hit"; watches in the `-w` form are kept "at the expense of system performance".
+
+Measured on the lab (2 vCPU, kernel 7.0, 319 rules), ns per syscall, one syscall at a time, under a uid no process
+uses (a small benchmark run three ways: with the context; with the context and a temporary `never,exit` first rule
+for that uid; with no context, through a temporary `never,task` rule, which applies at fork):
+
+| Syscall | No context | Context, list not walked | Context, whole list (before) |
+| :--- | ---: | ---: | ---: |
+| `getppid` | 724 | 960 | 2 915 |
+| `read` (0 bytes) | 824 | 1 034 | 2 714 |
+| `close` (bad fd) | 733 | 923 | 2 674 |
+| `stat` | 1 359 | 1 899 | 3 918 |
+| `openat` read-only + `close` | 3 197 | 4 093 | 8 769 |
+
+So ≈ 85-90% of the extra time is the walk, not the context.
+
+**The rule.** `scripts/gen-skip-rules.sh` writes `02-skip-unwatched.rules`: one `-a never,exit` rule per arch (b64,
+b32), first in the exit list, naming every syscall that no other loaded rule can match. A syscall can be matched
+only if a rule names it with `-S`, or if a watch's permissions (`-p`/`perm=`) select it: the kernel matches `perm`
+only on the syscalls of its classes and on `open`/`openat`/`openat2`/`execve` by their flags (`audit_match_perm` in
+kernel/auditsc.c). The generator reads both from the loaded rules: the `-S` lists from `auditctl -l`, and the
+syscalls of each permission set from the kernel itself (a temporary rule with that `perm=` for an unused uid, read
+back with `auditctl -l` and deleted). Always left out of the skip rule, whatever the rules say: the syscalls during
+which the kernel writes the special records the EventIDs use (`sendto`, `sendmsg`, `sendmmsg`, `socketcall`:
+`USER`, `CONFIG_CHANGE`, account and service records; `setsockopt`: `NETFILTER_CFG` of legacy iptables; `bpf`,
+`close`: `BPF` load and unload; `init_module`, `finit_module`, `delete_module`; `execve`, `execveat`).
+
+**Nothing is lost.** A skipped syscall matched no rule before either. A record the kernel writes during such a
+syscall (for example `SECCOMP`) came without a `SYSCALL` record before and still does (lab: a seccomp `RET_LOG` on
+`getppid` gives the same lone `SECCOMP` event with and without the skip rule). The acceptance tests (1-66) run with
+the rule loaded.
+
+**Keeping it right.** A rule added later for a skipped syscall would be dead: the skip rule comes first. So
+`deploy.sh` runs the generator after every load (and loads again when the list changed), and the integrity check
+(`auditd-modular-integrity`) reports `ALERT ... skip rule hides: <syscalls>` when a loaded rule names a syscall that
+the skip rule holds. After loading rules by hand, run `sh scripts/gen-skip-rules.sh --apply && augenrules --load`.
+
 ## Challenge suite
 [`tests/perf/challenge.py`](../tests/perf/challenge.py) loads the whole pipeline the way a production server does and
 gives each item a budget, so anything that raises a host's resource use shows up as FAIL. Items: rest (CPU, wakeups,

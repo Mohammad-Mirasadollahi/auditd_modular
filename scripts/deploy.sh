@@ -44,7 +44,8 @@
 # The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
 # (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
 # missing or older than their sources and cargo is installed; otherwise build them on a build host first.
-# When the integrity check is installed, every --apply ends by recording a new baseline.
+# Every --apply ends by regenerating 02-skip-unwatched.rules from the loaded rules (scripts/gen-skip-rules.sh) and
+# loading again when it changed. When the integrity check is installed, it then records a new baseline.
 # The rules are never locked: a 99-finalize.rules (-e 2) left by an earlier version is moved to the backup folder.
 set -eu
 
@@ -385,6 +386,15 @@ fi
 echo "== Load"
 if [ "$APPLY" -eq 1 ]; then
   if ! augenrules --load; then echo "ERROR: augenrules reported a failure — read the output above" >&2; fi
+  # 02-skip-unwatched.rules from the rules just loaded (docs/performance.md, "Skip rule for unwatched syscalls");
+  # loaded again only when it changed. The installed copy is what the integrity check runs (--check).
+  install -m 0700 "$REPO/scripts/gen-skip-rules.sh" /usr/local/sbin/auditd-modular-skip-rules
+  [ -f /etc/audit/rules.d/02-skip-unwatched.rules ] && cp -p /etc/audit/rules.d/02-skip-unwatched.rules "$BACKUP/"
+  if [ "$(/usr/local/sbin/auditd-modular-skip-rules --apply)" = changed ]; then
+    echo "== Skip rule for unwatched syscalls changed: loading again"
+    augenrules --load || echo "ERROR: augenrules reported a failure — read the output above" >&2
+  fi
+  /usr/local/sbin/auditd-modular-skip-rules --check || true
   pkill -HUP -x auditd || true
   sleep 2
   auditctl -s
@@ -396,5 +406,6 @@ if [ "$APPLY" -eq 1 ]; then
   echo "Backup: $BACKUP"
 else
   echo "DRY-RUN: augenrules --load && pkill -HUP -x auditd"
+  echo "DRY-RUN: regenerate 02-skip-unwatched.rules (scripts/gen-skip-rules.sh --apply), load again if it changed"
   [ -x /usr/local/sbin/auditd-modular-integrity ] || [ "$DO_INTEG" -eq 1 ] && echo "DRY-RUN: auditd-modular-integrity --baseline"
 fi

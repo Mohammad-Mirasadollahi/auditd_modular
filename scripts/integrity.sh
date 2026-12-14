@@ -35,7 +35,8 @@ files() {
            /usr/local/sbin/auditd-modular-enrich /etc/systemd/system/auditd-modular-enrich.service \
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
            /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
-           /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf; do [ -f "$f" ] && echo "$f"; done
+           /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
+           /usr/local/sbin/auditd-modular-skip-rules; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 
@@ -88,6 +89,11 @@ if [ -f /etc/systemd/system/auditd-modular-capacity.service ] && systemctl is-en
 fi
 if [ -f /etc/systemd/system/auditd-modular-procwatch.service ] && systemctl is-enabled --quiet auditd-modular-procwatch.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-procwatch.service || add "procwatch not running"
+fi
+# The skip rule (02-skip-unwatched.rules) must not hold a syscall that another loaded rule names: that rule would
+# never fire (docs/performance.md, "Skip rule for unwatched syscalls")
+if [ -x /usr/local/sbin/auditd-modular-skip-rules ] && auditctl -l | grep -q -- "key=auditd_modular_skip"; then
+  r=$(/usr/local/sbin/auditd-modular-skip-rules --check 2>&1) || add "$r (run: deploy.sh --rules none --apply)"
 fi
 lost=$(auditctl -s | awk '$1=="lost"{print $2}')
 prev=$(cat "$LOSTF" 2>/dev/null); echo "${lost:-0}" > "$LOSTF"; chmod 600 "$LOSTF"
