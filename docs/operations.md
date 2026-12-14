@@ -20,10 +20,9 @@ repository to the host over SSH (normalizing CRLF and BOM) and runs one script t
 `scripts/deploy.sh` is a **dry run** unless `--apply` is given. It backs up every file it replaces to
 `/root/auditd-modular-backup/<timestamp>/`, then runs `augenrules --load`.
 
-Everything at once: `--all` installs Laurel, the auditd settings, every rule module **except 99** (the lock), the
-host rules, the integrity check, the command-line enricher and the capacity monitor. It never installs
-`99-finalize.rules` (`--all --rules 99` is refused); if a host already has it from an earlier deploy, deploy.sh
-warns and leaves it.
+Everything at once: `--all` installs Laurel, the auditd settings, every rule module, the host rules, the integrity
+check, the command-line enricher and the capacity monitor. The rules are never locked: a `99-finalize.rules`
+(`-e 2`) left by an earlier version is moved to the backup folder (the kernel keeps the lock until the next reboot).
 
 ```sh
 sh scripts/deploy.sh --all                          # dry run: shows every change
@@ -63,7 +62,6 @@ already has the old ones). If the SIEM agent does not run as root, give it read 
 
 Recommended order: `00,10` with Laurel first, then add one module at a time (`11`, `04`, `05`, `20`, `25`, `26`, `30`, `31` + host rules, `34`, `35`, `40`, `45`, `50`),
 measuring cost and noise after each (`sh scripts/measure.sh 120`) and running its acceptance tests.
-`99` (lock) comes last.
 
 ## 3. Test
 `tests/acceptance/run.sh` runs non-destructive tests (invalid arguments, dot-files that consumers ignore, the
@@ -95,7 +93,7 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 55–57 | 34 |
 | 58 | native records `ANOM_ABEND`, `BPRM_FCAPS`, `ADD_GROUP` (no rule) |
 | 59 | Laurel `execve-env` (`GLIBC_TUNABLES`, `GCONV_PATH`) |
-| 60 | integrity check (`deploy.sh --integrity`; skipped when locked or not installed) |
+| 60 | integrity check (`deploy.sh --integrity`; skipped when not installed, or while an old lock is active) |
 | 61 | command-line enricher (`deploy.sh --enrich`; skipped when not installed): `PPID.ARGV` from an exec and from `/proc`, `SPAWNED_BY.ARGV` |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
@@ -124,36 +122,14 @@ Measure with no interactive monitoring running: SSH clients with a remote-monito
 Tune with Laurel labels and filters first; use `never` rules only for exact `exe` + path combinations, placed before
 the rule they exclude.
 
-## 5. Protect the configuration: integrity check (default) and lock (optional)
+## 5. Protect the configuration: integrity check
 Set `filter-action = "drop"` and disable `[filterlog]` in `laurel/config.toml` first.
 
-### What the lock (`-e 2`) does
-auditctl(8): "Any attempt to change the configuration in this mode will be audited and denied. The configuration can
-only be changed by rebooting the machine." There is no password or unlock command. Tested on the locked lab host:
-
-| Action while locked | Result |
-| :--- | :--- |
-| `auditctl -a ...`, `auditctl -D`, `auditctl -e 0` / `-e 1` (even as root) | denied; a `CONFIG_CHANGE` record with `res=0` is written |
-| Changing files in `/etc/audit/rules.d` | allowed; loaded only at the next boot (`augenrules` reports "immutable mode") |
-| `systemctl restart auditd` (package update, Laurel config change) | works; the kernel keeps all rules, `lost 0` |
-| Stopping or killing auditd / Laurel as root | possible: the lock protects the rules, not the daemon |
-| Rebooting | loads whatever is in `rules.d`, including an attacker's edits |
-
-Consequences for operations:
-- **Rule changes need a reboot**: adding a detection, fixing a noisy rule or rolling back is not possible without one.
-  Plan rule changes for a maintenance window.
-- **Package updates still work**: an auditd update restarts the daemon; its `augenrules` step fails harmlessly while
-  locked. Laurel updates and `laurel/config.toml` changes need only `systemctl restart auditd`.
-- **Troubleshooting is slower**: a rule that floods the log stays until reboot (Laurel filters still apply at once).
-
-### Recommendation
-- **Default: unlocked (`enabled 1`) with the integrity check.** Rule changes stay immediate. Tampering is still
-  visible: every rule change or disable writes a native `CONFIG_CHANGE` record with the user's `auid` and the key;
-  DET-007 watches the audit and Laurel files; DET-001 records the `auditctl`/`systemctl` command line; and the
-  integrity check below compares everything with a trusted hash baseline.
-- **Lock only servers whose rules rarely change** (after tuning), and accept a reboot for every rule change.
-- Either way, **forward the Laurel log to the SIEM in near real time**: root can delete local logs, so detection
-  depends on the events leaving the host first.
+The rules are **not locked** (no `-e 2`): rule changes, fixes of noisy rules and rollbacks apply at once, without a
+reboot. Tampering stays visible: every rule change or disable writes a native `CONFIG_CHANGE` record with the user's
+`auid` and the key; DET-007 watches the audit and Laurel files; DET-001 records the `auditctl`/`systemctl` command
+line; and the integrity check below compares everything with a trusted hash baseline. **Forward the logs to the SIEM
+in near real time**: root can delete local logs, so detection depends on the events leaving the host first.
 
 ### Integrity check (DET-078)
 `sh scripts/deploy.sh --integrity --apply` installs `/usr/local/sbin/auditd-modular-integrity` and a systemd timer
@@ -170,17 +146,9 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   (`audit: backlog limit exceeded`).
 - `capacity monitor not running`: the service `auditd-modular-capacity` is installed but stopped (see below).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
-  `auditd-modular-integrity --baseline`. Locked hosts: run it after the reboot that loads new rules.
+  `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
   key `tactic_evasion_tamper`; `systemctl stop` is in the exec event) and the missing `OK` message is itself the alert.
-
-### Locking (optional)
-1. Enable `-e 2` in `rules.d/99-finalize.rules` and deploy it: `sh scripts/deploy.sh --rules 99 --apply`.
-2. Check `auditctl -s` shows `enabled 2`. Adding a rule now fails with "immutable mode", even as root.
-3. Reboot once and confirm the rules, the lock and Laurel come back, with `lost 0`.
-
-To change rules on a locked host: edit or deploy the files, reboot, then run `auditd-modular-integrity --baseline`.
-To stop locking: delete `/etc/audit/rules.d/99-finalize.rules` and reboot.
 
 ### Capacity monitor
 `sh scripts/deploy.sh --capacity --ceiling N --apply` (N from `tests/perf/stress.py --capacity`) reports when this
@@ -193,8 +161,7 @@ raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-cei
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer and the
 command-line enricher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
-- **Unlocked:** the script also runs `auditctl -D` and reloads, so the change is immediate. With an empty `rules.d`,
-  `augenrules --load` alone does not clear the kernel rules.
-- **Locked (`enabled 2`):** the kernel keeps every rule until reboot. Reboot to apply the rollback.
+The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
+`augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 
-To restore: `sh scripts/deploy.sh --rules 00,10,11,20,25,30,35,40,50,99 --laurel --apply`, then `systemctl restart auditd`.
+To restore: `sh scripts/deploy.sh --all --apply`, then `systemctl restart auditd`.

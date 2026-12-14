@@ -3,13 +3,12 @@
 # Default is a dry run: shows what would change and touches nothing.
 #
 # Usage:
-#   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below except rule module 99 (the lock)
+#   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N]
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity, with all rule modules
-#                      except 99. Never installs 99-finalize.rules (the lock); --all with --rules 99 is refused.
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity, with all rule modules.
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
-#     --rules LIST     rule modules by numeric prefix (default: all except 99); "none" installs no rule module
+#     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
 #                      (to install or update only a component, e.g. --rules none --enrich)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
@@ -19,7 +18,7 @@
 #                      writes /var/log/auditd-modular/audit.log with parent command lines; point the SIEM there
 #   Capacity knobs for this host only (docs/performance.md, "Raising the ceiling"):
 #     --backlog N      kernel queue size, written to 01-host-backlog.rules (overrides -b of 00-base.rules);
-#                      helps with bursts, not with sustained load. Locked hosts: applies after reboot.
+#                      helps with bursts, not with sustained load.
 #     --raw-log yes|no auditd's own raw log (write_logs). Laurel writes the JSON log either way; "no" saves auditd
 #                      CPU and disk, but ausearch/aureport then have nothing to read. Needs: systemctl restart auditd
 #     --no-enrich      stop and disable the command-line enricher (point the SIEM back at Laurel's log)
@@ -30,6 +29,7 @@
 #                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
 #     --apply          actually change the system (otherwise dry run)
 # When the integrity check is installed, every --apply ends by recording a new baseline.
+# The rules are never locked: a 99-finalize.rules (-e 2) left by an earlier version is moved to the backup folder.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,7 +58,6 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$ALL" -eq 1 ]; then
-  case ",$RULES," in *",99,"*) echo "--all never installs rule module 99 (the lock); remove 99 from --rules" >&2; exit 2 ;; esac
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
   DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1
 fi
@@ -82,7 +81,6 @@ select_rules() {
     if [ "$RULES" = "none" ]; then
       continue
     elif [ -z "$RULES" ]; then
-      [ "$p" = "99" ] && continue
       echo "$f"
     else
       case ",$RULES," in *",$p,"*) echo "$f" ;; esac
@@ -92,11 +90,10 @@ select_rules() {
 
 run mkdir -p "$BACKUP"
 echo "== Rule modules"
-[ "$ALL" -eq 1 ] && echo "(--all: every module except 99; 99-finalize.rules is not installed)"
-if [ -f /etc/audit/rules.d/99-finalize.rules ] && [ -z "$RULES" ]; then
-  echo "WARNING: /etc/audit/rules.d/99-finalize.rules (the lock, -e 2) is installed on this host from an earlier"
-  echo "         deploy. deploy.sh does not install it and does not remove it. To remove the lock:"
-  echo "         mv /etc/audit/rules.d/99-finalize.rules /root/  then reboot (a locked kernel keeps -e 2 until reboot)"
+if [ -f /etc/audit/rules.d/99-finalize.rules ]; then
+  # Earlier versions shipped an optional lock (-e 2). The project no longer locks the rules.
+  echo "remove: /etc/audit/rules.d/99-finalize.rules (old -e 2 lock; moved to $BACKUP)"
+  run mv /etc/audit/rules.d/99-finalize.rules "$BACKUP/"
 fi
 for f in $(select_rules); do
   dst=/etc/audit/rules.d/$(basename "$f")

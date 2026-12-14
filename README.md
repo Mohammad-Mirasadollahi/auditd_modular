@@ -28,8 +28,8 @@ The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures ne
 
 ## Installation
 
-All commands run **on the server as root**. Steps 1–6 leave the rules unlocked, so mistakes can be corrected
-without a reboot. Step 8 protects the configuration: an integrity check (recommended) and, optionally, the lock.
+All commands run **on the server as root**. The rules are never locked, so every change applies without a reboot.
+Step 8 protects the configuration with an integrity check.
 
 ### 1. Get the repository
 
@@ -87,15 +87,14 @@ Check the host-specific values before deploying:
 ```sh
 cd /opt/auditd-modular
 sh scripts/deploy.sh --all                  # dry run: shows what would change
-sh scripts/deploy.sh --all --apply          # everything, except rule module 99 (the lock)
+sh scripts/deploy.sh --all --apply          # everything
 systemctl restart auditd                    # starts Laurel with its config
 
 python3 tests/perf/stress.py --capacity --secs 15        # measure this host's ceiling (twice; take the lowest)
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity` with all rule modules except 99.
-It never installs `99-finalize.rules`; to lock the rules see "Protect the configuration" below. Single parts:
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity` with all rule modules. Single parts:
 `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 
@@ -188,7 +187,7 @@ commands every second in your session. See [docs/operations.md](docs/operations.
 
 ### 8. Protect the configuration
 
-Recommended: keep the rules unlocked and install the integrity check. Every 15 minutes it compares SHA-256 hashes of
+Install the integrity check. Every 15 minutes it compares SHA-256 hashes of
 the loaded rules, the config files and the audit binaries with a trusted baseline, and writes
 `auditd-modular-integrity OK` or `... ALERT: changed: ...` into the audit log (and syslog) for the SIEM.
 
@@ -197,16 +196,8 @@ sh scripts/deploy.sh --integrity --apply  # installs the check and its timer; ev
 auditd-modular-integrity                  # run it by hand: OK or ALERT
 ```
 
-Optional lock (`-e 2`): even root cannot change or disable the rules until the next reboot. Every rule change then
-needs a reboot; package updates and Laurel changes still work with `systemctl restart auditd`.
-Read [docs/operations.md](docs/operations.md#5-protect-the-configuration-integrity-check-default-and-lock-optional)
-before locking.
-
-```sh
-sh scripts/deploy.sh --rules 99 --apply   # -e 2: rules become immutable until reboot
-reboot
-auditctl -s | grep enabled                # after reboot: enabled 2
-```
+The rules are not locked (no `-e 2`): rule changes and rollbacks apply at once, and tampering is reported by the
+integrity check, the native `CONFIG_CHANGE` records and the SIEM ([docs/operations.md](docs/operations.md#5-protect-the-configuration-integrity-check)).
 
 ### Roll back
 
@@ -214,7 +205,7 @@ auditctl -s | grep enabled                # after reboot: enabled 2
 sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer, the enricher and the capacity monitor
 ```
 
-Unlocked, the rollback is immediate; locked (`enabled 2`), reboot to apply it.
+The rollback is immediate.
 
 ### From a Windows workstation
 
@@ -246,7 +237,6 @@ and runs one script there:
 | `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `50-network-c2.rules` | outbound connect, bind, raw sockets |
-| `99-finalize.rules` | optional `-e 2` lock (deploy last, after tuning; every rule change then needs a reboot) |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
 group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys
@@ -285,7 +275,7 @@ key to its detection, MITRE technique and sources.
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
 | [docs/event-ids.md](docs/event-ids.md) | Sysmon-style event IDs (`EVENT`) of the enricher's log: numbers, how they are chosen, differences from Sysmon |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
-| [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check, optional lock) and roll back in detail |
+| [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

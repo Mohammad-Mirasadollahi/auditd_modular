@@ -51,7 +51,6 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `50-network-c2.rules` | outbound connect, bind, raw sockets | DET-029..031 |
-| `99-finalize.rules` | optional `-e 2` kernel lock (see operations.md section 5) | — |
 
 ### Rule-writing rules learned in the lab
 1. **The first matching exit rule wins.** An event gets the key of the first rule that matches it. Consequences:
@@ -176,7 +175,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
 | Enricher | ≈ 30–40 MB RAM (the cgroup also counts its log's page cache, up to `MemoryMax`); ≈ 6–7% of a core at 3 000 events/s with event IDs (4–6% without); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
-| Reboot with `-e 2` | Rules, lock and Laurel return automatically (`ExecStartPost=augenrules --load`) |
+| Reboot | Rules and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron
 authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tamper`).
@@ -188,7 +187,8 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 3. **32-bit syscalls:** only modules 10 and 11 have `arch=b32` rules. A 32-bit binary can make the other syscalls unaudited.
 4. **Early boot:** without `audit=1` on the kernel command line, processes started before auditd have no audit context.
    Recommended: `audit=1 audit_backlog_limit=8192`.
-5. **`-e 2` locks the rules, not the daemon.** Root can still stop auditd; the SIEM watchdog (DET-032) must alert on it.
+5. **Rules are not locked.** Root can change the rules or stop auditd. Every change writes a `CONFIG_CHANGE` record and
+   is reported by the integrity check (DET-078); the SIEM watchdog (DET-032) must alert when the host goes silent.
 6. **Environment capture race.** Laurel reads the environment of the live process (inferred from lab behavior). A process
    that exits within about 1 ms can lose `EXECVE.ENV` (2 of 40 runs of `/bin/true`). `/etc/ld.so.preload` is watched separately.
 7. **`PROCTITLE` is truncated** at 128 bytes; use `EXECVE.ARGV_STR`.

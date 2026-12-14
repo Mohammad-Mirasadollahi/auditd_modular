@@ -213,7 +213,7 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 | Faster enricher | default since this change (splices the command line into the original line; only exec events are parsed) | enricher CPU at 3 000 events/s: ≈ 17% → 4–6% of a core; 2.5× less CPU offline, byte-for-byte same fields (0 differences in 179 641 events) | — |
 | `--raw-log no` | `deploy.sh --raw-log no --apply`, then `systemctl restart auditd` | auditd CPU −20–25%; capacity 6 000 and 6 000 events/s (raw log on: 6 000 and 4 000) | no `ausearch`/`aureport`; Laurel's log is then the only copy |
 | `--no-enrich` | `deploy.sh --no-enrich --apply` | removes the third copy of every event and the enricher's CPU | no `PPID.ARGV`; the SIEM reads Laurel's log |
-| `--backlog N` | `deploy.sh --backlog 65536 --apply` (locked hosts: after reboot) | absorbs longer bursts (32 768 ≈ 16 s at 2 000 events/s above capacity; 65 536 ≈ 33 s) | kernel memory while the queue is full; does not raise sustained capacity |
+| `--backlog N` | `deploy.sh --backlog 65536 --apply` | absorbs longer bursts (32 768 ≈ 16 s at 2 000 events/s above capacity; 65 536 ≈ 33 s) | kernel memory while the queue is full; does not raise sustained capacity |
 | More vCPU, faster disk | VM sizing | not measured here (inferred from the CPU and I/O profile above) | — |
 
 After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling, then set it
