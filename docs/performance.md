@@ -309,27 +309,39 @@ children, 1 000 network events/s, thread storm, SIGKILL storm (every killed proc
 soak (960 operations/s) for leaks, loss and disk writes of the whole host. Per daemon it measures CPU seconds, bytes
 written (`/proc/<pid>/io`), wakeups (context switches), open files and memory.
 
-Lab, 2 vCPU, 2026-12-14. "Before": the version of the previous release; "after": this version (one copy on disk,
-state file and cache fixes):
+Lab, 2 vCPU, 2026-12-14. "Before": the version of the previous release; "Python": with the fixes of that work
+(one copy on disk, state file and cache fixes); "Rust": this version (programs in Rust, skip rule, `q_depth 32768`,
+the challenge also counting events auditd dropped for Laurel):
 
-| Item | Budget | Before | After |
-| :--- | ---: | ---: | ---: |
-| CPU of all daemons at rest | 0.5% | 0.95% FAIL | 0.22% |
-| Enricher writes besides its log, at rest | 5 MB/h | 353 MB/h FAIL (full state file every 30 s) | 0 |
-| Enricher cache with 8 kB command lines (100 000 entries) | 154 MB | 3 300 MB, unbounded (offline) FAIL | 127 MB (bounded by `--cache-mb 128`) |
-| Disk writes per event, whole host (soak) | 3 kB | ≈ 6.2 kB (three copies; per-daemon bytes) | 2.1 kB (measured on the disks) |
-| auditd / Laurel / enricher CPU (soak, 960 ops/s, 1 620 events/s) | — | 19.1 / 22.9 / 14.2% | 13.6 / 26.5 / 12.6% |
-| Records lost, any item | 0 | 0 | 0 |
-| Killed processes recorded | all | 2 049 / 2 048 | 2 561 / 2 560 |
-| Unaudited syscalls, extra time ("tax") | 25% | +141% FAIL | +175% FAIL (open) |
-| Process watcher CPU per program start | 100 µs | 201 µs FAIL | 150 µs FAIL (open) |
-| Enricher CPU per program start, 8 kB command lines | 300 µs | 372 µs FAIL | 475 µs FAIL (open) |
-| Enricher CPU per network event | 150 µs | 174 µs FAIL | 150 µs (at the limit) |
-| Laurel memory growth during the soak | 5 MB | 10.3 MB FAIL | 15.4 MB FAIL (open) |
+| Item | Budget | Before | Python | Rust |
+| :--- | ---: | ---: | ---: | ---: |
+| CPU of all daemons at rest | 0.5% | 0.95% FAIL | 0.22% | 0.78% FAIL (note 1) |
+| Enricher writes besides its log, at rest | 5 MB/h | 353 MB/h FAIL (full state file every 30 s) | 0 | 0 |
+| Enricher cache with 8 kB command lines (memory held, limit 128 MB) | 154 MB | 3 300 MB, unbounded (offline) FAIL | 127 MB | 91 MB (note 2) |
+| Disk writes per event, whole host (soak) | 3 kB | ≈ 6.2 kB (three copies; per-daemon bytes) | 2.1 kB | 2.1 kB |
+| auditd / Laurel / enricher CPU (soak, 960 ops/s) | — | 19.1 / 22.9 / 14.2% | 13.6 / 26.5 / 12.6% | 12.9 / 25.5 / 4.3% |
+| Records lost (kernel), any item | 0 | 0 | 0 | 0 |
+| Events dropped for Laurel (auditd plugin queue), any item | 0 | not measured | not measured | 0 (note 3) |
+| Killed processes recorded | all | 2 049 / 2 048 | 2 561 / 2 560 | 9 729 / 9 728 |
+| Unaudited syscalls, extra time ("tax") | 25% | +141% FAIL | +175% FAIL | +67% FAIL (note 4) |
+| Process watcher CPU per program start | 100 µs | 201 µs FAIL | 150 µs FAIL | 90 µs |
+| Process watcher CPU per killed process | 300 µs | — | — | 113 µs |
+| Enricher CPU per program start, 8 kB command lines | 300 µs | 372 µs FAIL | 475 µs FAIL | 204 µs |
+| Enricher CPU per network event | 150 µs | 174 µs FAIL | 150 µs (at the limit) | 64 µs |
+| Laurel memory growth during the soak | 5 MB | 10.3 MB FAIL | 15.4 MB FAIL | 10.3 MB FAIL (note 5) |
 
-("Killed processes recorded" counts one more than the load: the stress worker's own helper.) The open items are the
-next steps. The tax is paid by every process on the host whether or not anything is recorded: a syscall with an
-audit context runs the rule lists on entry and exit (inferred from the measurement; to be traced).
+("Killed processes recorded" counts one more than the load: the stress worker's own helper.)
+
+1. Laurel 0.4% and auditd 0.1% handling ≈ 10 background events/s on the lab during the run (the measuring
+   session's own commands); the three programs of this project together 0.1%.
+2. The state file is now written straight from the cache; before, saving it built a copy of the whole cache
+   (held 301 MB in the first Rust run).
+3. With `q_depth 8192` the SIGKILL storm lost a few events in 5 000 here, unseen by the kernel counter
+   ([Plugin queue](#plugin-queue)).
+4. The skip rule removed most of it for `stat`, `read`, `getppid`; `open` still walks the watch rules, which select
+   it ([Skip rule](#skip-rule-for-unwatched-syscalls)).
+5. Laurel (v0.8.2, not part of this project): its process table and caches grow while thousands of processes
+   start; open.
 
 ## Run it
 ```sh
