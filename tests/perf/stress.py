@@ -509,23 +509,31 @@ class LogCounter:
         self.tail = b""
         self.count, self.hits, self.part = count, 0, b""  # complete lines that contain count
 
+    def _take(self, chunk, find):
+        self.lines += chunk.count(b"\n")
+        self.bytes += len(chunk)
+        if self.count:
+            *full, self.part = (self.part + chunk).split(b"\n")
+            self.hits += sum(1 for ln in full if self.count in ln)
+        if find:
+            data = self.tail + chunk
+            self.tail = data[-len(find):]
+            return find in data
+        return False
+
     def poll(self, find=None):
         hit = False
         while True:
             chunk = self.f.read(1 << 20)
             if chunk:
-                self.lines += chunk.count(b"\n")
-                self.bytes += len(chunk)
-                if self.count:
-                    *full, self.part = (self.part + chunk).split(b"\n")
-                    self.hits += sum(1 for ln in full if self.count in ln)
-                if find:
-                    data = self.tail + chunk
-                    hit = hit or find in data
-                    self.tail = data[-len(find):]
+                hit = self._take(chunk, find) or hit
                 continue
             try:
                 if os.stat(self.path).st_ino != os.fstat(self.f.fileno()).st_ino:
+                    # rotated: the writer may have added lines to the old file after our last read and before
+                    # the rename; read them before moving on (they were missed before)
+                    while chunk := self.f.read(1 << 20):
+                        hit = self._take(chunk, find) or hit
                     self.f.close()
                     self.f = open(self.path, "rb")
                     continue
@@ -560,8 +568,19 @@ def run_worker(name, rate, secs, guard, noauid, uid=None):
     raise RuntimeError(f"worker {name} failed: {out.stderr.strip()[-500:]}")
 
 
+def plugin_drops(since):
+    """Events auditd dropped for its plugins (Laurel) since a wall-clock time: one "queue to plugins is full"
+    line in auditd's journal per event, until auditd stops reporting ("reporting limit reached"); so a lower
+    bound. The kernel's lost counter does not see these."""
+    out = subprocess.run(["journalctl", "-u", "auditd", "--since", f"@{since:.3f}", "-o", "cat", "--no-pager"],
+                         capture_output=True, text=True).stdout
+    n = out.count("queue to plugins is full")
+    return f">={n}" if "reporting limit reached" in out else n
+
+
 def measure(name, rate, secs, guard, noauid=False, count=None, uid=None):
     d = daemons()
+    w0 = time.time()
     st0 = audit_status()
     s0 = snapshot(d)
     lc = LogCounter(LAUREL_LOG, count=count)
@@ -606,6 +625,13 @@ def measure(name, rate, secs, guard, noauid=False, count=None, uid=None):
     th.join()  # the sampler must not read past the marker
     audit_marker(marker)
     drain = wait_marker(ec or lc, marker)
+    if count:
+        # Records written by a daemon after it saw the event (the process watcher's KILLED) can come after the
+        # marker: wait for them, at most 3 s, or they are missed here and counted in the next measurement
+        end = time.monotonic() + 3
+        while lc.hits < res["ops"] and time.monotonic() < end:
+            time.sleep(0.05)
+            lc.poll()
     wall = time.monotonic() - t0
     s1 = snapshot(d)
     lc.poll()
@@ -618,7 +644,7 @@ def measure(name, rate, secs, guard, noauid=False, count=None, uid=None):
         "sys_us_op": round(res["sys"] / ops * 1e6, 1) if ops else None,
         "events": lc.lines, "events_per_op": round(lc.lines / ops, 2) if ops else None,
         "MB": round(lc.bytes / 1e6, 2), "enrich_MB": round(ec.bytes / 1e6, 2) if ec else None,
-        "backlog_max": maxbl[0], "lost": st1["lost"] - st0["lost"],
+        "backlog_max": maxbl[0], "lost": st1["lost"] - st0["lost"], "plugin_dropped": plugin_drops(w0),
         "drain_s": round(drain, 2) if drain is not None else "timeout",
         "guard_stop": res["guard"], "load_s": round(t_load, 1), "wall_s": round(wall, 2),
         "sys_s": round(res["sys"], 3), "elapsed_s": round(res["elapsed"], 3), "hits": lc.hits,

@@ -13,6 +13,7 @@
 #     Laurel's log is in RAM when var-log-laurel.mount is enabled
 #   - the kernel's "lost" counter: ALERT when it rose since the previous run. With --backlog_wait_time 0
 #     (00-base.rules) a full queue drops records instead of stalling the host, so this is the flood/overload signal.
+#   - events auditd dropped for Laurel (its plugin queue full; the kernel counter misses them), from auditd's journal.
 # The result goes into the audit trail itself as a USER record (auditctl -m, text starts with
 # "auditd-modular-integrity"), and to syslog (logger, tag auditd-modular-integrity) in case auditd is down.
 # The SIEM alerts on "ALERT" and on a missing OK message (every 15 minutes).
@@ -94,6 +95,18 @@ fi
 # never fire (docs/performance.md, "Skip rule for unwatched syscalls")
 if [ -x /usr/local/sbin/auditd-modular-skip-rules ] && auditctl -l | grep -q -- "key=auditd_modular_skip"; then
   r=$(/usr/local/sbin/auditd-modular-skip-rules --check 2>&1) || add "$r (run: deploy.sh --rules none --apply)"
+fi
+# auditd drops events for Laurel when its plugin queue (q_depth) is full; the kernel's lost counter does not see
+# it. auditd logs one line per dropped event, until its reporting limit (docs/performance.md, "Plugin queue")
+DROPF=$DIR/plugin-drops.last
+now=$(date +%s); since=$(cat "$DROPF" 2>/dev/null); echo "$now" > "$DROPF"; chmod 600 "$DROPF"
+if [ -n "$since" ] && command -v journalctl >/dev/null 2>&1; then
+  j=$(journalctl -u auditd --since "@$since" -o cat --no-pager 2>/dev/null)
+  drops=$(printf '%s\n' "$j" | grep -c "queue to plugins is full" || true)
+  if [ "${drops:-0}" -gt 0 ]; then
+    printf '%s\n' "$j" | grep -q "reporting limit reached" && drops="at least $drops"
+    add "auditd dropped $drops events for Laurel since the last check (plugin queue full: flood or Laurel too slow)"
+  fi
 fi
 lost=$(auditctl -s | awk '$1=="lost"{print $2}')
 prev=$(cat "$LOSTF" 2>/dev/null); echo "${lost:-0}" > "$LOSTF"; chmod 600 "$LOSTF"

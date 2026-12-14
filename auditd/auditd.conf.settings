@@ -7,7 +7,11 @@ write_logs = no
 # RAW: translation is done once, by Laurel
 log_format = RAW
 priority_boost = 4
-q_depth = 8192
+# Queue from auditd to Laurel: as deep as the kernel queue (-b 32768 in 00-base.rules). auditd empties the kernel
+# queue at once, so under a flood this queue is the real buffer; when it is full, auditd drops events for Laurel
+# ("queue to plugins is full - dropping event") and the kernel's lost counter does not see it. Lab, kill storm:
+# 8192 overflowed; full, it held 4.7 kB per event (about 150 MB at 32768, only while full). docs/performance.md
+q_depth = 32768
 overflow_action = SYSLOG
 max_restarts = 10
 plugin_dir = /etc/audit/plugins.d

@@ -171,6 +171,12 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   (`--backlog_wait_time 0` drops instead of stalling the host): a flood (possibly an attempt to hide activity) or
   sustained overload. Look at the top keys/exe of that window (`scripts/measure.sh`) and the kernel log
   (`audit: backlog limit exceeded`).
+- `ALERT: auditd dropped N events for Laurel since the last check`: auditd's queue to Laurel (`q_depth`) was full
+  and auditd dropped events before Laurel saw them; the kernel's `lost` counter does not show this. Same causes as
+  above, or Laurel is too slow for the load ([performance](performance.md#plugin-queue)); `journalctl -u auditd`
+  shows when (`queue to plugins is full`).
+- `skip rule hides: ...`: a loaded rule names a syscall that `02-skip-unwatched.rules` holds, so it would never fire
+  (a rule added by hand after the last deploy). Run `sh scripts/deploy.sh --rules none --apply` to regenerate it.
 - `capacity monitor not running`: the service `auditd-modular-capacity` is installed but stopped (see below).
 - `procwatch not running`: the service `auditd-modular-procwatch` is installed but stopped: killed processes are
   not recorded on the victim side (see below).

@@ -234,6 +234,28 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling, then set it
 with `deploy.sh --ceiling N --apply`.
 
+## Plugin queue
+Between the kernel and Laurel there are two queues: the kernel's (`-b 32768`, 00-base.rules) and auditd's queue to
+its plugins (`q_depth` in auditd.conf). auditd reads the kernel queue at once, so in a flood the kernel queue stays
+nearly empty and the plugin queue fills. When it is full, auditd drops the event for Laurel and writes
+`queue to plugins is full - dropping event` to its journal, one line per event until its reporting limit
+([auditd.conf(5)](https://man7.org/linux/man-pages/man5/auditd.conf.5.html), `q_depth` and `overflow_action`).
+**The kernel's `lost` counter does not count these events**; the state report (`auditctl --signal state`, then
+`/run/audit/auditd.state`) only says `plugin queue overflow detected = yes` since auditd started.
+
+Lab (2 vCPU), SIGKILL storm at full speed (≈ 1 200 kills/s, 3 events each, both CPUs busy): with `q_depth = 8192`
+a few events in 5 000 never reached Laurel (found by pid: the process watcher had sent them, the kernel had not
+lost them). auditd held 4.7 kB per queued event (peak RSS 38.6 MB with the queue full). With `q_depth = 32768` (now
+in `auditd.conf.settings`, as deep as the kernel queue) bursts four times longer pass; auditd's peak RSS was 142 MB,
+only while full. A load above what Laurel can process still overflows any queue: that is the host's ceiling
+([Capacity of each server](#capacity-of-each-server)).
+
+So that it is never silent:
+- the integrity check (every 15 minutes) reports `ALERT ... auditd dropped N events for Laurel since the last
+  check` from auditd's journal;
+- every item of the challenge suite fails on `events dropped for Laurel (auditd plugin queue)` above 0 (before, its
+  "records lost" checked only the kernel counter and missed them).
+
 ## Skip rule for unwatched syscalls
 **What every process pays.** With rules loaded, every syscall of every process has an audit context, and at its exit
 the kernel walks the whole exit list, rule by rule, checking each rule's syscall mask (`__audit_filter_op` in

@@ -71,6 +71,8 @@ def show(r):
 
 def no_loss(item, r):
     verdict(item, "records lost", r["lost"], 0, r["lost"] == 0)
+    # auditd -> Laurel: auditd drops events when its plugin queue (q_depth) is full; the kernel counter misses them
+    verdict(item, "events dropped for Laurel (auditd plugin queue)", r["plugin_dropped"], 0, r["plugin_dropped"] == 0)
     verdict(item, "drain after the load (s)", r["drain_s"], 2, r["drain_s"] != "timeout" and r["drain_s"] <= 2)
 
 
