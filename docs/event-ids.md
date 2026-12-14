@@ -115,7 +115,8 @@ connection. The original records stay unchanged next to `EVENT`.
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); config file loaded, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 
 Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
-DNS, clipboard, named pipe connect, PE files) and 255.
+DNS, clipboard, named pipe connect, PE files) and 255. Linux equivalents planned or left to other tools:
+[roadmap.md](roadmap.md).
 
 ## How the EventID is chosen
 The enricher looks at the record types of the event and, for syscall events, at the syscall name, its arguments

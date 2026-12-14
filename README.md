@@ -342,6 +342,7 @@ key to its detection, MITRE technique and sources.
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
 | [docs/config.md](docs/config.md) | The config file: leave noisy events out of the final log by any field, like a Sysmon configuration |
+| [docs/roadmap.md](docs/roadmap.md) | Coverage compared with Sysmon: what is covered, what is planned, what is left to other tools |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 
