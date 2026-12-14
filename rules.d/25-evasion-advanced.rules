@@ -1,4 +1,4 @@
-## 25-evasion-advanced.rules — memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill
+## 25-evasion-advanced.rules — memory access, io_uring, FIFOs, namespaces, mounts, raw devices, signals
 ## Registry: DET-008..DET-014.
 ## auid!=unset = any logged-in session, root included; daemons (auid unset) are excluded.
 
@@ -27,10 +27,17 @@
 -w /dev/sda -p r -k tactic_cred_raw_disk
 -w /dev/sdb -p r -k tactic_cred_raw_disk
 
-# DET-014 SIGKILL / SIGTERM from sessions — T1685 https://attack.mitre.org/techniques/T1685/
+# DET-014 signal sent to end or stop a process (sender side; the victim side is DET-080, scripts/procwatch.py)
+# T1685 https://attack.mitre.org/techniques/T1685/
 # kill(2) https://man7.org/linux/man-pages/man2/kill.2.html ; tkill(2) https://man7.org/linux/man-pages/man2/tkill.2.html
-# kill(pid,sig) and tkill(tid,sig): signal in a1. tgkill(tgid,tid,sig): signal in a2.
--a always,exit -F arch=b64 -S kill,tkill -F a1=9 -F auid!=unset -k tactic_evasion_kill
--a always,exit -F arch=b64 -S kill,tkill -F a1=15 -F auid!=unset -k tactic_evasion_kill
--a always,exit -F arch=b64 -S tgkill -F a2=9 -F auid!=unset -k tactic_evasion_kill
--a always,exit -F arch=b64 -S tgkill -F a2=15 -F auid!=unset -k tactic_evasion_kill
+# rt_sigqueueinfo(2) https://man7.org/linux/man-pages/man2/rt_sigqueueinfo.2.html
+# pidfd_send_signal(2) https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html ; signal(7) https://man7.org/linux/man-pages/man7/signal.7.html
+# Signal in a1: kill(pid,sig), tkill(tid,sig), rt_sigqueueinfo(tgid,sig,info), pidfd_send_signal(pidfd,sig,info,flags).
+# Signal in a2: tgkill(tgid,tid,sig), rt_tgsigqueueinfo(tgid,tid,sig,info).
+# Every user (no auid filter: a web shell or a service has auid unset) and both ABIs (a 32-bit program would
+# otherwise bypass it). Not recorded: 0 (existence check), SIGCHLD 17, SIGCONT 18, SIGURG 23 (Go preemption),
+# SIGWINCH 28, 32 and 33 (glibc internal, signal(7) "Real-time signals"). SIGSTOP and the stop signals are kept.
+-a always,exit -F arch=b64 -S kill,tkill,rt_sigqueueinfo,pidfd_send_signal -F a1!=0 -F a1!=17 -F a1!=18 -F a1!=23 -F a1!=28 -F a1!=32 -F a1!=33 -k tactic_evasion_kill
+-a always,exit -F arch=b64 -S tgkill,rt_tgsigqueueinfo -F a2!=0 -F a2!=17 -F a2!=18 -F a2!=23 -F a2!=28 -F a2!=32 -F a2!=33 -k tactic_evasion_kill
+-a always,exit -F arch=b32 -S kill,tkill,rt_sigqueueinfo,pidfd_send_signal -F a1!=0 -F a1!=17 -F a1!=18 -F a1!=23 -F a1!=28 -F a1!=32 -F a1!=33 -k tactic_evasion_kill
+-a always,exit -F arch=b32 -S tgkill,rt_tgsigqueueinfo -F a2!=0 -F a2!=17 -F a2!=18 -F a2!=23 -F a2!=28 -F a2!=32 -F a2!=33 -k tactic_evasion_kill

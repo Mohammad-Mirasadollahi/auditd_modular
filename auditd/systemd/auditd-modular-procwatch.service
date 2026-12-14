@@ -1,0 +1,37 @@
+[Unit]
+Description=Auditd-Modular process watcher: records every process killed by a signal (DET-080)
+Documentation=file:///usr/local/sbin/auditd-modular-procwatch
+After=auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/auditd-modular-procwatch
+# Back within 1 s if it is killed; it then writes "started" and reads /proc again (docs/event-ids.md).
+Restart=always
+RestartSec=1
+# Same unprivileged user as Laurel. Two capabilities only:
+#   CAP_NET_ADMIN    receive the kernel's process events (NETLINK_CONNECTOR, CN_IDX_PROC; lab: without it no
+#                    events) and size its queue (SO_RCVBUFFORCE). It opens no other socket than netlink
+#                    (RestrictAddressFamilies) and changes nothing.
+#   CAP_AUDIT_WRITE  send its records into the audit trail as USER records
+User=_laurel
+Group=_laurel
+AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_AUDIT_WRITE
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -21,7 +21,7 @@ repository to the host over SSH (normalizing CRLF and BOM) and runs one script t
 `/root/auditd-modular-backup/<timestamp>/`, then runs `augenrules --load`.
 
 Everything at once: `--all` installs Laurel, the auditd settings, every rule module, the host rules, the integrity
-check, the command-line enricher and the capacity monitor. The rules are never locked: a `99-finalize.rules`
+check, the command-line enricher, the capacity monitor and the process watcher. The rules are never locked: a `99-finalize.rules`
 (`-e 2`) left by an earlier version is moved to the backup folder (the kernel keeps the lock until the next reboot).
 
 ```sh
@@ -145,6 +145,8 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   sustained overload. Look at the top keys/exe of that window (`scripts/measure.sh`) and the kernel log
   (`audit: backlog limit exceeded`).
 - `capacity monitor not running`: the service `auditd-modular-capacity` is installed but stopped (see below).
+- `procwatch not running`: the service `auditd-modular-procwatch` is installed but stopped: killed processes are
+  not recorded on the victim side (see below).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -157,10 +159,18 @@ host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal
 `WARN` (`near_ceiling`, `over_ceiling`) per host to see which server needs a higher ceiling. Levels and the knobs to
 raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
 
+### Process watcher
+`sh scripts/deploy.sh --procwatch --apply` (part of `--all`) installs `auditd-modular-procwatch`. It writes a `USER`
+record `auditd-modular-procwatch KILLED pid=... signal=... comm=... cmdline=...` (EventID 5, DET-080) for every
+process killed by a signal, whatever sent it, and its own state (`INFO started`, `INFO stopping`, `ALERT events
+lost`, EventID 142). SIEM: alert on `ALERT`, on a `SERVICE_STOP` of the unit (EventID 4) and on `started` outside a
+deploy or a reboot. Who killed a process: the EventID 112 event whose `OBJ_PID.opid` is its `pid`. Details and the
+ways around it: [event-ids.md](event-ids.md#killed-processes-process-watcher).
+
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
-`/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer and the
-command-line enricher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+`/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the
+command-line enricher, the capacity monitor, the process watcher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
 The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
 `augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 

@@ -93,9 +93,10 @@ EVENT_NAMES = {
     120: "KernelModuleUnload", 121: "KernelImageLoad", 122: "BpfProgram", 123: "SocketFilterAttach",
     124: "IoUringSetup", 125: "NetworkBind", 126: "RawSocketCreate", 127: "RawMemoryAccess", 128: "KernelLogClear",
     130: "AccountChange", 131: "ProcessCrash", 133: "FirewallConfigChange", 135: "ServiceStateChange",
-    140: "IntegrityCheck", 141: "CapacityWarning",
+    140: "IntegrityCheck", 141: "CapacityWarning", 142: "ProcessWatchStatus",
 }
-AUDIT_UNITS = ("auditd", "audit-rules", "auditd-modular-enrich", "auditd-modular-capacity", "auditd-modular-integrity")
+AUDIT_UNITS = ("auditd", "audit-rules", "auditd-modular-enrich", "auditd-modular-capacity", "auditd-modular-integrity",
+               "auditd-modular-procwatch")
 ACCOUNT_RECORDS = ("ADD_USER", "DEL_USER", "USER_MGMT", "ADD_GROUP", "DEL_GROUP", "GRP_MGMT")
 # Step 1, in order; condition: None, ("unit", units) / ("unit_other",) / ("prefix", text)
 RECORD_RULES = [
@@ -108,6 +109,8 @@ RECORD_RULES = [
     (("SERVICE_START", "SERVICE_STOP"), 135, ("unit_other",)),
     (("USER",), 140, ("prefix", "auditd-modular-integrity")),
     (("USER",), 141, ("prefix", "auditd-modular-capacity")),
+    (("USER",), 5, ("prefix", "auditd-modular-procwatch KILLED")),
+    (("USER",), 142, ("prefix", "auditd-modular-procwatch")),
     (("BPF",), 122, None),
 ]
 # Step 2; "open", "mknod", "socket" are decided by arguments or key (by_args below)
@@ -122,7 +125,7 @@ for _ids, _n in (
         (("setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "ioctl"), 105),
         (("memfd_create",), 107), (("exit_group",), 5), (("fork", "vfork", "clone", "clone3"), 110),
         (("setuid", "setgid", "setreuid", "setregid", "setresuid", "setresgid"), 111),
-        (("kill", "tkill", "tgkill"), 112), (("prctl",), 113), (("unshare", "setns", "chroot", "pivot_root"), 114),
+        (("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"), 112), (("prctl",), 113), (("unshare", "setns", "chroot", "pivot_root"), 114),
         (("mount", "umount2", "move_mount"), 115), (("userfaultfd",), 116), (("socket",), "socket"),
         (("delete_module",), 120), (("kexec_load", "kexec_file_load"), 121), (("bpf",), 122), (("setsockopt",), 123),
         (("io_uring_setup",), 124), (("bind",), 125), (("syslog",), 128)):
@@ -180,6 +183,7 @@ RECORD_DETS = [
     (("BPRM_FCAPS",), "DET-076", ["T1548"]), (("ADD_GROUP", "DEL_GROUP", "GRP_MGMT"), "DET-076", ["T1098.007"]),
     (("ADD_USER", "DEL_USER", "USER_MGMT"), "DET-076", ["T1136.001"]),
     (("CONFIG_CHANGE",), "DET-078", None), (("USER:auditd-modular-integrity",), "DET-078", None),
+    (("USER:auditd-modular-procwatch",), "DET-080", None),
 ]
 # MITRE of each DET, as in docs/detection-registry.md (parent technique left out when a sub-technique is listed)
 DET_MITRE = {
@@ -201,7 +205,7 @@ DET_MITRE = {
     "DET-064": ["T1205.002"], "DET-065": ["T1685.006"], "DET-066": ["T1036"], "DET-067": ["T1027.011"],
     "DET-068": ["T1548.001", "T1548.003"], "DET-069": ["T1548.001"], "DET-070": ["T1068"], "DET-071": ["T1068"],
     "DET-072": ["T1547.006"], "DET-073": ["T1611"], "DET-074": ["T1548.003"], "DET-075": ["T1548"],
-    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"], "DET-079": [],
+    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"], "DET-079": [], "DET-080": ["T1685"],
 }
 
 
@@ -254,9 +258,12 @@ def classify(types, sc_name, key, args, user_msg=None, unit=None):
     if eid is None:
         eid = 0
     dets, mitre = [], []
-    is_integrity = "USER" in types and isinstance(user_msg, str) and user_msg.startswith("auditd-modular-integrity")
+    user_text = user_msg if "USER" in types and isinstance(user_msg, str) else None
     for recs, det, mt in RECORD_DETS:
-        hit = is_integrity if recs[0].startswith("USER:") else any(t in types for t in recs)
+        if recs[0].startswith("USER:"):
+            hit = user_text is not None and user_text.startswith(recs[0][5:])
+        else:
+            hit = any(t in types for t in recs)
         if hit and det not in dets:
             dets.append(det)
             mitre += mt if mt is not None else DET_MITRE.get(det, [])

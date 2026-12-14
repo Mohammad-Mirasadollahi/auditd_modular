@@ -24,6 +24,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
                    │                    (optional) auditd-modular-enrich ──> /var/log/auditd-modular/audit.log ──> SIEM
                    └──> /var/log/audit/audit.log (raw, optional: write_logs)
 (optional) auditd-modular-capacity: reads Laurel's log rate and the kernel queue ──> /var/log/auditd-modular/capacity.log
+(optional) auditd-modular-procwatch: kernel process events (killed processes) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below).

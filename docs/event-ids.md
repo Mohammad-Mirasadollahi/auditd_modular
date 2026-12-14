@@ -37,7 +37,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 2 | FileCreateTime | a process set a file's timestamps (timestomping) | 2 A process changed a file creation time; see "Differences" |
 | 3 | NetworkConnect | a process opened an outbound connection (`connect`) | 3 Network connection |
 | 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
-| 5 | ProcessTerminate | a process ended by calling `exit_group` (normal exit; exit status in the event) | 5 Process terminated; see "Differences" |
+| 5 | ProcessTerminate | a process ended: by calling `exit_group` (normal exit, exit status in the event) or by a signal (killed; reported by the process watcher, signal in the event) | 5 Process terminated; see "Differences" |
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
 | 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
 | 10 | ProcessAccess | a process accessed another process (`ptrace`, `process_vm_readv/writev`) | 10 ProcessAccess |
@@ -56,7 +56,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 108 | DeviceNodeCreate | a device node or other special file (not a FIFO) was created (`mknod`) | — |
 | 110 | ProcessFork | a process forked (process-tree support, not an alert) | — |
 | 111 | PrivilegeChange | a process changed its user or group IDs (`setuid` family) | — |
-| 112 | ProcessSignal | a process sent SIGKILL or SIGTERM to another process | — |
+| 112 | ProcessSignal | a process sent a signal that ends or stops a process (every signal except 0, `SIGCHLD`, `SIGCONT`, `SIGURG`, `SIGWINCH` and glibc's internal 32 and 33) | — |
 | 113 | ProcessNameChange | a process changed its own name (`prctl(PR_SET_NAME)`) | — |
 | 114 | NamespaceChange | a process changed namespace or root (`unshare`, `setns`, `chroot`, `pivot_root`) | — |
 | 115 | MountChange | a file system was mounted, unmounted or moved | — |
@@ -76,6 +76,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 135 | ServiceStateChange | another systemd service started or stopped | — (Sysmon 4 covers only Sysmon itself) |
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
+| 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
 
 Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
 DNS, clipboard, named pipe connect, PE files) and 255.
@@ -94,10 +95,12 @@ event also has a `SYSCALL` record:
 | `ANOM_ABEND` | 131 | — |
 | `ADD_USER`, `DEL_USER`, `USER_MGMT`, `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | 130 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity` or `auditd-modular-integrity` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity` or `auditd-modular-procwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
+| `USER` | 5 | text starts with `auditd-modular-procwatch KILLED` |
+| `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `BPF` | 122 | — |
 
 The "text" of a `USER` record is its `msg` value. When the text contains `key: value` parts, Laurel splits it
@@ -128,7 +131,7 @@ Laurel translates it) decides:
 | `exit_group` | 5 |
 | `fork`, `vfork`, `clone`, `clone3` | 110 |
 | `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid` | 111 |
-| `kill`, `tkill`, `tgkill` | 112 |
+| `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | 112 |
 | `prctl` | 113 |
 | `unshare`, `setns`, `chroot`, `pivot_root` | 114 |
 | `mount`, `umount2`, `move_mount` | 115 |
@@ -247,6 +250,7 @@ Records of step 1 add (before the key's entries):
 | `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | DET-076 | T1098.007 |
 | `ADD_USER`, `DEL_USER`, `USER_MGMT` | DET-076 | T1136.001 (inferred: the registry lists it for DET-020, account files) |
 | `CONFIG_CHANGE`, `USER` `auditd-modular-integrity` | DET-078 | from the registry |
+| `USER` `auditd-modular-procwatch` | DET-080 | from the registry |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
 left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that
@@ -264,14 +268,50 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   "terminates all threads in the calling process's thread group"; the glibc `_exit()`/`exit()` wrapper calls it
   since glibc 2.3, [_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html)). A process ended by a signal
   (`SIGKILL`, `SIGTERM`, `SIGSEGV`, ...; [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html): "Default
-  action is to terminate the process") makes no system call, so it has **no** 5 event (lab: `kill -9` and
-  `timeout` → none). A crash with a core dump still gives 131 (`ANOM_ABEND`); a `kill` with SIGKILL/SIGTERM by a
-  logged-in user gives 112. Sysmon's ProcessGuid is replaced by Laurel's `SYSCALL.PID.EVENT_ID`: the `ID` of the
+  action is to terminate the process") makes no system call, so audit cannot see its end (lab: `kill -9` and
+  `timeout` → no `exit_group`). Those ends come from the **process watcher** (below) as a `USER` record, also 5.
+  A crash with a core dump also gives 131 (`ANOM_ABEND`). Sysmon's ProcessGuid is replaced by Laurel's `SYSCALL.PID.EVENT_ID`: the `ID` of the
   event in which the process was executed (lab-observed: the 5 event of `sh -c 'exit 7'` names the `ID` of its 1
   event). The exit status is `SYSCALL.ARGV[0]` (hex); the parent sees `status & 0xFF` (_exit(2)).
 - **6:** a Linux kernel module plays the role of a Windows driver; Sysmon's hash/signature fields are not present.
 - **11** includes writes to existing files and new directories, because file watches (`-p wa`) fire on any write
   open. Sysmon 11 is "created or overwritten".
+
+## Killed processes (process watcher)
+A process killed by a signal does not run any more code, so no audit rule can record its end. Two sources cover it:
+
+| Side | Source | EventID | Can it be avoided? |
+| :--- | :--- | ---: | :--- |
+| **Victim** (the process that ended) | the kernel's process events connector (`NETLINK_CONNECTOR`, `CN_IDX_PROC`, [linux/cn_proc.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h)), read by `auditd-modular-procwatch` | 5, DET-080 | No by the killer: the kernel sends an exit event for **every** process from its exit path, whatever ended it (`kill` from any program or container, `systemctl kill`, `cgroup.kill`, the OOM killer, `SIGSEGV`, `SIGPIPE`, timers, `PR_SET_PDEATHSIG`, a 32-bit program). Only by stopping the watcher itself, which is logged (next table). |
+| **Sender** (who sent the signal) | audit rules on `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal`, 64- and 32-bit, every user (no `auid` filter) | 112, DET-014 | Signals sent by the kernel itself (OOM killer, faults, `SIGPIPE`, timers, `cgroup.kill`) have no sender syscall: the victim side still reports them. |
+
+The watcher writes one `USER` record per killed process (only the main thread, `pid` = thread group ID):
+
+```
+auditd-modular-procwatch KILLED pid=27089 ppid=27077 uid=0 signal=9 signame=SIGKILL core=no info=exec comm="sleep" cmdline="sleep 30"
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `pid`, `ppid` | the process and its parent (from the kernel event) |
+| `signal`, `signame` | the signal that ended it (`exit_code & 0x7f`; [wait(2)](https://man7.org/linux/man-pages/man2/wait.2.html) `WTERMSIG`) |
+| `core` | `yes` when a core dump was written (`exit_code & 0x80`, `WCOREDUMP`) |
+| `uid`, `comm`, `cmdline` | owner, name and command line (first 256 bytes), read from `/proc` when the process executed its program (`info=exec`) or when the watcher started (`info=start`); a forked child that never executed a program gets its parent's (`info=parent`); `info=none` if neither is known. These come from the process, so they are the last fields. A value of printable ASCII without `"`, `'` or `\` is quoted; any other value is hex, like audit's own untrusted strings (so a crafted name cannot add fields). |
+
+Who killed it: the 112 event whose `OBJ_PID.opid` is the same `pid`, just before. No 112 event means the kernel
+ended it (or the sender is a kernel feature listed above). Process lifetime: the 1 event of the same `pid`
+before it.
+
+Ways around it, and what records them:
+
+| Attempt | What records it |
+| :--- | :--- |
+| stop or disable the watcher (`systemctl stop`) | `SERVICE_STOP` → 4; the watcher writes `stopping` (142); the integrity check (DET-078) reports `procwatch not running` |
+| kill the watcher (`kill -9`, `systemctl kill`) | systemd writes `SERVICE_STOP` with `res=failed` → 4 in every case; a `kill` syscall also gives the sender's 112 event (`systemctl kill -s KILL` uses `cgroup.kill`, no syscall: lab); systemd restarts it within 1 s and it writes `started` (142) and reads `/proc` again. Kills during that second are seen only on the sender side (112). |
+| flood the kernel with process events so the watcher's queue overflows (`ENOBUFS`) | the watcher writes `ALERT events lost` (142) with the count; its queue is 8 MiB (`SO_RCVBUFFORCE`) |
+| fake a `KILLED` record | needs `CAP_AUDIT_WRITE`; a genuine one has `uid` = Laurel's user and `PID.EVENT_ID` = the watcher's exec event |
+| stop the process instead of killing it (`SIGSTOP`) | the sender's 112 event (`SIGSTOP` is recorded); not by the watcher (the process did not end) |
+| freeze it with the cgroup freezer (`cgroup.freeze`) | not recorded (cgroup files are not watched, DET-052) |
 
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
@@ -281,8 +321,9 @@ On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `E
 - `EVENT` exists only in the enricher's log. A host without the enricher has no EventID.
 - Where a key belongs to several DETs that differ only by path (for example `tactic_persistence_systemd`, DET-015
   and DET-033), all of them are listed; the path is in the event's `PATH` records.
-- 5 misses processes killed by a signal and processes whose last thread ends with the raw `exit` system call
-  ("terminates only the calling thread", _exit(2); not audited, it fires for every thread).
+- 5 misses processes whose last thread ends with the raw `exit` system call ("terminates only the calling
+  thread", _exit(2); not audited, it fires for every thread). Killed processes are reported only while the process
+  watcher runs (see "Killed processes" for what it cannot see).
 - Flag decoding uses the generic Linux values (`asm-generic/fcntl.h`, `linux/stat.h`), the same values the rules use
   (`a2&=0x400000`). They match x86_64 and i386, where this project is tested.
 
@@ -301,6 +342,7 @@ file first, then the code, then run the check.
 ## Sources
 - Sysmon event IDs and names: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).
 - Audit record types (`CONFIG_CHANGE`, `NETFILTER_CFG`, `ANOM_ABEND`, `BPF`, ...): [linux/audit.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h).
+- Process events connector: [linux/cn_proc.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h), [kernel/cn_proc.c](https://github.com/torvalds/linux/blob/master/drivers/connector/cn_proc.c); exit status: [wait(2)](https://man7.org/linux/man-pages/man2/wait.2.html).
 - Process end: [exit_group(2)](https://man7.org/linux/man-pages/man2/exit_group.2.html), [_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html), [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html).
 - Open flags: [open(2)](https://man7.org/linux/man-pages/man2/open.2.html), values in [asm-generic/fcntl.h](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/fcntl.h).
 - File types: [mknod(2)](https://man7.org/linux/man-pages/man2/mknod.2.html), [inode(7)](https://man7.org/linux/man-pages/man7/inode.7.html), values in [linux/stat.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/stat.h).

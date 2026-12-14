@@ -140,6 +140,10 @@ cases = [
     ("USER integrity, msg split by Laurel → 140", E.classify_event({"ID": "1:1", "USER": {
         "msg": {"text": "auditd-modular-integrity OK"}}}), (140, ["DET-078"], ["T1685.004"])),
     ("USER capacity → 141", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-capacity WARN x"}})[0], 141),
+    ("USER procwatch KILLED → 5, DET-080", E.classify_event({"ID": "1:1", "USER": {
+        "msg": "auditd-modular-procwatch KILLED pid=1 ppid=1 uid=0 signal=9"}}), (5, ["DET-080"], ["T1685"])),
+    ("USER procwatch started → 142", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-procwatch INFO started"}})[:2], (142, ["DET-080"])),
+    ("pidfd_send_signal → 112", C((), "pidfd_send_signal", "tactic_evasion_kill", ["0x3", "0x9", "0x0", "0x0"]), (112, ["DET-014"], ["T1685"])),
     ("USER other → 0", E.classify_event({"ID": "1:1", "USER": {"msg": "something else"}})[0], 0),
     ("SERVICE_START auditd → 4", E.classify_event({"ID": "1:1", "SERVICE_START": {"msg": {"unit": "auditd"}}})[0], 4),
     ("SERVICE_STOP other unit → 135", E.classify_event({"ID": "1:1", "SERVICE_STOP": {"msg": {"unit": "cron"}}})[0], 135),

@@ -94,8 +94,8 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity` with all rule modules. Single parts:
-`--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--rules 00,10,...`
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch` with all rule modules. Single parts:
+`--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 
 #### Command-line enricher (`--enrich`)
@@ -140,11 +140,11 @@ as in Sysmon; Linux-only events have their own numbers from 100; 0 means not cla
 
 | EventID | Event | EventID | Event |
 | ---: | :--- | ---: | :--- |
-| 1 / 5 | ProcessCreate (exec) / ProcessTerminate (exit) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
+| 1 / 5 | ProcessCreate (exec) / ProcessTerminate (exit or killed) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
 | 2 | FileCreateTime (timestomp) | 110–116 | fork, uid change, kill, name change, namespace, mount, exploit primitives |
 | 3 | NetworkConnect (outbound) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
 | 4 / 16 | audit service state / audit configuration change | 130–135 | account change, crash, firewall change, other services |
-| 6 | DriverLoad (kernel module) | 140 / 141 | integrity check / capacity warning |
+| 6 | DriverLoad (kernel module) | 140 / 141 / 142 | integrity check / capacity warning / process watcher status |
 | 9, 10, 11, 17, 26 | RawAccessRead, ProcessAccess, FileCreate, PipeCreated, FileDeleteDetected | 0 | Other |
 
 Full list, how each number is chosen and the differences from Sysmon: [docs/event-ids.md](docs/event-ids.md).
@@ -166,7 +166,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 64)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 65)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -202,7 +202,7 @@ integrity check, the native `CONFIG_CHANGE` records and the SIEM ([docs/operatio
 ### Roll back
 
 ```sh
-sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer, the enricher and the capacity monitor
+sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer, the enricher, the capacity monitor and the process watcher
 ```
 
 The rollback is immediate.
@@ -257,9 +257,10 @@ key to its detection, MITRE technique and sources.
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
 | `scripts/capacity.py` | Optional capacity monitor: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
+| `scripts/procwatch.py` | Process watcher: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
-| `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher and the capacity monitor |
+| `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher, the capacity monitor and the process watcher |
 | `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |

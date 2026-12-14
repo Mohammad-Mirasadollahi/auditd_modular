@@ -5,8 +5,9 @@
 # Usage:
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
-#                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N]
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity, with all rule modules.
+#                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N] [--procwatch]
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch,
+#                      with all rule modules.
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
 #     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
 #                      (to install or update only a component, e.g. --rules none --enrich)
@@ -27,13 +28,15 @@
 #                    above its ceiling, its kernel queue fills or records are lost
 #   --ceiling N      this host's ceiling in events/s (from tests/perf/stress.py --capacity), written to
 #                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
+#   --procwatch      install the process watcher (scripts/procwatch.py, service auditd-modular-procwatch): writes
+#                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
 # When the integrity check is installed, every --apply ends by recording a new baseline.
 # The rules are never locked: a 99-finalize.rules (-e 2) left by an earlier version is moved to the backup folder.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
       case "$RAWLOG" in yes|no) ;; *) echo "--raw-log needs yes or no" >&2; exit 2 ;; esac ;;
     --no-enrich) NO_ENRICH=1 ;;
     --capacity) DO_CAP=1 ;;
+    --procwatch) DO_PW=1 ;;
     --ceiling) shift; CEILING="$1"
       case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -59,7 +63,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -195,6 +199,21 @@ if [ "$DO_CAP" -eq 1 ]; then
   run systemctl daemon-reload
   run systemctl enable auditd-modular-capacity.service
   run systemctl restart auditd-modular-capacity.service
+fi
+
+if [ "$DO_PW" -eq 1 ]; then
+  echo "== Process watcher (auditd-modular-procwatch)"
+  for pair in "scripts/procwatch.py:/usr/local/sbin/auditd-modular-procwatch:0755" \
+              "auditd/systemd/auditd-modular-procwatch.service:/etc/systemd/system/auditd-modular-procwatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-procwatch.service
+  run systemctl restart auditd-modular-procwatch.service
 fi
 
 if [ -n "$BACKLOG" ]; then

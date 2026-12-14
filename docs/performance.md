@@ -68,6 +68,14 @@ Laurel adds the process's and its parent's command line (`PID.ARGV`, `PPID.ARGV`
 processes, count it in the ceiling ([Capacity of each server](#capacity-of-each-server)); to leave it out, delete
 `/etc/audit/rules.d/12-process-end.rules` and run `augenrules --load`.
 
+**Process watcher and the wider signal rules (DET-080, DET-014), added after these measurements:** the watcher reads
+the kernel's process events (exec and exit only, filtered in the kernel) and writes an audit record only for a
+killed process. Lab, extreme burst (8 000 threads, 2 000 forks and 3 000 killed processes in 12 s): 0.84 s of CPU
+(≈ 7 % of a core, mostly the 3 000 records), 13 MB memory, all 3 000 kills recorded, no overflow, `lost 0`. At
+rest it uses no measurable CPU. The signal rules now cover every user and both ABIs; on the idle lab host they
+recorded nothing in 2 minutes. Programs that signal other processes all the time (a .NET runtime suspending threads
+with a real-time signal, inferred) would add events: check `scripts/measure.sh` for `tactic_evasion_kill`.
+
 ## Pipeline capacity
 One worker at fixed rates of audited, written events (`connect_udp`, 1 event each), 20 s each:
 
