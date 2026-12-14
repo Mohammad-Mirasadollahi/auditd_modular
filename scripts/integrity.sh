@@ -37,7 +37,7 @@ files() {
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
            /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
-           /usr/local/sbin/auditd-modular-skip-rules; do [ -f "$f" ] && echo "$f"; done
+           /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/tuning.toml; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 

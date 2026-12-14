@@ -6,9 +6,10 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--net-filter]
+#                        [--procwatch] [--net-filter] [--tuning]
+#   sh scripts/deploy.sh --tuning [--apply]                after editing /etc/auditd-modular/tuning.toml: only that
 #     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter
-#                      --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
+#                      --tuning#                      --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
 #     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
@@ -38,6 +39,11 @@
 #                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
 #   --net-filter     generate 49-network-trusted.rules (auditd-modular-net-filter): outbound connections of
 #                    trusted system programs (package updates, NTP, DNS upstream, ...) are not recorded; docs/network.md
+#   --tuning         the tuning file /etc/auditd-modular/tuning.toml (docs/tuning.md): installs the example
+#                    (auditd/tuning.example.toml, every rule commented out) when the file does not exist, never
+#                    overwrites it; checks it (auditd-modular-enrich --tuning-check) and reloads the enricher only when
+#                    the check passes. Alone (no other option), it does only this and records the integrity baseline:
+#                    no rule module is installed or loaded.
 #   --procwatch      install the process watcher (auditd-modular-procwatch, service of the same name): writes
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
@@ -50,10 +56,13 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+DO_TUN=0; OTHER=0
 APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_NET=0
 while [ $# -gt 0 ]; do
+  case "$1" in --apply|--tuning) ;; *) OTHER=1 ;; esac
   case "$1" in
     --apply) APPLY=1 ;;
+    --tuning) DO_TUN=1 ;;
     --all) ALL=1 ;;
     --rules) shift; RULES="$1" ;;
     --laurel) DO_LAUREL=1 ;;
@@ -80,7 +89,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_NET=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_NET=1; DO_TUN=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
@@ -111,7 +120,47 @@ bins_ready() {  # the Rust binaries exist and match their sources; builds them i
   echo "ERROR: no binaries in rust/target/release and no cargo: build them on a build host (sh scripts/build.sh)" >&2
   return 1
 }
-if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_NET" -eq 1 ]; then bins_ready; fi
+if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_TUN" -eq 1 ]; then bins_ready; fi
+
+# ---- tuning file (docs/tuning.md)
+TUNF=/etc/auditd-modular/tuning.toml
+tuning_step() {
+  echo "== Tuning file ($TUNF, docs/tuning.md)"
+  if [ -f "$TUNF" ]; then
+    echo "unchanged: $TUNF (yours; never overwritten)"
+  else
+    echo "install: $TUNF (the example: every rule commented out, nothing is filtered)"
+    run install -d -m 0755 /etc/auditd-modular
+    run install -m 0640 "$REPO/auditd/tuning.example.toml" "$TUNF"
+  fi
+  if [ "$APPLY" -ne 1 ]; then
+    [ -f "$TUNF" ] && "$BIN/auditd-modular-enrich" --tuning-check "$TUNF" | sed 's/^/DRY-RUN: check: /'
+    echo "DRY-RUN: chown root:_laurel $TUNF; systemctl reload auditd-modular-enrich (when the check passes)"
+    return 0
+  fi
+  # the enricher runs as _laurel: it reads the file through its group
+  id _laurel >/dev/null 2>&1 && chown root:_laurel "$TUNF" && chmod 0640 "$TUNF"
+  if ! "$BIN/auditd-modular-enrich" --tuning-check "$TUNF"; then
+    echo "ERROR: $TUNF has errors (above): the enricher was not reloaded and keeps the rules it uses" >&2
+    return 1
+  fi
+  if systemctl is-active --quiet auditd-modular-enrich.service; then
+    if ! cmp -s "$BIN/auditd-modular-enrich" /usr/local/sbin/auditd-modular-enrich; then
+      echo "NOTE: the installed enricher differs from this repository's: to update it, deploy.sh --rules none --enrich --apply"
+    fi
+    systemctl reload auditd-modular-enrich.service && echo "enricher reloaded: journalctl -u auditd-modular-enrich shows tuning_loaded"
+  else
+    echo "NOTE: the enricher is not running; it reads the file when it starts"
+  fi
+}
+if [ "$DO_TUN" -eq 1 ] && [ "$OTHER" -eq 0 ]; then
+  # --tuning alone: the file only, no rule module, no load
+  rc=0; tuning_step || rc=1
+  if [ "$rc" -eq 0 ] && [ -x /usr/local/sbin/auditd-modular-integrity ]; then
+    run /usr/local/sbin/auditd-modular-integrity --baseline
+  fi
+  exit $rc
+fi
 
 enabled=$(auditctl -s | awk '$1=="enabled"{print $2}')
 if [ "$enabled" = "2" ]; then
@@ -210,6 +259,8 @@ if [ "$DO_ENRICH" -eq 1 ]; then
   run systemctl enable auditd-modular-enrich.service
   run systemctl restart auditd-modular-enrich.service
 fi
+
+if [ "$DO_TUN" -eq 1 ]; then tuning_step || true; fi
 
 if [ -n "$CEILING" ]; then
   echo "== Ceiling of this host: $CEILING events/s (/etc/auditd-modular/capacity.conf)"

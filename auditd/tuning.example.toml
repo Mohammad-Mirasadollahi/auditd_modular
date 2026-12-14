@@ -1,0 +1,55 @@
+# Auditd-Modular tuning file: events to leave out of the final log (docs/tuning.md).
+#
+# Installed as /etc/auditd-modular/tuning.toml by "sh scripts/deploy.sh --tuning --apply" when that file does not
+# exist yet; an existing file is never overwritten. As shipped, every rule below is a comment: nothing is filtered.
+#
+# Daily use:
+#   1. Find the fields of a noisy event and a rule to start from:
+#        grep -m1 '"EventID":3,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule
+#   2. Add the rule below with mode = "test": matching events are kept, marked with EVENT.TuningTest.
+#   3. Check it on yesterday's log:
+#        auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1
+#   4. Apply (checks the file, reloads the enricher, updates the integrity baseline):
+#        sh scripts/deploy.sh --tuning --apply
+#   5. When the marked events are the ones you meant, change mode to "drop" and apply again.
+#
+# A rule: a name, the EventIDs it applies to, and conditions "FIELD" = { operator = value }. All conditions of a
+# rule must hold; any rule can drop an event. FIELD is the path of the field exactly as in the event
+# (SYSCALL.exe, EVENT.Network.DestinationIp, ...). Operators: is, in, begins_with, ends_with, contains, regex,
+# cidr, lt, le, gt, ge. Values are case-sensitive and written as they appear in the event: Laurel writes "+" as
+# %2b and "%" as %25. EventIDs 4, 16 and 140-143 and audit-tampering events are never dropped.
+#
+# Prefer conditions an attacker cannot choose: the program (SYSCALL.exe, in a root-owned directory) and the user.
+
+version = 1
+mode = "drop"            # the default for rules without their own mode
+
+# --- Examples (remove the leading "# " of a rule to use it) ---
+
+# A backup agent's connections to the local network (EventID 3, NetworkConnect). An IPv4 network also matches
+# the ::ffff: form of the same addresses.
+# [[exclude]]
+# name = "backup-agent-lan"
+# eventid = [3]
+# mode = "test"
+# [exclude.match]
+# "EVENT.Process.Image" = { is = "/opt/backup/bin/agent" }
+# "EVENT.Network.DestinationIp" = { cidr = ["192.0.2.0/24", "198.51.100.0/24"] }
+
+# A monitoring agent that starts the same helper programs every minute (EventID 1, ProcessCreate).
+# [[exclude]]
+# name = "monitoring-helpers"
+# eventid = [1]
+# mode = "test"
+# [exclude.match]
+# "SYSCALL.PPID.exe" = { is = "/usr/sbin/zabbix_agentd" }
+# "SYSCALL.UID" = { is = "zabbix" }
+
+# Java application servers (regular expression; anchor it with ^ and $).
+# [[exclude]]
+# name = "java-app-servers"
+# eventid = [1, 5]
+# mode = "test"
+# [exclude.match]
+# "SYSCALL.exe" = { regex = '^/usr/lib/jvm/[^/]+/bin/java$' }
+# "SYSCALL.UID" = { in = ["tomcat", "jetty"] }
