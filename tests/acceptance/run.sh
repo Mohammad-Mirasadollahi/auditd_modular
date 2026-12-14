@@ -374,11 +374,14 @@ t62() { mon=/usr/local/sbin/auditd-modular-capacity; st="$REPO/tests/perf/stress
         mp=$!; sleep 2
         python3 -I "$st" --rate 600 --secs 8 --max-secs 0 connect_udp >/dev/null
         wait "$mp"; rm -f "$conf"
-        for want in '"level":"WARN","reasons":["over_ceiling"]' '"reasons":["back_to_normal"]'; do
+        # the warning names the load as its biggest source: the stress worker's UDP datagrams (docs/performance.md)
+        for want in '"level":"WARN","reasons":["over_ceiling"]' '"reasons":["back_to_normal"]' \
+                    '"top":[{"exe":"/usr/bin/python3' '"key":"tactic_c2_network_out"'; do
           if grep -qF "$want" "$log"; then echo "PASS  #62 capacity log: $want"; PASS=$((PASS + 1))
           else echo "FAIL  #62 capacity log: $want"; FAIL=$((FAIL + 1)); fi
         done
-        nat 62 capacity USER 'auditd-modular-capacity WARN over_ceiling'; }
+        nat 62 capacity USER 'auditd-modular-capacity WARN over_ceiling'
+        nat 62 capacity USER 'top1_key=tactic_c2_network_out'; }
 
 # Event IDs (docs/event-ids.md): real actions must get the EventID and DET the document gives them.
 t63() { elog=/var/log/auditd-modular/audit.log
