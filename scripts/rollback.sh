@@ -1,7 +1,7 @@
 #!/bin/sh
 # Emergency rollback (docs/operations.md). Run ON the server as root.
 # Disables the Laurel plugin and moves this project's rule modules out of /etc/audit/rules.d.
-# Also removes the integrity timer and the command-line enricher service.
+# Also removes the integrity timer, the command-line enricher and the capacity monitor services.
 # If rules are locked (enabled 2), files are changed but take effect only after a reboot.
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -26,6 +26,13 @@ if [ -f /etc/systemd/system/auditd-modular-integrity.timer ]; then
   echo "integrity check timer removed"
 fi
 
+if [ -f /etc/systemd/system/auditd-modular-capacity.service ]; then
+  systemctl disable --now auditd-modular-capacity.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-capacity.service /usr/local/sbin/auditd-modular-capacity "$BACKUP/" 2>/dev/null || true
+  [ -f /etc/auditd-modular/capacity.conf ] && mv /etc/auditd-modular/capacity.conf "$BACKUP/"
+  systemctl daemon-reload
+  echo "capacity monitor removed (its log /var/log/auditd-modular/capacity.log is kept)"
+fi
 if [ -f /etc/systemd/system/auditd-modular-enrich.service ]; then
   systemctl disable --now auditd-modular-enrich.service 2>/dev/null || true
   mv /etc/systemd/system/auditd-modular-enrich.service /usr/local/sbin/auditd-modular-enrich "$BACKUP/" 2>/dev/null || true

@@ -164,13 +164,45 @@ The ceiling depends on CPU count and speed, the kernel, and what else runs on th
    the queue and, with `--backlog_wait_time 0`, nothing on the host can stall.
 3. **Rule of thumb:** keep the peak below **half** of the capacity. The kernel queue (`-b 32768`) absorbs short bursts
    above it: ≈ 16 s at 2 000 events/s over the capacity.
-4. **If the host needs more:** see "Raising the ceiling" below.
+4. **Tell the host its ceiling:** `sh scripts/deploy.sh --capacity --ceiling N --apply` (N = the lowest result).
+   From then on the capacity monitor reports when the host goes above it (next section).
+5. **If the host needs more:** see "Raising the ceiling" below.
 
 Measured spread on the lab VM: 6 000, 4 000, 6 000, 6 000, 2 500 and 3 000 events/s over six ramps on the same day.
 During a 3 000/s step the VM had no CPU steal and was 40–60% idle, but disk writes came in bursts of 25–56 MB/s
 (normally ≈ 7 MB/s): every event is written up to three times (auditd's raw log, Laurel's log, the enricher's log),
 and the backlog spikes when a writer waits for writeback. So the ceiling of a host depends on its disk as much as on
 its CPU, and varies with what else writes to that disk; hence the lowest of several runs.
+
+## Knowing when a host goes above its ceiling
+`deploy.sh --capacity` installs the capacity monitor (`scripts/capacity.py`, service `auditd-modular-capacity`,
+user `_laurel` with only `CAP_AUDIT_CONTROL` and `CAP_AUDIT_WRITE`). Every second it counts the events of Laurel's
+log per second (same definition as `peak_events_per_s` of `measure.sh`) and reads the kernel queue (`backlog`,
+`lost`) over netlink, without running `auditctl`. At the end of each 60 s window with something to report it writes
+one line:
+
+| Level | Reason | Meaning | What to do |
+| :--- | :--- | :--- | :--- |
+| WARN | `near_ceiling` | the busiest second reached 80% of the ceiling | watch it; plan to raise the ceiling or remove noise |
+| WARN | `over_ceiling` | at least one second at or above the ceiling | the kernel queue absorbs short bursts; if it repeats, raise the ceiling |
+| ALERT | `queue_filling` | the queue reached 10% of `backlog_limit`: the pipeline did not keep up | raise the ceiling (below) |
+| ALERT | `records_lost` | the kernel dropped records; events are missing | raise the ceiling now, and look for a flood (`measure.sh`) |
+| INFO | `back_to_normal` | the first quiet window after a warning | — |
+
+The line goes to `/var/log/auditd-modular/capacity.log` (JSON; collect it with the SIEM), the journal
+(`journalctl -u auditd-modular-capacity`) and the audit trail as a `USER` record whose text starts with
+`auditd-modular-capacity` (it can be dropped itself when the queue is full; the file keeps it). Example from the lab
+(ceiling 2 500, load 3 000 events/s):
+
+```json
+{"time":"2026-12-14T08:38:28+0000","level":"WARN","reasons":["over_ceiling"],"peak_events_per_s":3040,"peak_at":"2026-12-14T08:38:12+0000","ceiling":2500,"seconds_over_ceiling":14,"seconds_near_ceiling":0,"max_backlog":0,"backlog_limit":32768,"lost_new":0,"window_s":61,"advice":"raise this host's ceiling or remove noise: docs/performance.md#raising-the-ceiling"}
+```
+
+`/etc/auditd-modular/capacity.conf` holds `ceiling` (events/s), and optionally `warn_pct` (80), `queue_pct` (10) and
+`window` (60 s); the monitor rereads it when it changes. Without a ceiling only `queue_filling` and `records_lost`
+are reported. Cost on the lab host: under 1% of a core at 3 000 events/s (0.2 s CPU in 30 s, profiled), ≈ 20 MB RAM.
+The capacity test (`stress.py --capacity`) goes above the ceiling on purpose, so expect warnings while it runs.
+The integrity check hashes the monitor and its unit, and reports `capacity monitor not running`.
 
 ## Raising the ceiling
 Each knob is per host (`deploy.sh`), so one busy server can be raised without changing the others.
@@ -184,7 +216,8 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 | `--backlog N` | `deploy.sh --backlog 65536 --apply` (locked hosts: after reboot) | absorbs longer bursts (32 768 ≈ 16 s at 2 000 events/s above capacity; 65 536 ≈ 33 s) | kernel memory while the queue is full; does not raise sustained capacity |
 | More vCPU, faster disk | VM sizing | not measured here (inferred from the CPU and I/O profile above) | — |
 
-After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling.
+After any change: `python3 tests/perf/stress.py --capacity --secs 15` (twice) to see the new ceiling, then set it
+with `deploy.sh --ceiling N --apply`.
 
 ## Run it
 ```sh

@@ -89,15 +89,51 @@ cd /opt/auditd-modular
 sh scripts/deploy.sh --laurel --auditd-conf --host-rules            # dry run: shows what would change
 sh scripts/deploy.sh --laurel --auditd-conf --host-rules --apply    # all modules except 99 (the lock)
 systemctl restart auditd                                            # starts Laurel with its config
+
+# Optional
+sh scripts/deploy.sh --enrich --apply                 # command-line enricher (parent command lines)
+python3 tests/perf/stress.py --capacity --secs 15     # measure this host's ceiling (twice; take the lowest)
+sh scripts/deploy.sh --capacity --ceiling 2500 --apply   # log when this host goes above that ceiling
 ```
 
-Optional: `--enrich` installs the command-line enricher, which adds each event's parent command line
-(`SYSCALL.PPID.ARGV`, like Sysmon's `ParentCommandLine`). Then point the SIEM at `/var/log/auditd-modular/audit.log`
-instead of Laurel's log. Details: [docs/design.md](docs/design.md#command-line-enricher-optional).
+#### Command-line enricher (`--enrich`)
+Laurel gives each process event its own command line (`EXECVE.ARGV`), but for the parent only an event ID. The
+enricher (service `auditd-modular-enrich`) adds the parent's command line, like Sysmon's `ParentCommandLine`, and
+writes the result to `/var/log/auditd-modular/audit.log`: point the SIEM there instead of Laurel's log.
 
+Example from the lab: `sh -c 'echo backup-job; tar -czf /dev/null /etc/hostname; true'` (fields shortened).
+
+Laurel's log (`/var/log/laurel/audit.log`): who started `tar` is only an event ID.
+```json
+{"ID":"1797238082.713:3801567","SYSCALL":{"ppid":215702,"pid":215703,"comm":"tar","exe":"/usr/bin/tar","key":"tactic_execution",
+  "PPID":{"EVENT_ID":"1797238082.710:3801565"}},
+ "EXECVE":{"ARGV":["tar","-czf","/dev/null","/etc/hostname"]}}
+```
+Enricher's log (`/var/log/auditd-modular/audit.log`): the same event, with the parent's command line.
+```json
+{"ID":"1797238082.713:3801567","SYSCALL":{"ppid":215702,"pid":215703,"comm":"tar","exe":"/usr/bin/tar","key":"tactic_execution",
+  "PPID":{"EVENT_ID":"1797238082.710:3801565",
+          "ARGV":["sh","-c","echo backup-job; tar -czf /dev/null /etc/hostname; true"],
+          "ARGV_STR":"sh -c echo backup-job; tar -czf /dev/null /etc/hostname; true"}},
+ "EXECVE":{"ARGV":["tar","-czf","/dev/null","/etc/hostname"]}}
+```
+
+| Sysmon (event 1) | Auditd-Modular field |
+| :--- | :--- |
+| `CommandLine` | `EXECVE.ARGV` |
+| `ParentCommandLine` | `SYSCALL.PPID.ARGV` / `ARGV_STR` (enricher) |
+| `ParentProcessId`, `ParentImage` | `SYSCALL.ppid`, parent event's `SYSCALL.exe` (`PPID.EVENT_ID`) |
+
+When the parent forked without a logged exec (a subshell), the command line is read from `/proc` and marked
+`"ARGV_SOURCE":"proc"`; when `bash -c` replaced itself with its last command, the replaced process is in
+`SYSCALL.SPAWNED_BY.ARGV`. Other fields and limits: [docs/design.md](docs/design.md#command-line-enricher-optional).
+
+#### Capacity of each host (`--capacity`, `--ceiling N`)
 Per-host capacity knobs: `--backlog N`, `--raw-log yes|no`, `--no-enrich`. Measure a host's ceiling with
 `python3 tests/perf/stress.py --capacity` and its busiest second with `sh scripts/measure.sh 3600`
-([docs/performance.md](docs/performance.md#capacity-of-each-server)).
+([docs/performance.md](docs/performance.md#capacity-of-each-server)). `deploy.sh --capacity --ceiling N` installs a
+monitor that logs to `/var/log/auditd-modular/capacity.log` when the host goes above that ceiling, its kernel queue
+fills or records are lost ([details](docs/performance.md#knowing-when-a-host-goes-above-its-ceiling)).
 
 `--host-rules` runs `scripts/gen-host-rules.sh`, which writes `32-persistence-host.rules` for this host's users and
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
@@ -109,7 +145,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 61)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 62)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -153,7 +189,7 @@ auditctl -s | grep enabled                # after reboot: enabled 2
 ### Roll back
 
 ```sh
-sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer and the enricher
+sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /root/auditd-modular-backup/; also removes the integrity timer, the enricher and the capacity monitor
 ```
 
 Unlocked, the rollback is immediate; locked (`enabled 2`), reboot to apply it.
@@ -207,8 +243,9 @@ key to its detection, MITRE technique and sources.
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
+| `scripts/capacity.py` | Optional capacity monitor: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
-| `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer and the enricher |
+| `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher and the capacity monitor |
 | `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |

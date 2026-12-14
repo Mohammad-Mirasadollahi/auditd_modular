@@ -323,13 +323,14 @@ t60() { ic=/usr/local/sbin/auditd-modular-integrity
 # Command-line enricher: the parent's command line must be added to the child's exec event.
 #   a) parent is a logged exec (bash -c that forks)      -> SYSCALL.PPID.ARGV
 #   b) parent is a forked subshell without exec          -> SYSCALL.PPID.ARGV, ARGV_SOURCE "proc"
+#      (the subshell stays 2 s: /proc is read only while it runs, and Laurel may deliver the event late)
 #   c) bash execs its last command without forking       -> SYSCALL.SPAWNED_BY.ARGV (the replaced bash)
 # The child's own argv (sleep 0.3n) does not contain the marker, so a match can only come from the enrichment.
 t61() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] || { echo "SKIP  #61 enricher not installed (deploy.sh --enrich)"; return; }
         es=$(wc -l < "$elog"); rm -f "$CAP/ENRICH-test61.json"
         bash -c ": $TAG-t61a; /bin/sleep 0.31; true"
-        bash -c ": $TAG-t61b; ( /bin/sleep 0.32; true )"
+        bash -c ": $TAG-t61b; ( /bin/sleep 0.32; sleep 2; true )"
         bash -c ": $TAG-t61c; /bin/sleep 0.33"
         sleep 4
         tail -n +"$((es + 1))" "$elog" | python3 -I -c '
@@ -350,6 +351,22 @@ for part, field, src in sorted(want.values()):
     print(("PASS" if part in found else "FAIL") + "  #61 enrich " + part + ": " + field + ".ARGV (source " + src + ")")
 sys.exit(len(want) - len(found))' "$TAG" "$CAP/ENRICH-test61.json"
         r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
+
+# Capacity monitor: a run above a (test-only) ceiling must be logged to its file and to the audit trail.
+# A second instance with its own config, log and a 5 s window; the installed service is not touched.
+t62() { mon="$REPO/scripts/capacity.py"; st="$REPO/tests/perf/stress.py"
+        [ -f /etc/systemd/system/auditd-modular-capacity.service ] || { echo "SKIP  #62 capacity monitor not installed (deploy.sh --capacity)"; return; }
+        conf=$(mktemp); log="$CAP/CAPACITY-test62.log"; rm -f "$log"
+        printf 'ceiling = 200\nwindow = 5\n' > "$conf"
+        python3 -I "$mon" --config "$conf" --log "$log" --for 24 >/dev/null 2>&1 &
+        mp=$!; sleep 2
+        python3 -I "$st" --rate 600 --secs 8 --max-secs 0 connect_udp >/dev/null
+        wait "$mp"; rm -f "$conf"
+        for want in '"level":"WARN","reasons":["over_ceiling"]' '"reasons":["back_to_normal"]'; do
+          if grep -qF "$want" "$log"; then echo "PASS  #62 capacity log: $want"; PASS=$((PASS + 1))
+          else echo "FAIL  #62 capacity log: $want"; FAIL=$((FAIL + 1)); fi
+        done
+        nat 62 capacity USER 'auditd-modular-capacity WARN over_ceiling'; }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done

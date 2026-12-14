@@ -153,6 +153,7 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   (`--backlog_wait_time 0` drops instead of stalling the host): a flood (possibly an attempt to hide activity) or
   sustained overload. Look at the top keys/exe of that window (`scripts/measure.sh`) and the kernel log
   (`audit: backlog limit exceeded`).
+- `capacity monitor not running`: the service `auditd-modular-capacity` is installed but stopped (see below).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`. Locked hosts: run it after the reboot that loads new rules.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -165,6 +166,13 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
 
 To change rules on a locked host: edit or deploy the files, reboot, then run `auditd-modular-integrity --baseline`.
 To stop locking: delete `/etc/audit/rules.d/99-finalize.rules` and reboot.
+
+### Capacity monitor
+`sh scripts/deploy.sh --capacity --ceiling N --apply` (N from `tests/perf/stress.py --capacity`) reports when this
+host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal and a `USER` record
+`auditd-modular-capacity WARN|ALERT <reasons> ...`. SIEM: alert on `ALERT` (`queue_filling`, `records_lost`); collect
+`WARN` (`near_ceiling`, `over_ceiling`) per host to see which server needs a higher ceiling. Levels and the knobs to
+raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
 
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to

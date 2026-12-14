@@ -550,6 +550,7 @@ def capacity(secs, guard, out):
         print(f"CAPACITY: at least {last} events/s (highest step tested)")
     else:
         print(f"CAPACITY: {last} events/s sustained (not steady at {r}); compare with the peak of scripts/measure.sh")
+        print("Set the ceiling of this host to the lowest of several runs: sh scripts/deploy.sh --ceiling N --apply")
     return last
 
 

@@ -4,7 +4,7 @@
 #
 # Usage:
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
-#                        [--backlog N] [--raw-log yes|no] [--no-enrich]
+#                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N]
 #     --rules LIST     rule modules by numeric prefix (default: all except 99)
 #     --laurel         install laurel/config.toml and the auditd plugin file
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
@@ -18,12 +18,17 @@
 #     --raw-log yes|no auditd's own raw log (write_logs). Laurel writes the JSON log either way; "no" saves auditd
 #                      CPU and disk, but ausearch/aureport then have nothing to read. Needs: systemctl restart auditd
 #     --no-enrich      stop and disable the command-line enricher (point the SIEM back at Laurel's log)
+#   --capacity       install the capacity monitor (scripts/capacity.py, service auditd-modular-capacity): logs to
+#                    /var/log/auditd-modular/capacity.log, the journal and the audit trail when this host goes
+#                    above its ceiling, its kernel queue fills or records are lost
+#   --ceiling N      this host's ceiling in events/s (from tests/perf/stress.py --capacity), written to
+#                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
 #     --apply          actually change the system (otherwise dry run)
 # When the integrity check is installed, every --apply ends by recording a new baseline.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0
+APPLY=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -38,6 +43,9 @@ while [ $# -gt 0 ]; do
     --raw-log) shift; RAWLOG="$1"
       case "$RAWLOG" in yes|no) ;; *) echo "--raw-log needs yes or no" >&2; exit 2 ;; esac ;;
     --no-enrich) NO_ENRICH=1 ;;
+    --capacity) DO_CAP=1 ;;
+    --ceiling) shift; CEILING="$1"
+      case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -141,6 +149,35 @@ if [ "$DO_ENRICH" -eq 1 ]; then
   run systemctl daemon-reload
   run systemctl enable auditd-modular-enrich.service
   run systemctl restart auditd-modular-enrich.service
+fi
+
+if [ -n "$CEILING" ]; then
+  echo "== Ceiling of this host: $CEILING events/s (/etc/auditd-modular/capacity.conf)"
+  f=/etc/auditd-modular/capacity.conf
+  [ -f "$f" ] && run cp -p "$f" "$BACKUP/"
+  if [ "$APPLY" -eq 1 ]; then
+    mkdir -p /etc/auditd-modular
+    old=$(grep -vE '^\s*ceiling\s*=' "$f" 2>/dev/null || true)
+    { [ -n "$old" ] && echo "$old" || echo "# auditd-modular-capacity (scripts/capacity.py): warn_pct, queue_pct and window can be set here too"
+      echo "ceiling = $CEILING"; } > "$f.tmp" && chmod 0644 "$f.tmp" && mv "$f.tmp" "$f"
+  else echo "DRY-RUN: write ceiling = $CEILING to $f"; fi
+fi
+
+if [ "$DO_CAP" -eq 1 ]; then
+  echo "== Capacity monitor (auditd-modular-capacity)"
+  for pair in "scripts/capacity.py:/usr/local/sbin/auditd-modular-capacity:0755" \
+              "auditd/systemd/auditd-modular-capacity.service:/etc/systemd/system/auditd-modular-capacity.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  [ -f /etc/auditd-modular/capacity.conf ] || [ -n "$CEILING" ] || \
+    echo "NOTE: no ceiling set; measure it (tests/perf/stress.py --capacity) and run deploy.sh --ceiling N --apply"
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-capacity.service
+  run systemctl restart auditd-modular-capacity.service
 fi
 
 if [ -n "$BACKLOG" ]; then

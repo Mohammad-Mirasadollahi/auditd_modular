@@ -1,0 +1,37 @@
+[Unit]
+Description=Auditd-Modular capacity monitor: warns when this host goes above its audit ceiling
+Documentation=file:///usr/local/sbin/auditd-modular-capacity
+After=auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/auditd-modular-capacity
+Restart=always
+RestartSec=5
+# Same unprivileged user as Laurel (reads /var/log/laurel). Two capabilities only:
+#   CAP_AUDIT_CONTROL  read the kernel audit status (AUDIT_GET: backlog, lost); the code only reads; it
+#                      cannot change them on a locked host (-e 2); the integrity check (DET-078) reports any change
+#   CAP_AUDIT_WRITE    send its warnings into the audit trail as USER records
+User=_laurel
+Group=_laurel
+AmbientCapabilities=CAP_AUDIT_CONTROL CAP_AUDIT_WRITE
+CapabilityBoundingSet=CAP_AUDIT_CONTROL CAP_AUDIT_WRITE
+UMask=0027
+LogsDirectory=auditd-modular
+LogsDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
