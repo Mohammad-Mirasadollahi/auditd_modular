@@ -217,6 +217,10 @@ auditd-modular-enrich --config-dry-run /etc/auditd-modular/config.toml --input /
 sh scripts/deploy.sh --config --apply   # check the file, reload the enricher, update the integrity baseline
 ```
 
+The same file names more files for the kernel to record (an application's secrets, a key directory): a `[[watch]]`
+entry (path, access read/write/attr, name) becomes a kernel rule, after this project's own rules, when
+`deploy.sh --config --apply` runs ([docs/config.md](docs/config.md#22-watching-more-files-watch)).
+
 New rules start in test mode (events kept, marked `EVENT.ConfigTest`); switch them to `drop` once they mark only what
 you meant.
 

@@ -81,7 +81,7 @@ Events dropped earlier (kernel rules, Laurel's filters) never reach the enricher
 | Missing file | no filtering, normal operation; one line in the journal (`no config file ...`) |
 | Empty file, or only comments | valid, no rules; any other content needs `version = 1` |
 | Format | [TOML v1.0.0](https://toml.io/en/v1.0.0), UTF-8 (read with the `toml` crate, which also accepts TOML 1.1); a leading BOM and CRLF line ends are accepted (files edited on Windows) |
-| Size limits | file ≤ 1 MiB, ≤ 1 000 rules, ≤ 32 conditions per rule, value ≤ 4 096 bytes, each regex ≤ 1 MiB compiled |
+| Size limits | file ≤ 1 MiB, ≤ 1 000 rules, ≤ 32 conditions per rule, value ≤ 4 096 bytes, each regex ≤ 1 MiB compiled, ≤ 256 watches |
 | Example | `auditd/config.example.toml` in the repository; `deploy.sh --config` copies it only when the file does not exist |
 
 **Why TOML.** Laurel's configuration and Cargo already use it. Regular expressions are written as literal strings
@@ -123,6 +123,7 @@ eventid = [1]
   process tree in the SIEM keeps its anchors. Same meaning as Laurel's option of that name; it needs no memory.
 - Unknown keys, at any level, are errors: a typo (`contians`, `eventids`) is reported with the rule's name (or number)
   and the key, and syntax errors with their line; nothing unknown is ignored.
+- `[[watch]]` entries (more files for the kernel to record) may stand anywhere in the file: [section 22](#22-watching-more-files-watch).
 - Rule names appear in the counters and alerts the enricher writes as `USER` records. Laurel turns ` key=value` tokens
   of some `USER` texts into separate fields (lab: in the integrity check's record, ` lost=0)` became the field `lost`),
   so a name holds no space, `=`, `,` or `:`, and the counters use one field (section 9).
@@ -245,7 +246,8 @@ again before dropping (both, so a future code path cannot skip the check):
   alert on a sudden rise, or on a rule that drops most events.
 - **Messages** (EventID 143, `USER` record, also in the journal); free text comes last and its `=` characters are
   written as `:`:
-  - `INFO config_loaded rules=N mode=drop|test file=PATH` at start and after each reload;
+  - `INFO config_loaded rules=N mode=drop|test watches=N file=PATH` at start and after each reload (the watches are
+    kernel rules: deploy loads them, the enricher only counts them);
   - `ALERT config_invalid file=PATH kept=TEXT error=TEXT` (the file is refused; `kept` says which rules stay in use;
     see section 10);
   - `WARN config_warning file=PATH text=TEXT` for each warning of section 11.
@@ -383,6 +385,10 @@ file into kernel `never` rules automatically was designed and **is not planned**
 in [section 21](#21-left-out-on-purpose). For a program whose volume makes that cost matter on one host, write one
 kernel rule by hand ([section 20.2](#202-one-busy-program-on-one-host-a-kernel-never-rule)).
 
+The other way does exist: `[[watch]]` entries of this file become kernel rules that **add** files to record
+([section 22](#22-watching-more-files-watch)). A watch is written as the kernel takes it (a path, an access, a key);
+nothing is translated.
+
 ## 15. The filters of the kernel rules and Laurel, moved into this file
 
 On a host with the enricher (the default; `--all`), every exclusion the project ships is a rule of this file, so all
@@ -470,7 +476,7 @@ say so. Command lines cached before the update keep their old form until they le
 | 4. `--config-check`, `--config-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich.rs, auditd/config.example.toml |
 | 5. Unit `ExecReload`, `deploy.sh --config`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
 | 6. Watch on `/etc/auditd-modular/` (DET-007) | rules.d/20-execution-evasion.rules, docs/detection-registry.md |
-| 7. Tests | tests/config/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--config-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service) |
+| 7. Tests | tests/config/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--config-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service); `[[watch]]`: unit tests `watches` and `watch_host` (rust/src/config.rs), acceptance #70 |
 | 8. Documents | this document, README (step 7 Tune), operations.md, event-ids.md, design.md, detection-registry.md |
 
 ## 19. Coming from Sysmon
@@ -482,7 +488,7 @@ recorded, and the kernel can test only a few fields (syscall, program, user, pat
 | Sysmon | Here |
 | :--- | :--- |
 | Event types (EventID 1, 3, 11, ...), built into Sysmon | `rules.d/` (what the kernel records) and `rust/tables.json` (which EventID it becomes): shipped |
-| `onmatch="include"` (what is recorded) | the rule modules: chosen with `deploy.sh --rules`, not in this file |
+| `onmatch="include"` (what is recorded) | the rule modules (`deploy.sh --rules`), and more files with `[[watch]]` in this file ([section 22](#22-watching-more-files-watch)): the kernel records them, nothing is made and then dropped |
 | `RuleName` / `name="technique_id=..."` (meaning, written by the config's author) | `EVENT.DET` and `EVENT.MITRE`, from `rust/tables.json` and [detection-registry.md](detection-registry.md): shipped, with sources and lab tests |
 | `onmatch="exclude"` (noise of this host) | `[[exclude]]` rules of this file |
 | `condition="is"`, `begin with`, `end with`, `contains`, `image` | `is`, `begins_with`, `ends_with`, `contains`, plus `in`, `regex`, `cidr`, numeric comparisons |
@@ -555,9 +561,57 @@ Weighed on 2026-12-14 and refused; each would add more to understand than it giv
 | `include` rules (keep only what matches, as Sysmon's `onmatch="include"`) | One wrong rule hides everything else of that EventID, silently: a misspelt field matches nothing, an attacker's unusual port or path is not on the list. An exclude mistake can only drop too little. Choosing what is recorded is the rule modules' job (20.3). |
 | `keep` rules and negative operators | Most exceptions are a condition the kept events do not meet (20.1). A keep rule would make one rule's effect depend on another, and with kernel rules (next row) move rules between kernel and enricher unseen. |
 | Kernel rules generated from this file | Only rules whose every condition is a kernel field could move (moving part of a rule drops more than it says); `-F exe` and `-F path` compare files, the event compares names (the `/sys/fs/cgroup/../..` case of section 15); a keep or a new condition would move a rule back silently and change the CPU. The cost it saves is about 1% of a core at 100 program starts per second; where it matters, 20.2 does it for one program. |
-| A `[collect]` section (turn detections off, add watched paths) | `deploy.sh --rules` already chooses the modules; two ways to do one thing. |
+| A `[collect]` section to turn detections off | `deploy.sh --rules` already chooses the modules; two ways to do one thing. (Adding watched files was added later as `[[watch]]`, [section 22](#22-watching-more-files-watch): a watch is a path and an access, the line an administrator would write, so it has none of the problems of the row above.) |
+| Recording every file access in the kernel and selecting here (exclude by default, include per file) | Measured 2026-12-14 on the lab: 85 `openat` per second idle, 1 080 at 100 program starts per second (10 per start; 120 for one `python3` with a few imports). At 0.15 to 0.4 ms per event made and dropped, that is 16 to 43% of a core at 100 starts per second, and more than one core on a busy host; Laurel's RAM log fills in seconds. It shows nothing more than watching the chosen files, which `[[watch]]` does in the kernel at no cost for other files. |
 | No config file, only kernel and Laurel rules | The kernel cannot test command lines, parents or addresses (auditctl(8)), Laurel only keys, labels and addresses for all programs at once; no test mode, no check, no counters, and one wrong `never` rule hides everything it matches. |
 | The kernel records everything, this file selects | With audit the cost is paid when the event is made (lab: about 0.4 to 0.5 ms of one core per event through the pipeline, so about 2 000 events per second per core), and `openat` alone runs thousands of times per second on an idle server. Sysmon for Linux uses eBPF for this (section 19); this project would have to be rewritten. |
+
+## 22. Watching more files: `[[watch]]`
+
+The rule modules watch the files this project knows. A host has its own (an application's secrets, a licence file, a
+directory of keys): name them here and the kernel records them. Unlike an `[[exclude]]` rule this works in the kernel,
+before any event is made: a watch costs nothing for the other files.
+
+```toml
+[[watch]]
+name = "app-secrets"                 # the audit key: SYSCALL.key of the events, [A-Za-z0-9_-]{1,64}
+path = "/opt/app/config/secrets.yml" # a file or a directory (everything below it)
+access = ["read", "write"]           # any of "read", "write", "attr"
+```
+
+**How it is applied.** `deploy.sh --config --apply` checks the file, writes one line per watch,
+`-w PATH -p PERMS -k NAME` (`read` r, `write` w, `attr` a), to `/etc/audit/rules.d/98-config-watch.rules`, loads the
+rules and regenerates the skip rule and the read gate (`02-skip-unwatched.rules`: without that, the gate would end
+read-only opens before they reach a new read watch), then the integrity baseline. With no watch the file is removed.
+A reload of the enricher (`systemctl reload`) does not change kernel rules: run deploy. Watches work without the
+enricher too (`--no-enrich`): they are kernel rules.
+
+**Order.** The file sorts after every module of this project, and audit uses the first rule that matches
+(auditctl(8)): an event a project rule matches first keeps that rule's key, EventID and DET. A watch never hides or
+renames a detection; it adds events no project rule records. `--config-check` warns when a project watch already
+covers the path or lies below it (then those events keep the project's key).
+
+**The events.** EventID from the syscall, like any event ([event-ids.md](event-ids.md)): read-only open 106, open for
+writing or creating 11, deletion 26, rename 100, attribute changes by their syscall; `SYSCALL.key` is the name;
+`EVENT.DET` and `EVENT.MITRE` stay empty (a host's own file has no entry in the registry). The noise of a watch is
+removed like any other: `"SYSCALL.key" = { is = "app-secrets" }` in an `[[exclude]]` rule, with the program that reads
+the file legitimately. There is no `exec` access: every program start is already EventID 1 (module 10, whose rule
+comes first).
+
+**Errors** (the file is refused, as any problem): a name outside `[A-Za-z0-9_-]{1,64}`, used twice, starting with
+`tactic_`, or equal to a key of this project (`rust/tables.json`: the event would get that detection's DET); a path
+that is not absolute, not in plain form (`.` or `..` parts, `//`, a final `/`), with a space or a control character,
+or `/` (the kernel refuses a watch on the top directory, auditctl(8)); `access` empty, with an unknown value or one
+value twice; more than 256 watches.
+
+**Warnings** (`--config-check`, on the host it runs on): `read` on a directory (every read below it is an event:
+check the volume with `auditd-modular-capacity --top 60`); the path does not exist (the kernel watches a name in an
+existing directory, so a file created later is recorded; inferred from auditctl(8) and kernel/audit_watch.c, lab
+tested) or its directory does not exist (the kernel refuses the watch: the line is skipped at load, inferred, lab
+tested); a project watch covers the path.
+
+**Limit.** `openat2` passes its flags in a structure audit does not record: a read through `openat2` of a watched file
+comes as EventID 11 ([event-ids.md](event-ids.md), open rule 5).
 
 ## Sources
 

@@ -191,7 +191,8 @@ Laurel translates it) decides:
 3. Read only, key `tactic_cred_raw_disk` → 9; key `tactic_cred_raw_mem` → 127; any other key → 106.
 4. Flags that cannot be read (malformed argument) → 0.
 5. `openat2` passes its flags in a structure that audit does not record: read-only keys (`tactic_cred_raw_disk` 9,
-   `tactic_cred_raw_mem` 127) as in 3, any other key → 11 (the file watches that fire on it watch writes).
+   `tactic_cred_raw_mem` 127) as in 3, any other key → 11 (the file watches that fire on it watch writes; a read
+   watch of the config file, docs/config.md section 22, also gets 11 here).
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
 

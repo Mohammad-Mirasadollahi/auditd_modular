@@ -105,6 +105,7 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 67 | 20: watch on `/etc/auditd-modular/` (DET-007) |
 | 68 | config file in the running enricher: test mode marks `EVENT.ConfigTest`, drop leaves the event out of the final log (it stays in Laurel's), other events untouched; the operator's file is put back |
 | 69 | filters moved into the config file: threads, forks, loopback (also `::ffff:127.0.0.1`), cgroupfs xattrs reach Laurel's log and are left out of the final log; a control address and a `/sys/fs/cgroup/../..` path are kept |
+| 70 | `[[watch]]` of the config file: `deploy.sh --config --apply` writes and loads `98-config-watch.rules`; read of the file EventID 106, write 11, key = the watch's name, no DET; `/etc/shadow` keeps the project key (DET-025); removed again with the skip rule in order (skipped when the host has its own watches) |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
@@ -168,6 +169,12 @@ the final log by any field of the event, after enrichment:
 Each hour the enricher reports how many events each rule took (`INFO config_stats`, EventID 143). Write rules on the
 program and the user, not on command lines alone (an attacker chooses those). EventIDs 4, 16, 140–143 and
 audit-tampering events cannot be dropped.
+
+To record a file of this host that no module watches (an application's secrets, a key directory), add a `[[watch]]`
+entry to the same file and run `deploy.sh --config --apply`: it writes `/etc/audit/rules.d/98-config-watch.rules`,
+loads it and regenerates the skip rule; a reload of the enricher alone does not change kernel rules. The events have
+the watch's name as `SYSCALL.key`, an EventID by syscall (read 106, write 11) and no DET; check their volume with
+`auditd-modular-capacity --top 60` ([config.md section 22](config.md#22-watching-more-files-watch)).
 
 ## 5. Protect the configuration: integrity check
 Set `filter-action = "drop"` and disable `[filterlog]` in `laurel/config.toml` first.
