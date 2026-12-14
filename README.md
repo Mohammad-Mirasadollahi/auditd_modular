@@ -22,7 +22,8 @@ kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laure
 | auditd | 3.1 or newer from the distribution (tested 3.1.2 and 4.1.2) |
 | Laurel | v0.8.2 ([release](https://github.com/threathunters-io/laurel/releases/tag/v0.8.2)) |
 | python3 | used by the host rule generator and the tests |
-| Rust (cargo, rustc) | only to build the host programs (step 5); tested with 1.93.1 from Ubuntu 26.04. Hosts that get ready-built programs need no compiler |
+| glibc | 2.34 or newer for the ready-built programs of a release: Ubuntu 22.04+, Debian 12+, RHEL/Rocky/Alma 9+ (`ldd --version`) |
+| Rust (cargo, rustc) | only to [build from source](#building-from-source); tested with 1.93.1. A release needs no compiler |
 | Access | root on the server |
 
 The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures need review first.
@@ -30,38 +31,32 @@ The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures ne
 ## Installation
 
 All commands run **on the server as root**. The rules are never locked, so every change applies without a reboot.
-Step 9 protects the configuration with an integrity check.
+Step 8 protects the configuration with an integrity check.
 
-### 1. Get the project
+### 1. Download the latest release
 
-**Release (recommended for servers):** each [release](https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases)
-has `auditd-modular-<version>-x86_64-linux.tar.gz`: the repository at that version plus the built host programs
-(step 5 is then already done; no compiler needed). They need glibc 2.34 or newer: Ubuntu 22.04+, Debian 12+,
-RHEL/Rocky/Alma 9+ (`ldd --version`).
+Each [release](https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases) has
+`auditd-modular-<version>-x86_64-linux.tar.gz`: the repository at that version with the host programs already built,
+so the server needs no compiler. These commands find the latest version, check the download against `SHA256SUMS`
+and unpack it to `/opt/auditd-modular`:
 
 ```sh
 cd /tmp
-V=1.0.1
-curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/auditd-modular-$V-x86_64-linux.tar.gz
-curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf auditd-modular-$V-x86_64-linux.tar.gz -C /opt
-mv /opt/auditd-modular-$V /opt/auditd-modular      # or keep the version in the name
+REPO=https://github.com/Mohammad-Mirasadollahi/auditd_modular
+V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' $REPO/releases/latest); V=${V##*/v}
+echo "latest release: $V"                          # or set V yourself, e.g. V=1.0.1
+curl -fsSLO $REPO/releases/download/v$V/auditd-modular-$V-x86_64-linux.tar.gz
+curl -fsSLO $REPO/releases/download/v$V/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS           # must print: OK
+mkdir -p /opt/auditd-modular
+tar -xzf auditd-modular-$V-x86_64-linux.tar.gz -C /opt/auditd-modular --strip-components=1
 cd /opt/auditd-modular
 sh scripts/build.sh --check && echo "programs ready"
 ```
 
-**Git (to follow the main branch):**
-
-```sh
-cd /opt
-git clone https://github.com/Mohammad-Mirasadollahi/auditd_modular.git auditd-modular
-cd /opt/auditd-modular
-```
-
-A clone has no built programs: build them in step 5. The repository uses Git's SHA-256 object format; if your Git
-is too old to clone it, use a release. Optional, but recommended: `sh scripts/discover.sh` prints a read-only summary of the host (kernel, auditd,
-NSS, AppArmor/SELinux, services, disks) that the next steps refer to.
+Optional, but recommended: `sh scripts/discover.sh` prints a read-only summary of the host (kernel, auditd, NSS,
+AppArmor/SELinux, services, disks) that the next steps refer to. To build the programs yourself instead, see
+[Building from source](#building-from-source).
 
 ### 2. Install auditd
 
@@ -99,48 +94,7 @@ Check the host-specific values before deploying:
   (`lsblk -d`), for example `/dev/vda` or `/dev/nvme0n1`.
 - `laurel/config.toml` labels known services (`label-exe`); add the ones this server runs.
 
-### 5. Build the host programs
-
-The enricher, process watcher, capacity monitor and network trusted list generator are compiled programs, written
-in Rust ([design](docs/design.md#implementation-rust)). Build them once; `deploy.sh` (step 6) installs them to
-`/usr/local/sbin/`.
-
-From a release (step 1) there is nothing to do here: the programs are in `rust/target/release/`.
-
-**Option A: build on the host:**
-
-```sh
-apt-get install -y cargo           # Debian / Ubuntu (rustc comes with it)
-# dnf install -y cargo             # RHEL / Fedora
-cd /opt/auditd-modular
-sh scripts/build.sh                # cargo build --release --locked → rust/target/release/
-sh scripts/build.sh --check && echo up to date
-```
-
-The first build downloads the pinned dependencies (`rust/Cargo.lock`) from crates.io and takes 1 to 2 minutes
-on 2 vCPU. You may remove the compiler afterwards (`apt-get purge cargo rustc`): the programs need only glibc and
-`libgcc_s`, which every distribution installs.
-
-**Option B: build once, copy to hosts without a compiler.** Build on a build machine with the **same or an older
-glibc** than the hosts (for example the oldest distribution release in the fleet), then copy the whole repository
-with the built programs:
-
-```sh
-# on the build machine
-cd /opt/auditd-modular && sh scripts/build.sh
-cd /opt && tar -czf /tmp/auditd-modular.tar.gz --exclude=.git --exclude=captures \
-    --exclude=deps --exclude=build --exclude=.fingerprint --exclude=incremental \
-    auditd-modular                 # with the programs in rust/target/release/, without cargo's work files
-# on each host (as root)
-tar -xzf auditd-modular.tar.gz -C /opt
-ldd --version | head -n 1          # glibc of the host: same or newer than the build machine's
-```
-
-`deploy.sh` uses `rust/target/release/` as it is when cargo is not installed. If it finds no programs there, it
-stops with an error before changing anything about the enricher, monitor or watcher. After `git pull`, build again
-(`deploy.sh` does it by itself when cargo is installed and the sources are newer than the programs).
-
-### 6. Deploy
+### 5. Deploy
 
 `deploy.sh` is a **dry run** unless `--apply` is given, and backs up every file it replaces to
 `/root/auditd-modular-backup/<timestamp>/`.
@@ -228,7 +182,7 @@ fills or records are lost ([details](docs/performance.md#knowing-when-a-host-goe
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
 modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.
 
-### 7. Verify
+### 6. Verify
 
 ```sh
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
@@ -242,7 +196,7 @@ tail -n 1 /var/log/laurel/audit.log              # one JSON event
 The tests are non-destructive: they use invalid arguments, their own temporary files, and dot-files that the target
 programs ignore. Matching events are saved to `captures/` (not tracked by git).
 
-### 8. Tune
+### 7. Tune
 
 Collect noise for a few days of normal workload, then tune with Laurel labels and filters first:
 
@@ -254,7 +208,7 @@ sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, a
 Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
 commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
 
-### 9. Protect the configuration
+### 8. Protect the configuration
 
 Install the integrity check. Every 15 minutes it compares SHA-256 hashes of
 the loaded rules, the config files and the audit binaries with a trusted baseline, and writes
@@ -276,6 +230,20 @@ sh scripts/rollback.sh    # disables Laurel and moves this project's rules to /r
 
 The rollback is immediate.
 
+### Upgrade
+
+Download the new release as in step 1; unpacking over `/opt/auditd-modular` replaces the project's files (keep a copy
+of the files you changed, such as `laurel/config.toml` or `auditd/network-trusted.conf`, and put your changes back).
+Then apply it, as a dry run first:
+
+```sh
+cd /opt/auditd-modular
+sh scripts/deploy.sh --all                 # shows what would change
+sh scripts/deploy.sh --all --apply
+```
+
+Read the release notes first: some versions also ask for `systemctl restart auditd`.
+
 ### From a Windows workstation
 
 `scripts/remote.ps1` copies the repository to `/root/auditd-modular` on a host over SSH (normalizing line endings)
@@ -286,7 +254,7 @@ and runs one script there:
 .\scripts\remote.ps1 -TargetHost <host> -Script scripts/health.sh
 ```
 
-It copies the Rust sources, not a build: the host needs cargo (step 5, option A), or use option B.
+It copies the Rust sources, not a build: the host needs cargo to build them ([Building from source](#building-from-source)).
 
 ## Rule modules
 
@@ -359,6 +327,46 @@ key to its detection, MITRE technique and sources.
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
+
+## Building from source
+
+Build from source to follow the `main` branch, to change the programs, or for hosts whose glibc is older than 2.34.
+The enricher, process watcher, capacity monitor and network trusted list generator are written in Rust
+([design](docs/design.md#implementation-rust)); `deploy.sh` installs them from `rust/target/release/` to
+`/usr/local/sbin/`.
+
+```sh
+apt-get install -y git cargo       # Debian / Ubuntu (rustc comes with cargo)
+# dnf install -y git cargo         # RHEL / Fedora
+cd /opt
+git clone https://github.com/Mohammad-Mirasadollahi/auditd_modular.git auditd-modular
+cd /opt/auditd-modular
+sh scripts/build.sh                # cargo build --release --locked → rust/target/release/
+sh scripts/build.sh --check && echo "programs ready"
+```
+
+Then continue with [step 2](#2-install-auditd). The first build downloads the pinned dependencies
+(`rust/Cargo.lock`) from crates.io and takes 1 to 2 minutes on 2 vCPU. The programs need only glibc and
+`libgcc_s`, so the compiler can be removed afterwards (`apt-get purge cargo rustc`). The repository uses Git's
+SHA-256 object format; Git older than 2.29 cannot clone it (download the source archive of a release instead).
+
+`deploy.sh` checks the programs before it changes anything: with cargo installed it builds them when the sources are
+newer; without cargo it uses `rust/target/release/` as it is, and stops with an error when there are no programs.
+After `git pull`, run `sh scripts/build.sh` (or let `deploy.sh` do it).
+
+**Build once, copy to hosts without a compiler.** Build on a machine with the **same or an older glibc** than the
+hosts (for example the oldest distribution release in the fleet), then copy the repository with the programs:
+
+```sh
+# on the build machine
+cd /opt/auditd-modular && sh scripts/build.sh
+cd /opt && tar -czf /tmp/auditd-modular.tar.gz --exclude=.git --exclude=captures \
+    --exclude=deps --exclude=build --exclude=.fingerprint --exclude=incremental \
+    auditd-modular                 # with the programs in rust/target/release/, without cargo's work files
+# on each host (as root)
+tar -xzf auditd-modular.tar.gz -C /opt
+ldd --version | head -n 1          # glibc of the host: same or newer than the build machine's
+```
 
 ## License
 

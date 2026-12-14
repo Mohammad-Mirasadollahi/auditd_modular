@@ -27,9 +27,9 @@ are never locked: a `99-finalize.rules`
 
 The enricher, capacity monitor, process watcher and network trusted list generator are compiled programs (Rust,
 [design](design.md#implementation-rust)). `deploy.sh` installs them from `rust/target/release/` and builds them
-first (`sh scripts/build.sh`) when they are missing or older than `rust/` and `cargo` is installed. Hosts without a
-compiler: build once on a build host with the same or an older glibc and copy the repository with
-`rust/target/release/` ([README, step 5](../README.md#5-build-the-host-programs)).
+first (`sh scripts/build.sh`) when they are missing or older than `rust/` and `cargo` is installed. A release
+([README, step 1](../README.md#1-download-the-latest-release)) has them built (glibc 2.34+); otherwise build them
+([README, Building from source](../README.md#building-from-source)).
 
 ```sh
 sh scripts/deploy.sh --all                          # dry run: shows every change
