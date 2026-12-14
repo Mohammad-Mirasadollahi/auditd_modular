@@ -32,7 +32,26 @@ The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures ne
 All commands run **on the server as root**. The rules are never locked, so every change applies without a reboot.
 Step 9 protects the configuration with an integrity check.
 
-### 1. Get the repository
+### 1. Get the project
+
+**Release (recommended for servers):** each [release](https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases)
+has `auditd-modular-<version>-x86_64-linux.tar.gz`: the repository at that version plus the built host programs
+(step 5 is then already done; no compiler needed). They need glibc 2.34 or newer: Ubuntu 22.04+, Debian 12+,
+RHEL/Rocky/Alma 9+ (`ldd --version`).
+
+```sh
+cd /tmp
+V=1.0.0
+curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/auditd-modular-$V-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf auditd-modular-$V-x86_64-linux.tar.gz -C /opt
+mv /opt/auditd-modular-$V /opt/auditd-modular      # or keep the version in the name
+cd /opt/auditd-modular
+sh scripts/build.sh --check && echo "programs ready"
+```
+
+**Git (to follow the main branch):**
 
 ```sh
 cd /opt
@@ -40,8 +59,8 @@ git clone https://github.com/Mohammad-Mirasadollahi/auditd_modular.git auditd-mo
 cd /opt/auditd-modular
 ```
 
-The repository uses Git's SHA-256 object format; if your Git is too old to clone it, download the ZIP from GitHub
-instead. Optional, but recommended: `sh scripts/discover.sh` prints a read-only summary of the host (kernel, auditd,
+A clone has no built programs: build them in step 5. The repository uses Git's SHA-256 object format; if your Git
+is too old to clone it, use a release. Optional, but recommended: `sh scripts/discover.sh` prints a read-only summary of the host (kernel, auditd,
 NSS, AppArmor/SELinux, services, disks) that the next steps refer to.
 
 ### 2. Install auditd
@@ -86,7 +105,9 @@ The enricher, process watcher, capacity monitor and network trusted list generat
 in Rust ([design](docs/design.md#implementation-rust)). Build them once; `deploy.sh` (step 6) installs them to
 `/usr/local/sbin/`.
 
-**Option A: build on the host** (simplest):
+From a release (step 1) there is nothing to do here: the programs are in `rust/target/release/`.
+
+**Option A: build on the host:**
 
 ```sh
 apt-get install -y cargo           # Debian / Ubuntu (rustc comes with it)
