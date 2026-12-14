@@ -26,7 +26,6 @@
 
 use auditd_modular::{audit_user, install_signals, nlmsg, stop_signal, Netlink};
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::io::Write;
 use std::time::Instant;
 
@@ -71,27 +70,42 @@ fn emit(text: &str) {
     }
 }
 
-fn read_fd(dir: i32, name: &str, max: usize) -> Option<Vec<u8>> {
-    let c = CString::new(name).unwrap();
-    let fd = unsafe { libc::openat(dir, c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+/// Up to max (<= 4096) bytes of a file under dir. Read into the stack: one exact allocation per file, no zeroed
+/// 4 kB buffer per call (this runs at every program start on the host).
+fn read_fd(dir: i32, name: &std::ffi::CStr, max: usize) -> Option<Vec<u8>> {
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     if fd < 0 {
         return None;
     }
-    let mut buf = vec![0u8; max];
+    let mut buf = [0u8; 4096];
+    let max = max.min(buf.len());
     let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, max) };
     unsafe { libc::close(fd) };
     if n < 0 {
         return None;
     }
-    buf.truncate(n as usize);
-    Some(buf)
+    Some(buf[..n as usize].to_vec())
 }
 
 /// (uid, comm, cmdline) of a live process. The files are opened relative to the /proc/<pid> directory, so all
 /// three come from the same process even if the pid is reused meanwhile.
 fn read_proc(pid: i32) -> Option<Info> {
-    let path = CString::new(format!("/proc/{}", pid)).unwrap();
-    let d = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+    // "/proc/<pid>\0" without a heap allocation
+    let mut path = [0u8; 24];
+    path[..6].copy_from_slice(b"/proc/");
+    let mut digits = [0u8; 11];
+    let (mut v, mut k) = (pid as u32, digits.len());
+    loop {
+        k -= 1;
+        digits[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let nd = digits.len() - k;
+    path[6..6 + nd].copy_from_slice(&digits[k..]);
+    let d = unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if d < 0 {
         return None;
     }
@@ -100,11 +114,11 @@ fn read_proc(pid: i32) -> Option<Info> {
         if unsafe { libc::fstat(d, &mut st) } != 0 {
             return None;
         }
-        let mut comm = read_fd(d, "comm", 64)?;
+        let mut comm = read_fd(d, c"comm", 64)?;
         while comm.last() == Some(&b'\n') {
             comm.pop();
         }
-        let mut cmd = read_fd(d, "cmdline", 4096)?;
+        let mut cmd = read_fd(d, c"cmdline", 4096)?;
         while cmd.last() == Some(&0) {
             cmd.pop();
         }
