@@ -15,15 +15,32 @@
 # https://github.com/torvalds/linux/blob/master/kernel/auditsc.c). The -S lists come from auditctl -l; the syscalls
 # of each permission set from the kernel itself: a temporary rule with that perm= for an unused uid, read back and
 # deleted at once. Syscalls during which the kernel writes the special records the EventIDs use are never skipped.
+#
+# After the skip rules, a gate for read-only opens (b64): for each flag value in GATE_FLAGS, a copy of every loaded
+# rule that can match an openat with exactly those flags (in load order, restricted with -S openat -F a2=V), then
+# "never" for them. A -p wa watch can never match a read-only open (the kernel compares perm with ACC_MODE(flags)),
+# so those opens skip the ~170 watches; the first rule that matches them is the same as before. The copies carry no
+# perm= (it holds for these opens when it has r; with perm=, auditctl adds the syscalls of its classes to the rule,
+# and the copy could then match other syscalls whose a2 happens to equal V).
 # Sources: audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html, auditctl(8), ausyscall(8)
 set -eu
 
 OUT=/etc/audit/rules.d/02-skip-unwatched.rules
 KEY=auditd_modular_skip
 PROBE_UID=3999999996   # no process runs under it: the probe rule never matches
-# sendto/sendmsg/sendmmsg/socketcall: USER, CONFIG_CHANGE, account and service records; setsockopt: NETFILTER_CFG
-# (legacy iptables); bpf/close: BPF load/unload; module syscalls; execve/execveat (docs/event-ids.md, step 1)
-KEEP="sendto sendmsg sendmmsg socketcall setsockopt bpf close init_module finit_module delete_module execve execveat"
+# Never skipped: a record the kernel writes during a syscall makes it write the SYSCALL record at the exit too, unless
+# a never rule matches there (auditsc_get_stamp sets AUDIT_STATE_RECORD; the exit filter overrides it). So the
+# syscalls during which the records of the EventIDs are written stay out: sendto/sendmsg/sendmmsg/socketcall (USER,
+# CONFIG_CHANGE, account and service records), setsockopt (NETFILTER_CFG, legacy iptables), bpf and the syscalls that
+# release a BPF fd (BPF load/unload: close, close_range, dup2, dup3; execve closes O_CLOEXEC fds), module syscalls,
+# execve/execveat (BPRM_FCAPS). Lab: an UNLOAD during a skipped close came without its SYSCALL record.
+KEEP="sendto sendmsg sendmmsg socketcall setsockopt bpf close close_range dup2 dup3 init_module finit_module delete_module execve execveat"
+# This file turns the skip rules and the gate off (the generated file then holds no rule): for hosts that need the
+# SYSCALL record of other records written during skipped syscalls or read-only opens (AppArmor, IMA)
+OPTOUT=/etc/auditd-modular/no-skip-rules
+# Read-only openat flags, most frequent first (lab, bpftrace 25 s; 96% of read-only opens): O_RDONLY|O_CLOEXEC,
+# opendir (O_RDONLY|O_NONBLOCK|O_DIRECTORY|O_CLOEXEC), O_RDONLY, O_DIRECTORY|O_CLOEXEC
+GATE_FLAGS="0x80000 0x90800 0x0 0x90000"
 
 MODE=${1:-print}
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -35,7 +52,72 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 auditctl -l > "$T/loaded"
-grep -v -- "key=$KEY" "$T/loaded" > "$T/rules" || true
+# The rules this script made are one block at the top (02-skip-unwatched.rules sorts first; 00/01 hold no rules) and
+# end with a rule keyed $KEY; the copies of the gate keep their rule's key, so the block is cut by position.
+last=$(grep -n -- "key=$KEY" "$T/loaded" | tail -n 1 | cut -d: -f1)
+tail -n +$(( ${last:-0} + 1 )) "$T/loaded" > "$T/rules"
+
+# Does the flag test f (a2=..., a2&=..., ...) hold for flags v?
+holds() {  # $1 = field, $2 = value
+  v=$(( $2 ))
+  case "$1" in
+    a2\&=*) m=$(( ${1#a2&=} )); [ $(( v & m )) -eq "$m" ] ;;
+    a2\&*)  m=$(( ${1#a2&} ));  [ $(( v & m )) -ne 0 ] ;;
+    a2!=*)  [ "$v" -ne $(( ${1#a2!=} )) ] ;;
+    a2\<=*) [ "$v" -le $(( ${1#a2<=} )) ] ;;
+    a2\>=*) [ "$v" -ge $(( ${1#a2>=} )) ] ;;
+    a2\<*)  [ "$v" -lt $(( ${1#a2<} )) ] ;;
+    a2\>*)  [ "$v" -gt $(( ${1#a2>} )) ] ;;
+    a2=*)   [ "$v" -eq $(( ${1#a2=} )) ] ;;
+    *) return 0 ;;
+  esac
+}
+
+# The gate for read-only opens (see the header); "OFF <reason>" when a loaded rule makes it unsafe
+gate() {
+  set -f
+  for V in $GATE_FLAGS; do
+    while IFS= read -r line; do
+      set -- $line
+      case "$1" in
+        -w)
+          path=$2; perm=rwxa; key=""
+          while [ $# -gt 0 ]; do
+            case "$1" in -p) perm=$2; shift ;; -k) key=$2; shift ;; esac; shift
+          done
+          case "$perm" in *r*) ;; *) continue ;; esac
+          f=path; [ -d "$path" ] && f=dir
+          echo "-a always,exit -F arch=b64 -S openat -F a2=$V -F $f=$path${key:+ -F key=$key}" ;;
+        -a)
+          case "$2" in *,exit|exit,*) ;; *) continue ;; esac
+          act=${2%,exit}; act=${act#exit,}
+          arch=""; sc=""; perm=""; rest=""; ok=1
+          shift 2
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -S) sc="$sc,$2"; shift ;;
+              -F) case "$2" in
+                    arch=*) arch=${2#arch=} ;;
+                    perm=*) perm=${2#perm=} ;;
+                    a2*) holds "$2" "$V" || ok=0; rest="$rest -F $2" ;;
+                    *) rest="$rest -F $2" ;;
+                  esac; shift ;;
+              -C) rest="$rest -C $2"; shift ;;
+            esac
+            shift
+          done
+          [ "$arch" = b32 ] && continue
+          [ -z "$sc" ] && { echo "OFF a b64 exit rule without a syscall list"; return; }
+          case "$sc," in *,openat,*|*,all,*) ;; *) continue ;; esac
+          [ -n "$perm" ] && case "$perm" in *r*) ;; *) continue ;; esac
+          [ "$ok" -eq 1 ] || continue
+          echo "-a $act,exit -F arch=b64 -S openat -F a2=$V$rest" ;;
+      esac
+    done < "$T/rules"
+    echo "-a never,exit -F arch=b64 -S openat -F a2=$V -F key=$KEY"
+  done
+  set +f
+}
 
 # syscalls named with -S by exit rules of one arch; "ALL" when a rule of that arch (or without arch) has no -S list
 named() {  # $1 = b64 | b32
@@ -72,6 +154,10 @@ expand() {  # $1 = arch, $2 = perm
 echo "$KEEP" | tr ' ' '\n' > "$T/keep"
 PSETS=$(perms | sort -u | tr '\n' ' ')
 
+if [ "$MODE" = "--check" ] && [ -e "$OPTOUT" ]; then
+  if grep -q -- "key=$KEY" "$T/loaded"; then echo "skip rule hides: loaded-although-off"; exit 1; fi
+  echo "skip rule: off ($OPTOUT)"; exit 0
+fi
 if [ "$MODE" = "--check" ]; then
   # Without probe rules: the skip rule against the -S lists of the other loaded rules, and the watch permission
   # sets against those the file was made for (the syscalls of a permission set are fixed in the kernel)
@@ -81,8 +167,12 @@ if [ "$MODE" = "--check" ]; then
   for p in $PSETS; do
     case " $covered " in *" $p "*) ;; *) bad="$bad new-watch-permissions:$p" ;; esac
   done
+  gate > "$T/gate"
+  grep -q '^OFF' "$T/gate" && : > "$T/gate"
+  sed -n '/^## open gate/,$p' "$OUT" 2>/dev/null | grep '^-a' > "$T/gate.file" || true
+  cmp -s "$T/gate" "$T/gate.file" || bad="$bad open-gate-stale"
   for a in b64 b32; do
-    held=$(grep -- "key=$KEY" "$T/loaded" | grep -- "arch=$a " | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n' | sort -u)
+    held=$(grep -- "key=$KEY" "$T/loaded" | grep -v -- " -F a2=" | grep -- "arch=$a " | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n' | sort -u)
     [ -n "$held" ] || continue
     if grep -qx ALL "$T/used.$a"; then bad="$bad $a:all-syscalls"; continue; fi
     h=$(echo "$held" | grep -Fxf "$T/used.$a" | sed "s/^/$a:/" | tr '\n' ' ')
@@ -94,10 +184,15 @@ if [ "$MODE" = "--check" ]; then
   exit 1
 fi
 
-for a in b64 b32; do
+[ -e "$OPTOUT" ] || for a in b64 b32; do
   { named "$a"; for p in $PSETS; do expand "$a" "$p"; done; } | sort -u > "$T/used.$a"
 done
 
+if [ -e "$OPTOUT" ]; then
+  echo "## 02-skip-unwatched.rules - generated by scripts/gen-skip-rules.sh: off on this host ($OPTOUT exists)" > "$T/out"
+  for a in b64 b32; do : > "$T/used.$a"; done
+  PSETS=""
+else
 {
   echo "## 02-skip-unwatched.rules - generated by scripts/gen-skip-rules.sh from the rules loaded on this host;"
   echo "## do not edit. One never rule per arch for the syscalls no other rule can match: the kernel stops here for"
@@ -111,7 +206,15 @@ done
            grep -vxF -f "$T/used.$a" | grep -vxF -f "$T/keep" | tr '\n' ',' | sed 's/,$//')
     [ -n "$skip" ] && echo "-a never,exit -F arch=$a -S $skip -F key=$KEY"
   done
+  gate > "$T/gate"
+  if grep -q '^OFF' "$T/gate"; then
+    echo "## open gate: off ($(sed -n 's/^OFF //p' "$T/gate" | head -n 1))"
+  else
+    echo "## open gate: read-only openat with flags $GATE_FLAGS; copies of the rules that can match them come first"
+    cat "$T/gate"
+  fi
 } > "$T/out"
+fi
 
 case "$MODE" in
   --apply)
