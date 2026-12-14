@@ -27,7 +27,7 @@
 -w /dev/sda -p r -k tactic_cred_raw_disk
 -w /dev/sdb -p r -k tactic_cred_raw_disk
 
-# DET-014 signal sent to end or stop a process (sender side; the victim side is DET-080, scripts/procwatch.py)
+# DET-014 signal sent to end or stop a process (sender side; the victim side is DET-080, auditd-modular-procwatch)
 # T1685 https://attack.mitre.org/techniques/T1685/
 # kill(2) https://man7.org/linux/man-pages/man2/kill.2.html ; tkill(2) https://man7.org/linux/man-pages/man2/tkill.2.html
 # rt_sigqueueinfo(2) https://man7.org/linux/man-pages/man2/rt_sigqueueinfo.2.html

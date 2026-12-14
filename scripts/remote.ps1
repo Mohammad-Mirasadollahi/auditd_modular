@@ -24,6 +24,12 @@ try {
   foreach ($d in 'rules.d', 'laurel', 'auditd', 'scripts', 'tests') {
     Copy-Item -Recurse -Path (Join-Path $repo $d) -Destination $stage
   }
+  # Host programs: sources only (rust/target is a build of this workstation, not of the host); deploy.sh builds
+  # them on the host when cargo is installed there (README, "Build the host programs")
+  New-Item -ItemType Directory -Path (Join-Path $stage 'rust') | Out-Null
+  foreach ($f in 'Cargo.toml', 'Cargo.lock', 'tables.json', 'src') {
+    Copy-Item -Recurse -Path (Join-Path $repo "rust\$f") -Destination (Join-Path $stage 'rust')
+  }
   # Normalize line endings and strip BOMs so sh does not choke
   Get-ChildItem -Recurse -File $stage | Where-Object { $_.Extension -ne '.ps1' } | ForEach-Object {
     $text = [IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"

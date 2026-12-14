@@ -25,6 +25,12 @@ check, the command-line enricher, the capacity monitor, the process watcher and 
 are never locked: a `99-finalize.rules`
 (`-e 2`) left by an earlier version is moved to the backup folder (the kernel keeps the lock until the next reboot).
 
+The enricher, capacity monitor, process watcher and network trusted list generator are compiled programs (Rust,
+[design](design.md#implementation-rust)). `deploy.sh` installs them from `rust/target/release/` and builds them
+first (`sh scripts/build.sh`) when they are missing or older than `rust/` and `cargo` is installed. Hosts without a
+compiler: build once on a build host with the same or an older glibc and copy the repository with
+`rust/target/release/` ([README, step 5](../README.md#5-build-the-host-programs)).
+
 ```sh
 sh scripts/deploy.sh --all                          # dry run: shows every change
 sh scripts/deploy.sh --all --apply

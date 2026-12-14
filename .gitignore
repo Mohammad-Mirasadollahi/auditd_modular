@@ -26,3 +26,6 @@ CLAUDE.local.md
 id_rsa*
 id_ed25519*
 __pycache__/
+
+# Rust build output (sh scripts/build.sh)
+rust/target/

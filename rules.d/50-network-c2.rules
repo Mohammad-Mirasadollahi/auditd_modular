@@ -8,7 +8,7 @@
 # sockets are not recorded. Lab: without these, UDP sendto made no event.
 # 32-bit too, and socketcall(2) https://man7.org/linux/man-pages/man2/socketcall.2.html (linux/net.h: SYS_CONNECT 3,
 # SYS_SENDTO 11, SYS_SENDMSG 16, SYS_SENDMMSG 20). Lab: a static 32-bit program's connects were not recorded before.
-# System programs on the trusted list are dropped first by 49-network-trusted.rules (scripts/gen-net-filter.py).
+# System programs on the trusted list are dropped first by 49-network-trusted.rules (auditd-modular-net-filter).
 -a always,exit -F arch=b64 -S connect,sendto,sendmsg,sendmmsg -F saddr_fam=2 -k tactic_c2_network_out
 -a always,exit -F arch=b64 -S connect,sendto,sendmsg,sendmmsg -F saddr_fam=10 -k tactic_c2_network_out
 -a always,exit -F arch=b32 -S connect,sendto,sendmsg,sendmmsg -F saddr_fam=2 -k tactic_c2_network_out

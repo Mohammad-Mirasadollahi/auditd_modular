@@ -21,7 +21,8 @@ kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laure
 | Linux | x86_64 with systemd. Tested on Ubuntu 24.04 (kernel 6.8) and Ubuntu 26.04 (kernel 7.0) |
 | auditd | 3.1 or newer from the distribution (tested 3.1.2 and 4.1.2) |
 | Laurel | v0.8.2 ([release](https://github.com/threathunters-io/laurel/releases/tag/v0.8.2)) |
-| python3 | used by the host rule generator, the acceptance tests and the optional command-line enricher |
+| python3 | used by the host rule generator and the tests |
+| Rust (cargo, rustc) | only to build the host programs (step 5); tested with 1.93.1 from Ubuntu 26.04. Hosts that get ready-built programs need no compiler |
 | Access | root on the server |
 
 The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures need review first.
@@ -29,7 +30,7 @@ The rule modules use x86_64 syscall numbers (`arch=b64`); other architectures ne
 ## Installation
 
 All commands run **on the server as root**. The rules are never locked, so every change applies without a reboot.
-Step 8 protects the configuration with an integrity check.
+Step 9 protects the configuration with an integrity check.
 
 ### 1. Get the repository
 
@@ -79,7 +80,46 @@ Check the host-specific values before deploying:
   (`lsblk -d`), for example `/dev/vda` or `/dev/nvme0n1`.
 - `laurel/config.toml` labels known services (`label-exe`); add the ones this server runs.
 
-### 5. Deploy
+### 5. Build the host programs
+
+The enricher, process watcher, capacity monitor and network trusted list generator are compiled programs, written
+in Rust ([design](docs/design.md#implementation-rust)). Build them once; `deploy.sh` (step 6) installs them to
+`/usr/local/sbin/`.
+
+**Option A: build on the host** (simplest):
+
+```sh
+apt-get install -y cargo           # Debian / Ubuntu (rustc comes with it)
+# dnf install -y cargo             # RHEL / Fedora
+cd /opt/auditd-modular
+sh scripts/build.sh                # cargo build --release --locked → rust/target/release/
+sh scripts/build.sh --check && echo up to date
+```
+
+The first build downloads the pinned dependencies (`rust/Cargo.lock`) from crates.io and takes 1 to 2 minutes
+on 2 vCPU. You may remove the compiler afterwards (`apt-get purge cargo rustc`): the programs need only glibc and
+`libgcc_s`, which every distribution installs.
+
+**Option B: build once, copy to hosts without a compiler.** Build on a build machine with the **same or an older
+glibc** than the hosts (for example the oldest distribution release in the fleet), then copy the whole repository
+with the built programs:
+
+```sh
+# on the build machine
+cd /opt/auditd-modular && sh scripts/build.sh
+cd /opt && tar -czf /tmp/auditd-modular.tar.gz --exclude=.git --exclude=captures \
+    --exclude=deps --exclude=build --exclude=.fingerprint --exclude=incremental \
+    auditd-modular                 # with the programs in rust/target/release/, without cargo's work files
+# on each host (as root)
+tar -xzf auditd-modular.tar.gz -C /opt
+ldd --version | head -n 1          # glibc of the host: same or newer than the build machine's
+```
+
+`deploy.sh` uses `rust/target/release/` as it is when cargo is not installed. If it finds no programs there, it
+stops with an error before changing anything about the enricher, monitor or watcher. After `git pull`, build again
+(`deploy.sh` does it by itself when cargo is installed and the sources are newer than the programs).
+
+### 6. Deploy
 
 `deploy.sh` is a **dry run** unless `--apply` is given, and backs up every file it replaces to
 `/root/auditd-modular-backup/<timestamp>/`.
@@ -167,10 +207,11 @@ fills or records are lost ([details](docs/performance.md#knowing-when-a-host-goe
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
 modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.
 
-### 6. Verify
+### 7. Verify
 
 ```sh
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
+systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
 sh tests/acceptance/run.sh $(seq 1 66)           # run from an SSH session (the tests need a login auid)
@@ -180,7 +221,7 @@ tail -n 1 /var/log/laurel/audit.log              # one JSON event
 The tests are non-destructive: they use invalid arguments, their own temporary files, and dot-files that the target
 programs ignore. Matching events are saved to `captures/` (not tracked by git).
 
-### 7. Tune
+### 8. Tune
 
 Collect noise for a few days of normal workload, then tune with Laurel labels and filters first:
 
@@ -192,7 +233,7 @@ sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, a
 Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
 commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
 
-### 8. Protect the configuration
+### 9. Protect the configuration
 
 Install the integrity check. Every 15 minutes it compares SHA-256 hashes of
 the loaded rules, the config files and the audit binaries with a trusted baseline, and writes
@@ -223,6 +264,8 @@ and runs one script there:
 .\scripts\remote.ps1 -TargetHost <host> -Script scripts/deploy.sh -Arguments '--laurel --auditd-conf --host-rules'
 .\scripts\remote.ps1 -TargetHost <host> -Script scripts/health.sh
 ```
+
+It copies the Rust sources, not a build: the host needs cargo (step 5, option A), or use option B.
 
 ## Rule modules
 
@@ -263,11 +306,13 @@ key to its detection, MITRE technique and sources.
 | `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
-| `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
-| `scripts/capacity.py` | Optional capacity monitor: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
-| `scripts/gen-net-filter.py` | Generates `49-network-trusted.rules` from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
-| `scripts/procwatch.py` | Process watcher: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
-| `tests/event-ids/check.py` | Checks that the enricher's event-ID tables match docs/event-ids.md and the registry |
+| `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
+| `rust/src/bin/enrich.rs` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
+| `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
+| `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
+| `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
+| `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
+| `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
 | `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher, the capacity monitor and the process watcher |
 | `scripts/remote.ps1` | Copy the repo to a host over SSH and run one of the scripts there |
@@ -279,6 +324,7 @@ key to its detection, MITRE technique and sources.
 | `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)) |
 | `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
+| `tests/enrich/compare.sh` | The enricher's fast path against its reference path (`--slow`) on Laurel's current log |
 
 ## Documentation
 

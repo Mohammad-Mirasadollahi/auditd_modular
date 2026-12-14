@@ -1,0 +1,36 @@
+[package]
+name = "auditd-modular"
+version = "1.0.0"
+edition = "2021"
+description = "Auditd-Modular host daemons: enricher, process watcher, capacity monitor, network filter generator"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+libc = "0.2"
+memchr = "2"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
+
+[[bin]]
+name = "auditd-modular-enrich"
+path = "src/bin/enrich.rs"
+
+[[bin]]
+name = "auditd-modular-procwatch"
+path = "src/bin/procwatch.rs"
+
+[[bin]]
+name = "auditd-modular-capacity"
+path = "src/bin/capacity.rs"
+
+[[bin]]
+name = "auditd-modular-net-filter"
+path = "src/bin/net-filter.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

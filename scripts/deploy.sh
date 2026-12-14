@@ -17,7 +17,7 @@
 #     --auditd-conf    set the keys from auditd/auditd.conf.settings in /etc/audit/auditd.conf
 #     --host-rules     generate 32-persistence-host.rules for this host (scripts/gen-host-rules.sh)
 #     --integrity      install the integrity check (scripts/integrity.sh) and its 15-minute systemd timer
-#     --enrich         install the command-line enricher (scripts/enrich.py, service auditd-modular-enrich):
+#     --enrich         install the command-line enricher (auditd-modular-enrich, service auditd-modular-enrich):
 #                      writes /var/log/auditd-modular/audit.log with parent command lines; point the SIEM there
 #   Capacity knobs for this host only (docs/performance.md, "Raising the ceiling"):
 #     --backlog N      kernel queue size, written to 01-host-backlog.rules (overrides -b of 00-base.rules);
@@ -31,16 +31,19 @@
 #                      kernel log).
 #     --no-enrich      stop and disable the command-line enricher (point the SIEM back at Laurel's log); needs
 #                      --laurel-log disk, since Laurel's log is then the final log
-#   --capacity       install the capacity monitor (scripts/capacity.py, service auditd-modular-capacity): logs to
+#   --capacity       install the capacity monitor (auditd-modular-capacity, service of the same name): logs to
 #                    /var/log/auditd-modular/capacity.log, the journal and the audit trail when this host goes
 #                    above its ceiling, its kernel queue fills or records are lost
 #   --ceiling N      this host's ceiling in events/s (from tests/perf/stress.py --capacity), written to
 #                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
-#   --net-filter     generate 49-network-trusted.rules (scripts/gen-net-filter.py): outbound connections of
+#   --net-filter     generate 49-network-trusted.rules (auditd-modular-net-filter): outbound connections of
 #                    trusted system programs (package updates, NTP, DNS upstream, ...) are not recorded; docs/network.md
-#   --procwatch      install the process watcher (scripts/procwatch.py, service auditd-modular-procwatch): writes
+#   --procwatch      install the process watcher (auditd-modular-procwatch, service of the same name): writes
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
+# The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
+# (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
+# missing or older than their sources and cargo is installed; otherwise build them on a build host first.
 # When the integrity check is installed, every --apply ends by recording a new baseline.
 # The rules are never locked: a 99-finalize.rules (-e 2) left by an earlier version is moved to the backup folder.
 set -eu
@@ -91,6 +94,23 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 STAMP=$(date +%Y%m%d-%H%M%S)
 BACKUP=/root/auditd-modular-backup/$STAMP
 run() { if [ "$APPLY" -eq 1 ]; then "$@"; else echo "DRY-RUN: $*"; fi; }
+
+BIN="$REPO/rust/target/release"
+bins_ready() {  # the Rust binaries exist and match their sources; builds them if not (and cargo is there)
+  sh "$REPO/scripts/build.sh" --check && return 0
+  if command -v cargo >/dev/null; then
+    echo "== Build (scripts/build.sh): the binaries are missing or older than rust/"
+    sh "$REPO/scripts/build.sh" >/dev/null && return 0
+    echo "ERROR: build failed: run sh scripts/build.sh to see why" >&2; return 1
+  fi
+  if [ -x "$BIN/auditd-modular-enrich" ]; then
+    echo "WARNING: rust/target/release is older than rust/ and cargo is not installed: installing the binaries as they are"
+    return 0
+  fi
+  echo "ERROR: no binaries in rust/target/release and no cargo: build them on a build host (sh scripts/build.sh)" >&2
+  return 1
+}
+if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_NET" -eq 1 ]; then bins_ready; fi
 
 enabled=$(auditctl -s | awk '$1=="enabled"{print $2}')
 if [ "$enabled" = "2" ]; then
@@ -176,9 +196,8 @@ fi
 
 if [ "$DO_ENRICH" -eq 1 ]; then
   echo "== Command-line enricher (auditd-modular-enrich)"
-  command -v python3 >/dev/null || echo "WARNING: python3 not found; the enricher needs it"
   id _laurel >/dev/null 2>&1 || echo "WARNING: user _laurel not found (create it as in README, Laurel step)"
-  for pair in "scripts/enrich.py:/usr/local/sbin/auditd-modular-enrich:0755" \
+  for pair in "rust/target/release/auditd-modular-enrich:/usr/local/sbin/auditd-modular-enrich:0755" \
               "auditd/systemd/auditd-modular-enrich.service:/etc/systemd/system/auditd-modular-enrich.service:0644"; do
     src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
     if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
@@ -198,14 +217,14 @@ if [ -n "$CEILING" ]; then
   if [ "$APPLY" -eq 1 ]; then
     mkdir -p /etc/auditd-modular
     old=$(grep -vE '^\s*ceiling\s*=' "$f" 2>/dev/null || true)
-    { [ -n "$old" ] && echo "$old" || echo "# auditd-modular-capacity (scripts/capacity.py): warn_pct, queue_pct and window can be set here too"
+    { [ -n "$old" ] && echo "$old" || echo "# auditd-modular-capacity: warn_pct, queue_pct and window can be set here too"
       echo "ceiling = $CEILING"; } > "$f.tmp" && chmod 0644 "$f.tmp" && mv "$f.tmp" "$f"
   else echo "DRY-RUN: write ceiling = $CEILING to $f"; fi
 fi
 
 if [ "$DO_CAP" -eq 1 ]; then
   echo "== Capacity monitor (auditd-modular-capacity)"
-  for pair in "scripts/capacity.py:/usr/local/sbin/auditd-modular-capacity:0755" \
+  for pair in "rust/target/release/auditd-modular-capacity:/usr/local/sbin/auditd-modular-capacity:0755" \
               "auditd/systemd/auditd-modular-capacity.service:/etc/systemd/system/auditd-modular-capacity.service:0644"; do
     src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
     if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
@@ -222,7 +241,7 @@ fi
 
 if [ "$DO_PW" -eq 1 ]; then
   echo "== Process watcher (auditd-modular-procwatch)"
-  for pair in "scripts/procwatch.py:/usr/local/sbin/auditd-modular-procwatch:0755" \
+  for pair in "rust/target/release/auditd-modular-procwatch:/usr/local/sbin/auditd-modular-procwatch:0755" \
               "auditd/systemd/auditd-modular-procwatch.service:/etc/systemd/system/auditd-modular-procwatch.service:0644"; do
     src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
     if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
@@ -358,8 +377,9 @@ fi
 if [ "$DO_NET" -eq 1 ]; then
   echo "== Network trusted list (49-network-trusted.rules)"
   [ -f /etc/audit/rules.d/49-network-trusted.rules ] && run cp -p /etc/audit/rules.d/49-network-trusted.rules "$BACKUP/"
-  if [ "$APPLY" -eq 1 ]; then python3 -I "$REPO/scripts/gen-net-filter.py" --apply
-  else python3 -I "$REPO/scripts/gen-net-filter.py" | grep -c '^-a never,exit -F arch=b64' | sed 's/^/DRY-RUN: trusted programs: /'; fi
+  nf() { "$BIN/auditd-modular-net-filter" --shipped "$REPO/auditd/network-trusted.conf" "$@"; }
+  if [ "$APPLY" -eq 1 ]; then nf --apply
+  else nf | grep -c '^-a never,exit -F arch=b64' | sed 's/^/DRY-RUN: trusted programs: /'; fi
 fi
 
 echo "== Load"

@@ -1,0 +1,876 @@
+{
+ "_comment": "EventID tables of the enricher: docs/event-ids.md is the specification. Change the document first, then this file, then run tests/event-ids/check.py. Built into auditd-modular-enrich (rust/src/bin/enrich.rs).",
+ "event_names": {
+  "0": "Other",
+  "1": "ProcessCreate",
+  "2": "FileCreateTime",
+  "3": "NetworkConnect",
+  "4": "AuditServiceStateChange",
+  "5": "ProcessTerminate",
+  "6": "DriverLoad",
+  "9": "RawAccessRead",
+  "10": "ProcessAccess",
+  "11": "FileCreate",
+  "16": "AuditConfigChange",
+  "17": "PipeCreated",
+  "26": "FileDeleteDetected",
+  "100": "FileRename",
+  "101": "FileLink",
+  "102": "FileTruncate",
+  "103": "FilePermissionChange",
+  "104": "FileOwnerChange",
+  "105": "FileAttributeChange",
+  "106": "FileRead",
+  "107": "MemoryFileCreate",
+  "108": "DeviceNodeCreate",
+  "110": "ProcessFork",
+  "111": "PrivilegeChange",
+  "112": "ProcessSignal",
+  "113": "ProcessNameChange",
+  "114": "NamespaceChange",
+  "115": "MountChange",
+  "116": "ExploitPrimitive",
+  "120": "KernelModuleUnload",
+  "121": "KernelImageLoad",
+  "122": "BpfProgram",
+  "123": "SocketFilterAttach",
+  "124": "IoUringSetup",
+  "125": "NetworkBind",
+  "126": "RawSocketCreate",
+  "127": "RawMemoryAccess",
+  "128": "KernelLogClear",
+  "130": "AccountChange",
+  "131": "ProcessCrash",
+  "133": "FirewallConfigChange",
+  "135": "ServiceStateChange",
+  "140": "IntegrityCheck",
+  "141": "CapacityWarning",
+  "142": "ProcessWatchStatus",
+  "143": "EnricherStatus"
+ },
+ "audit_units": [
+  "auditd",
+  "audit-rules",
+  "auditd-modular-enrich",
+  "auditd-modular-capacity",
+  "auditd-modular-integrity",
+  "auditd-modular-procwatch"
+ ],
+ "record_rules": [
+  [
+   [
+    "CONFIG_CHANGE",
+    "DAEMON_CONFIG"
+   ],
+   16,
+   null
+  ],
+  [
+   [
+    "NETFILTER_CFG"
+   ],
+   133,
+   null
+  ],
+  [
+   [
+    "ANOM_ABEND"
+   ],
+   131,
+   null
+  ],
+  [
+   [
+    "ADD_USER",
+    "DEL_USER",
+    "USER_MGMT",
+    "ADD_GROUP",
+    "DEL_GROUP",
+    "GRP_MGMT"
+   ],
+   130,
+   null
+  ],
+  [
+   [
+    "DAEMON_START",
+    "DAEMON_END",
+    "DAEMON_ABORT"
+   ],
+   4,
+   null
+  ],
+  [
+   [
+    "SERVICE_START",
+    "SERVICE_STOP"
+   ],
+   4,
+   [
+    "unit",
+    [
+     "auditd",
+     "audit-rules",
+     "auditd-modular-enrich",
+     "auditd-modular-capacity",
+     "auditd-modular-integrity",
+     "auditd-modular-procwatch"
+    ]
+   ]
+  ],
+  [
+   [
+    "SERVICE_START",
+    "SERVICE_STOP"
+   ],
+   135,
+   [
+    "unit_other"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   140,
+   [
+    "prefix",
+    "auditd-modular-integrity"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   141,
+   [
+    "prefix",
+    "auditd-modular-capacity"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   5,
+   [
+    "prefix",
+    "auditd-modular-procwatch KILLED"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   142,
+   [
+    "prefix",
+    "auditd-modular-procwatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   143,
+   [
+    "prefix",
+    "auditd-modular-enrich"
+   ]
+  ],
+  [
+   [
+    "BPF"
+   ],
+   122,
+   null
+  ]
+ ],
+ "syscall_ids": {
+  "execve": 1,
+  "execveat": 1,
+  "utime": 2,
+  "utimes": 2,
+  "utimensat": 2,
+  "futimesat": 2,
+  "connect": 3,
+  "init_module": 6,
+  "finit_module": 6,
+  "ptrace": 10,
+  "process_vm_readv": 10,
+  "process_vm_writev": 10,
+  "creat": 11,
+  "mkdir": 11,
+  "mkdirat": 11,
+  "open": "open",
+  "openat": "open",
+  "openat2": "open",
+  "mknod": "mknod",
+  "mknodat": "mknod",
+  "unlink": 26,
+  "unlinkat": 26,
+  "rmdir": 26,
+  "rename": 100,
+  "renameat": 100,
+  "renameat2": 100,
+  "link": 101,
+  "linkat": 101,
+  "symlink": 101,
+  "symlinkat": 101,
+  "truncate": 102,
+  "ftruncate": 102,
+  "chmod": 103,
+  "fchmod": 103,
+  "fchmodat": 103,
+  "fchmodat2": 103,
+  "chown": 104,
+  "fchown": 104,
+  "lchown": 104,
+  "fchownat": 104,
+  "setxattr": 105,
+  "lsetxattr": 105,
+  "fsetxattr": 105,
+  "removexattr": 105,
+  "lremovexattr": 105,
+  "fremovexattr": 105,
+  "ioctl": 105,
+  "memfd_create": 107,
+  "exit_group": 5,
+  "fork": 110,
+  "vfork": 110,
+  "clone": 110,
+  "clone3": 110,
+  "setuid": 111,
+  "setgid": 111,
+  "setreuid": 111,
+  "setregid": 111,
+  "setresuid": 111,
+  "setresgid": 111,
+  "kill": 112,
+  "tkill": 112,
+  "tgkill": 112,
+  "rt_sigqueueinfo": 112,
+  "rt_tgsigqueueinfo": 112,
+  "pidfd_send_signal": 112,
+  "prctl": 113,
+  "unshare": 114,
+  "setns": 114,
+  "chroot": 114,
+  "pivot_root": 114,
+  "mount": 115,
+  "umount2": 115,
+  "move_mount": 115,
+  "userfaultfd": 116,
+  "socket": "key",
+  "sendto": "key",
+  "sendmsg": "key",
+  "sendmmsg": "key",
+  "socketcall": "key",
+  "delete_module": 120,
+  "kexec_load": 121,
+  "kexec_file_load": 121,
+  "bpf": 122,
+  "setsockopt": 123,
+  "io_uring_setup": 124,
+  "bind": 125,
+  "syslog": 128
+ },
+ "open_flags_arg": {
+  "open": 1,
+  "openat": 2
+ },
+ "mknod_mode_arg": {
+  "mknod": 1,
+  "mknodat": 2
+ },
+ "read_keys": {
+  "tactic_cred_raw_disk": 9,
+  "tactic_cred_raw_mem": 127
+ },
+ "by_key": {
+  "socket": {
+   "tactic_privesc_exploit": 116,
+   "tactic_collection_raw_socket": 126
+  },
+  "sendto": {
+   "tactic_c2_network_out": 3
+  },
+  "sendmsg": {
+   "tactic_c2_network_out": 3
+  },
+  "sendmmsg": {
+   "tactic_c2_network_out": 3
+  },
+  "socketcall": {
+   "tactic_c2_network_out": 3,
+   "tactic_c2_network_bind": 125
+  }
+ },
+ "key_dets": {
+  "tactic_execution": [
+   "DET-001"
+  ],
+  "fork_tracking": [
+   "DET-002"
+  ],
+  "process_end": [
+   "DET-079"
+  ],
+  "tactic_evasion_fileless": [
+   "DET-003",
+   "DET-067"
+  ],
+  "tactic_persistence_rootkit": [
+   "DET-004"
+  ],
+  "tactic_evasion_injection": [
+   "DET-005"
+  ],
+  "tactic_evasion_ebpf": [
+   "DET-006"
+  ],
+  "tactic_evasion_tamper": [
+   "DET-007",
+   "DET-078"
+  ],
+  "tactic_evasion_mem_access": [
+   "DET-008"
+  ],
+  "tactic_evasion_iouring": [
+   "DET-009"
+  ],
+  "tactic_execution_pipe": [
+   "DET-010"
+  ],
+  "tactic_privesc_namespace": [
+   "DET-011",
+   "DET-073"
+  ],
+  "tactic_evasion_mount": [
+   "DET-012"
+  ],
+  "tactic_cred_raw_mem": [
+   "DET-013"
+  ],
+  "tactic_cred_raw_disk": [
+   "DET-013"
+  ],
+  "tactic_evasion_kill": [
+   "DET-014"
+  ],
+  "tactic_persistence_systemd": [
+   "DET-015",
+   "DET-033"
+  ],
+  "tactic_persistence_init": [
+   "DET-015",
+   "DET-035"
+  ],
+  "tactic_persistence_cron": [
+   "DET-016",
+   "DET-036"
+  ],
+  "tactic_persistence_ldpreload": [
+   "DET-017"
+  ],
+  "tactic_persistence_ssh": [
+   "DET-018",
+   "DET-044"
+  ],
+  "tactic_persistence_pam": [
+   "DET-019",
+   "DET-045"
+  ],
+  "tactic_persistence_account": [
+   "DET-020"
+  ],
+  "tactic_persistence_shell": [
+   "DET-021",
+   "DET-043"
+  ],
+  "tactic_evasion_timestomp": [
+   "DET-022"
+  ],
+  "tactic_evasion_file_delete": [
+   "DET-023"
+  ],
+  "tactic_evasion_file_truncate": [
+   "DET-023"
+  ],
+  "tactic_evasion_log_wipe": [
+   "DET-024",
+   "DET-065"
+  ],
+  "tactic_cred_access": [
+   "DET-025"
+  ],
+  "tactic_privesc_sudo": [
+   "DET-026",
+   "DET-061",
+   "DET-074"
+  ],
+  "tactic_privesc_perm": [
+   "DET-027"
+  ],
+  "tactic_privesc_uid": [
+   "DET-028"
+  ],
+  "tactic_c2_network_out": [
+   "DET-029"
+  ],
+  "tactic_c2_network_bind": [
+   "DET-030"
+  ],
+  "tactic_collection_raw_socket": [
+   "DET-031"
+  ],
+  "tactic_evasion_net_filter": [
+   "DET-081"
+  ],
+  "tactic_persistence_generator": [
+   "DET-034"
+  ],
+  "tactic_persistence_motd": [
+   "DET-037"
+  ],
+  "tactic_persistence_udev": [
+   "DET-038"
+  ],
+  "tactic_persistence_autostart": [
+   "DET-039"
+  ],
+  "tactic_persistence_pkg_hook": [
+   "DET-040"
+  ],
+  "tactic_persistence_pkg_scripts": [
+   "DET-041"
+  ],
+  "tactic_persistence_kmod_conf": [
+   "DET-042"
+  ],
+  "tactic_persistence_python": [
+   "DET-046"
+  ],
+  "tactic_persistence_polkit": [
+   "DET-047"
+  ],
+  "tactic_persistence_dbus": [
+   "DET-048"
+  ],
+  "tactic_persistence_netdispatch": [
+   "DET-049"
+  ],
+  "tactic_persistence_boot": [
+   "DET-050"
+  ],
+  "tactic_persistence_binary": [
+   "DET-051"
+  ],
+  "tactic_persistence_capability": [
+   "DET-052"
+  ],
+  "tactic_persistence_webshell": [
+   "DET-053"
+  ],
+  "tactic_execution_tmp": [
+   "DET-054"
+  ],
+  "tactic_evasion_root_cert": [
+   "DET-055"
+  ],
+  "tactic_evasion_firewall": [
+   "DET-056"
+  ],
+  "tactic_evasion_mac": [
+   "DET-057"
+  ],
+  "tactic_evasion_sysctl": [
+   "DET-058"
+  ],
+  "tactic_evasion_log_config": [
+   "DET-059"
+  ],
+  "tactic_evasion_history": [
+   "DET-060"
+  ],
+  "tactic_evasion_perm": [
+   "DET-062"
+  ],
+  "tactic_evasion_immutable": [
+   "DET-063"
+  ],
+  "tactic_evasion_socket_filter": [
+   "DET-064"
+  ],
+  "tactic_evasion_proc_name": [
+   "DET-066"
+  ],
+  "tactic_privesc_exec": [
+   "DET-068"
+  ],
+  "tactic_privesc_suid": [
+   "DET-069"
+  ],
+  "tactic_privesc_exploit": [
+   "DET-070",
+   "DET-071"
+  ],
+  "tactic_privesc_kexec": [
+   "DET-072"
+  ],
+  "tactic_privesc_capability": [
+   "DET-075"
+  ]
+ },
+ "key_det_by_syscall": {
+  "tactic_evasion_fileless": {
+   "memfd_create": [
+    "DET-003"
+   ],
+   "open": [
+    "DET-067"
+   ],
+   "openat": [
+    "DET-067"
+   ]
+  },
+  "tactic_privesc_namespace": {
+   "unshare": [
+    "DET-011"
+   ],
+   "setns": [
+    "DET-011"
+   ],
+   "chroot": [
+    "DET-073"
+   ],
+   "pivot_root": [
+    "DET-073"
+   ]
+  },
+  "tactic_evasion_log_wipe": {
+   "syslog": [
+    "DET-065"
+   ],
+   "*": [
+    "DET-024"
+   ]
+  },
+  "tactic_privesc_exploit": {
+   "userfaultfd": [
+    "DET-070"
+   ],
+   "socket": [
+    "DET-071"
+   ]
+  }
+ },
+ "record_dets": [
+  [
+   [
+    "NETFILTER_CFG"
+   ],
+   "DET-056",
+   null
+  ],
+  [
+   [
+    "ANOM_ABEND"
+   ],
+   "DET-076",
+   [
+    "T1068"
+   ]
+  ],
+  [
+   [
+    "BPRM_FCAPS"
+   ],
+   "DET-076",
+   [
+    "T1548"
+   ]
+  ],
+  [
+   [
+    "ADD_GROUP",
+    "DEL_GROUP",
+    "GRP_MGMT"
+   ],
+   "DET-076",
+   [
+    "T1098.007"
+   ]
+  ],
+  [
+   [
+    "ADD_USER",
+    "DEL_USER",
+    "USER_MGMT"
+   ],
+   "DET-076",
+   [
+    "T1136.001"
+   ]
+  ],
+  [
+   [
+    "CONFIG_CHANGE"
+   ],
+   "DET-078",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-integrity"
+   ],
+   "DET-078",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-procwatch"
+   ],
+   "DET-080",
+   null
+  ]
+ ],
+ "det_mitre": {
+  "DET-001": [
+   "T1059"
+  ],
+  "DET-002": [],
+  "DET-003": [
+   "T1620"
+  ],
+  "DET-004": [
+   "T1547.006"
+  ],
+  "DET-005": [
+   "T1055.008"
+  ],
+  "DET-006": [
+   "T1205.002"
+  ],
+  "DET-007": [
+   "T1685.004"
+  ],
+  "DET-008": [
+   "T1055"
+  ],
+  "DET-009": [],
+  "DET-010": [
+   "T1559"
+  ],
+  "DET-011": [
+   "T1611"
+  ],
+  "DET-012": [
+   "T1611",
+   "T1564.013"
+  ],
+  "DET-013": [
+   "T1006"
+  ],
+  "DET-014": [
+   "T1685"
+  ],
+  "DET-015": [
+   "T1543.002"
+  ],
+  "DET-016": [
+   "T1053.003"
+  ],
+  "DET-017": [
+   "T1574.006"
+  ],
+  "DET-018": [
+   "T1098.004"
+  ],
+  "DET-019": [
+   "T1556.003"
+  ],
+  "DET-020": [
+   "T1136.001"
+  ],
+  "DET-021": [
+   "T1546.004"
+  ],
+  "DET-022": [
+   "T1070.006"
+  ],
+  "DET-023": [
+   "T1070.004"
+  ],
+  "DET-024": [
+   "T1685.006"
+  ],
+  "DET-025": [
+   "T1003.008"
+  ],
+  "DET-026": [
+   "T1548.003"
+  ],
+  "DET-027": [
+   "T1548.001",
+   "T1222.002"
+  ],
+  "DET-028": [
+   "T1548"
+  ],
+  "DET-029": [
+   "T1071"
+  ],
+  "DET-030": [
+   "T1571"
+  ],
+  "DET-031": [
+   "T1040",
+   "T1095"
+  ],
+  "DET-033": [
+   "T1543.002",
+   "T1053.006"
+  ],
+  "DET-034": [
+   "T1543.002"
+  ],
+  "DET-035": [
+   "T1037.004"
+  ],
+  "DET-036": [
+   "T1053.002",
+   "T1053.003"
+  ],
+  "DET-037": [
+   "T1037"
+  ],
+  "DET-038": [
+   "T1546.017"
+  ],
+  "DET-039": [
+   "T1547.013"
+  ],
+  "DET-040": [
+   "T1546.016"
+  ],
+  "DET-041": [
+   "T1546.016"
+  ],
+  "DET-042": [
+   "T1547.006"
+  ],
+  "DET-043": [
+   "T1546.004"
+  ],
+  "DET-044": [
+   "T1098.004"
+  ],
+  "DET-045": [
+   "T1556.003"
+  ],
+  "DET-046": [
+   "T1546.018"
+  ],
+  "DET-047": [],
+  "DET-048": [],
+  "DET-049": [],
+  "DET-050": [
+   "T1542"
+  ],
+  "DET-051": [
+   "T1554"
+  ],
+  "DET-052": [
+   "T1548",
+   "T1222.002",
+   "T1564.014"
+  ],
+  "DET-053": [
+   "T1505.003"
+  ],
+  "DET-054": [
+   "T1027.011"
+  ],
+  "DET-055": [
+   "T1553.004"
+  ],
+  "DET-056": [
+   "T1686"
+  ],
+  "DET-057": [
+   "T1685"
+  ],
+  "DET-058": [
+   "T1685"
+  ],
+  "DET-059": [
+   "T1685"
+  ],
+  "DET-060": [
+   "T1070.003",
+   "T1690"
+  ],
+  "DET-061": [
+   "T1548.003"
+  ],
+  "DET-062": [
+   "T1222.002"
+  ],
+  "DET-063": [
+   "T1222.002"
+  ],
+  "DET-064": [
+   "T1205.002"
+  ],
+  "DET-065": [
+   "T1685.006"
+  ],
+  "DET-066": [
+   "T1036"
+  ],
+  "DET-067": [
+   "T1027.011"
+  ],
+  "DET-068": [
+   "T1548.001",
+   "T1548.003"
+  ],
+  "DET-069": [
+   "T1548.001"
+  ],
+  "DET-070": [
+   "T1068"
+  ],
+  "DET-071": [
+   "T1068"
+  ],
+  "DET-072": [
+   "T1547.006"
+  ],
+  "DET-073": [
+   "T1611"
+  ],
+  "DET-074": [
+   "T1548.003"
+  ],
+  "DET-075": [
+   "T1548"
+  ],
+  "DET-076": [
+   "T1068",
+   "T1548",
+   "T1098.007"
+  ],
+  "DET-078": [
+   "T1685.004"
+  ],
+  "DET-079": [],
+  "DET-080": [
+   "T1685"
+  ],
+  "DET-081": [
+   "T1554"
+  ]
+ }
+}

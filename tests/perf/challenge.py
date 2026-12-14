@@ -35,7 +35,6 @@ import re
 import subprocess
 import sys
 import time
-import tracemalloc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -45,8 +44,7 @@ TAX_UID_OFF, TAX_UID_ON = 3999999999, 3999999998  # unused uids: no process on a
 TASK_RULE = ["never,task", "-F", f"uid={TAX_UID_OFF}"]
 DAEMONS = ("auditd", "laurel", "enrich", "procwatch", "capacity")
 ENRICH_MEMORY_MAX_MB = 512  # auditd/systemd/auditd-modular-enrich.service MemoryMax
-ENRICH_CACHE_ENTRIES = 100_000  # enrich.py --cache-entries default
-ENRICH_CACHE_MB = 128  # enrich.py --cache-mb default
+ENRICH_CACHE_MB = 128  # auditd-modular-enrich --cache-mb default
 
 results = []
 
@@ -153,33 +151,72 @@ def longargv(a, guard):
             per_op_us(r, "enrich") <= 300)
 
 
+def enrich_bin():
+    """The installed enricher (what this host runs), else the repository's build."""
+    for b in ("/usr/local/sbin/auditd-modular-enrich",
+              os.path.join(HERE, "..", "..", "rust", "target", "release", "auditd-modular-enrich")):
+        if os.path.exists(b):
+            return b
+    sys.exit("auditd-modular-enrich not found: sh scripts/build.sh")
+
+
+def run_enrich_fifo(lines):
+    """Runs the enricher --once on lines given through a FIFO, output discarded through a FIFO (nothing on disk,
+    no file to rotate); returns (peak RSS in MB, its stop line)."""
+    import tempfile
+    import threading
+    d = tempfile.mkdtemp(dir="/var/tmp")
+    fin, fout = os.path.join(d, "in"), os.path.join(d, "out")
+    os.mkfifo(fin)
+    os.mkfifo(fout)
+    try:
+        p = subprocess.Popen([enrich_bin(), "--input", fin, "--output", fout, "--state", os.path.join(d, "state"),
+                              "--once", "--proc-max-age", "0"], stderr=subprocess.PIPE)
+
+        def drain():
+            with open(fout, "rb") as f:
+                while f.read(1 << 20):
+                    pass
+        t = threading.Thread(target=drain)
+        t.start()
+        with open(fin, "wb") as f:
+            for ln in lines:
+                f.write(ln)
+        _, status, ru = os.wait4(p.pid, 0)
+        p.returncode = status
+        t.join()
+        err = p.stderr.read().decode(errors="replace")
+        return ru.ru_maxrss / 1024, next((x for x in err.splitlines() if "stopped" in x), err.strip())
+    finally:
+        subprocess.run(["rm", "-rf", d])
+
+
 def cachemem(a, guard):
-    # Fill a cache built like the enricher's (same entry and byte limits as its defaults) with 8 kB command
-    # lines, half of them referred to by a later event, well past its byte limit; then measure the memory it
-    # really holds (tracemalloc). The cache must stay inside its bound whatever the command lines look like.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("enrich", os.path.join(HERE, "..", "..", "scripts", "enrich.py"))
-    E = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(E)
-    limit_mb = ENRICH_CACHE_MB
-    tracemalloc.start()
-    base = tracemalloc.get_traced_memory()[0]
-    c = E.ArgvCache(ENRICH_CACHE_ENTRIES, limit_mb << 20)
-    i = 0
-    while i < 40000:
-        i += 1
-        k = f"{i}.0:{i}"
-        c.put(k, ["/usr/bin/java", f"-Drun={i}"] + [f"--opt{j}=" + "v" * 60 for j in range(128)], "exec")
-        if i % 2:
-            c.fragment(c.get(k))  # referred to: the JSON fragment replaces the list
-    held = (tracemalloc.get_traced_memory()[0] - base) / 1e6
-    tracemalloc.stop()
-    print(f"      {i} command lines of 8 kB inserted, {len(c.d)} kept, accounted {c.bytes / 1e6:.0f} MB, "
-          f"held {held:.0f} MB", flush=True)
+    # Fill the enricher's command-line cache (its default entry and byte limits) with 8 kB command lines, half of
+    # them referred to by a later event, well past its byte limit; then measure the memory the process really
+    # holds (peak RSS above a run on one event). The cache must stay inside its bound whatever the command lines
+    # look like.
+    limit_mb, n = ENRICH_CACHE_MB, 40000
+    sc = '"SYSCALL":{"key":null,"ARGV":["0x0","0x0","0x0","0x0"],"ARCH":"x86_64","SYSCALL":'
+
+    def events(k):
+        for i in range(1, k + 1):
+            argv = ["/usr/bin/java", f"-Drun={i}"] + [f"--opt{j}=" + "v" * 60 for j in range(128)]
+            yield (f'{{"ID":"1.0:{i}",{sc}"execve","pid":{i},"PPID":{{"EVENT_ID":"1.0:0"}}}},'
+                   f'"EXECVE":{{"argc":{len(argv)},"ARGV":{json.dumps(argv)}}}}}\n').encode()
+            if i % 2:  # referred to: the JSON fragment replaces the list
+                yield (f'{{"ID":"2.0:{i}",{sc}"openat","pid":{i},"PPID":{{"EVENT_ID":"1.0:{i}"}}}}}}\n').encode()
+    base, _ = run_enrich_fifo(events(1))
+    peak, stop = run_enrich_fifo(events(n))
+    held = peak - base
+    m = re.search(r"cache: (\d+) entries, (\d+) bytes accounted", stop)
+    kept, accounted = (int(m.group(1)), int(m.group(2)) / 1e6) if m else (0, 0.0)
+    print(f"      {n} command lines of 8 kB inserted, {kept} kept, accounted {accounted:.0f} MB, "
+          f"held {held:.0f} MB (peak RSS {peak:.0f} MB, {base:.0f} MB with one event)", flush=True)
     verdict("cachemem", f"memory held by the cache (MB, limit {limit_mb})", round(held), round(limit_mb * 1.2),
             held <= limit_mb * 1.2)
-    verdict("cachemem", "held / accounted bytes", round(held / (c.bytes / 1e6), 2), 1.2,
-            held <= c.bytes / 1e6 * 1.2)
+    verdict("cachemem", "held / accounted bytes", round(held / accounted, 2) if accounted else None, 1.2,
+            bool(accounted) and held <= accounted * 1.2)
 
 
 def forked(a, guard):

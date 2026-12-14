@@ -1,0 +1,1674 @@
+//! auditd-modular-enrich: Auditd-Modular process command-line enricher.
+//!
+//! Laurel (v0.8.2) records a process's own command line (EXECVE.ARGV) but, for its parent, only the event ID,
+//! pid, comm and exe (SYSCALL.PPID / SYSCALL.SPAWNED_BY). This service follows Laurel's JSON log and adds the
+//! command line that each of those event IDs points to, so every event carries what Sysmon calls
+//! ParentCommandLine (and, for non-exec events, the acting process's own CommandLine):
+//!
+//!   SYSCALL.PPID.ARGV / ARGV_STR         command line of the parent process (ppid)
+//!   SYSCALL.SPAWNED_BY.ARGV / ARGV_STR   command line of the process that spawned this one; only when it is a
+//!                                        different process than PPID (after an exec without fork)
+//!   SYSCALL.PID.ARGV / ARGV_STR          command line of the acting process (non-exec events only)
+//!   ...ARGV_SOURCE = "proc"              only when the value was read from /proc instead of a logged exec
+//!   EVENT {EventID, EventName, DET, MITRE}  Sysmon-style event type, right after ID on every event
+//!                                        (docs/event-ids.md is the specification; rust/tables.json follows it)
+//!   EVENT.Process, EVENT.Network         for EventIDs 3 and 125 only (docs/event-ids.md)
+//!
+//! How an event ID is resolved:
+//!   1. Laurel sets PID/PPID/SPAWNED_BY.EVENT_ID to the event in which that process was last exec'd (lab-observed,
+//!      inferred: laurel(8) only says "the first event ID referring to the parent process or its start time").
+//!      Every successful execve is logged (rules.d/10-process-tree.rules), so the ID is usually an exec event
+//!      already read: its EXECVE.ARGV is the answer.
+//!   2. A process that forked without exec or started before Laurel has an ID that is not an exec event, or no ID
+//!      but a START_TIME (keyed "start:<START_TIME>:<pid>"). If the event is recent (default: < 10 s old) and the
+//!      process is still alive, its /proc/<pid>/cmdline is read (proc(5)). For SPAWNED_BY the comm in
+//!      /proc/<pid>/comm must match the logged comm (guards against pid reuse).
+//!   3. Otherwise no ARGV is added.
+//!
+//! Two paths give the same bytes: the fast path splices cached JSON fragments into Laurel's line and parses only
+//! exec events; the reference path (--slow, and any line the fast path does not cover) parses every event and
+//! writes it again. Both reproduce the output of the earlier Python version byte for byte (docs/design.md,
+//! "Implementation (Rust)").
+//!
+//! Input:  Laurel's log (default /var/log/laurel/audit.log), followed across Laurel's renaming rotation.
+//! Output: the same events, one JSON object per line, with the fields above added (default
+//!         /var/log/auditd-modular/audit.log, rotated by size like Laurel's log). The SIEM reads this file.
+//! State:  read position (state.json) and recent command lines (state.json.argv) in
+//!         /var/lib/auditd-modular-enrich, same format as the Python version.
+//!
+//! Sources: laurel(8) v0.8.2 https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md
+//!          proc(5) /proc/pid/cmdline, /proc/pid/comm https://man7.org/linux/man-pages/man5/proc.5.html
+//!          Sysmon Event ID 1 ParentCommandLine https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
+
+use auditd_modular::{audit_user, install_signals, now_s, sleep_s, stop_signal};
+use regex::bytes::Regex;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::time::Instant;
+
+/// FxHash (rustc's hasher): the maps here are keyed by event IDs and syscall names from the kernel, so a
+/// hash-flooding-resistant hasher (SipHash, the default) only costs time.
+#[derive(Default, Clone, Copy)]
+struct Fx(u64);
+
+impl std::hash::Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(w)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write(&[i]);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
+
+const SAVE_EVERY: f64 = 30.0; // read position (a few bytes)
+const ARGV_SAVE_EVERY: f64 = 300.0; // command lines: only when changed
+const POLL: f64 = 0.2;
+const TABLES: &str = include_str!("../../tables.json");
+
+// ------------------------------------------------------------------ JSON as Python's json.dumps writes it
+
+/// A JSON string as Python's json.dumps(s, ensure_ascii=False) writes it.
+fn js_str(out: &mut Vec<u8>, s: &str) {
+    out.push(b'"');
+    let bytes = s.as_bytes();
+    let mut run = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
+        }
+        out.extend_from_slice(&bytes[run..i]);
+        run = i + 1;
+        match b {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            _ => out.extend_from_slice(format!("\\u{:04x}", b).as_bytes()),
+        }
+    }
+    out.extend_from_slice(&bytes[run..]);
+    out.push(b'"');
+}
+
+/// A value as json.dumps(v, ensure_ascii=False, separators=(",", ":")) writes it (numbers keep their text).
+fn js_val(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(true) => out.extend_from_slice(b"true"),
+        Value::Bool(false) => out.extend_from_slice(b"false"),
+        Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
+        Value::String(s) => js_str(out, s),
+        Value::Array(a) => {
+            out.push(b'[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                js_val(out, x);
+            }
+            out.push(b']');
+        }
+        Value::Object(m) => {
+            out.push(b'{');
+            for (i, (k, x)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                js_str(out, k);
+                out.push(b':');
+                js_val(out, x);
+            }
+            out.push(b'}');
+        }
+    }
+}
+
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+        Some(Value::Bool(true)) => true,
+    }
+}
+
+fn not_none(v: Option<&Value>) -> bool {
+    !matches!(v, None | Some(Value::Null))
+}
+
+/// Python's == for two JSON values (1 == 1.0).
+fn py_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    let n = |v: Option<&Value>| v.cloned().unwrap_or(Value::Null);
+    match (n(a), n(b)) {
+        (Value::Number(x), Value::Number(y)) => x.to_string() == y.to_string() || x.as_f64() == y.as_f64(),
+        (Value::Bool(x), Value::Number(y)) | (Value::Number(y), Value::Bool(x)) => y.as_f64() == Some(x as i64 as f64),
+        (x, y) => x == y,
+    }
+}
+
+/// Python's "%s" % v.
+fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Python's int(v), or None.
+fn py_int(v: &Value) -> Option<i64> {
+    match v {
+        Value::Bool(b) => Some(*b as i64),
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)),
+        Value::String(s) => {
+            let t = s.trim();
+            let t = t.strip_prefix('+').unwrap_or(t);
+            if t.starts_with('_') || t.ends_with('_') || t.contains("__") {
+                return None;
+            }
+            t.replace('_', "").parse::<i64>().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Python's int(s, 16), or None.
+fn hex_arg(v: Option<&Value>) -> Option<i128> {
+    let s = match v {
+        Some(Value::String(s)) => s.trim(),
+        _ => return None,
+    };
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    if s.is_empty() || s.starts_with('_') || s.ends_with('_') || s.contains("__") {
+        return None;
+    }
+    let n = i128::from_str_radix(&s.replace('_', ""), 16).ok()?;
+    Some(if neg { -n } else { n })
+}
+
+/// bytes.decode("utf-8", "backslashreplace")
+fn decode_backslash(raw: &[u8]) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.push_str(s);
+                return out;
+            }
+            Err(e) => {
+                let (ok, bad) = rest.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(ok).unwrap());
+                let n = e.error_len().unwrap_or(bad.len());
+                for b in &bad[..n] {
+                    out.push_str(&format!("\\x{:02x}", b));
+                }
+                rest = &bad[n..];
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ EventID tables (rust/tables.json)
+
+enum Cond {
+    None,
+    Unit(Vec<String>),
+    UnitOther,
+    Prefix(String),
+}
+
+#[derive(Clone, PartialEq)]
+enum Kind {
+    Id(i64),
+    Open,
+    Mknod,
+    Key,
+}
+
+struct Tables {
+    names: HashMap<i64, String>,
+    audit_units: Vec<String>,
+    record_rules: Vec<(Vec<String>, i64, Cond)>,
+    syscall_ids: FastMap<String, Kind>,
+    open_flags_arg: FastMap<String, usize>,
+    mknod_mode_arg: FastMap<String, usize>,
+    read_keys: FastMap<String, i64>,
+    by_key: FastMap<String, FastMap<String, i64>>,
+    key_dets: FastMap<String, Vec<String>>,
+    key_det_by_syscall: FastMap<String, FastMap<String, Vec<String>>>,
+    record_dets: Vec<(Vec<String>, String, Option<Vec<String>>)>,
+    det_mitre: FastMap<String, Vec<String>>,
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+fn load_tables() -> Tables {
+    let t: Value = serde_json::from_str(TABLES).expect("rust/tables.json");
+    let obj = |k: &str| t[k].as_object().cloned().unwrap_or_default();
+    let int_map = |k: &str| obj(k).into_iter().map(|(a, b)| (a, b.as_i64().unwrap())).collect::<FastMap<_, _>>();
+    Tables {
+        names: obj("event_names").into_iter().map(|(k, v)| (k.parse().unwrap(), v.as_str().unwrap().into())).collect(),
+        audit_units: strs(&t["audit_units"]),
+        record_rules: t["record_rules"].as_array().unwrap().iter().map(|r| {
+            let c = match r[2].as_array() {
+                None => Cond::None,
+                Some(c) => match c[0].as_str().unwrap() {
+                    "unit" => Cond::Unit(strs(&c[1])),
+                    "unit_other" => Cond::UnitOther,
+                    _ => Cond::Prefix(c[1].as_str().unwrap().into()),
+                },
+            };
+            (strs(&r[0]), r[1].as_i64().unwrap(), c)
+        }).collect(),
+        syscall_ids: obj("syscall_ids").into_iter().map(|(k, v)| {
+            let kind = match v.as_str() {
+                Some("open") => Kind::Open,
+                Some("mknod") => Kind::Mknod,
+                Some("key") => Kind::Key,
+                _ => Kind::Id(v.as_i64().unwrap()),
+            };
+            (k, kind)
+        }).collect(),
+        open_flags_arg: int_map("open_flags_arg").into_iter().map(|(k, v)| (k, v as usize)).collect(),
+        mknod_mode_arg: int_map("mknod_mode_arg").into_iter().map(|(k, v)| (k, v as usize)).collect(),
+        read_keys: int_map("read_keys"),
+        by_key: obj("by_key").into_iter().map(|(k, v)| {
+            (k, v.as_object().unwrap().iter().map(|(a, b)| (a.clone(), b.as_i64().unwrap())).collect())
+        }).collect(),
+        key_dets: obj("key_dets").into_iter().map(|(k, v)| (k, strs(&v))).collect(),
+        key_det_by_syscall: obj("key_det_by_syscall").into_iter().map(|(k, v)| {
+            (k, v.as_object().unwrap().iter().map(|(a, b)| (a.clone(), strs(b))).collect())
+        }).collect(),
+        record_dets: t["record_dets"].as_array().unwrap().iter().map(|r| {
+            (strs(&r[0]), r[1].as_str().unwrap().into(), r[2].as_array().map(|_| strs(&r[2])))
+        }).collect(),
+        det_mitre: obj("det_mitre").into_iter().map(|(k, v)| (k, strs(&v))).collect(),
+    }
+}
+
+const O_ACCMODE: i128 = 3;
+const O_CREAT: i128 = 0x40;
+const O_TRUNC: i128 = 0x200;
+const O_TMPFILE_BIT: i128 = 0x400000;
+const S_IFMT: i128 = 0xF000;
+const S_IFIFO: i128 = 0x1000;
+
+impl Tables {
+    /// EventID, DET list and MITRE list of one event (docs/event-ids.md, "How the EventID is chosen").
+    fn classify(&self, types: &[&str], sc_name: Option<&str>, key: Option<&str>, args: Option<&[Value]>,
+                user_msg: Option<&str>, unit: Option<&str>) -> (i64, Vec<String>, Vec<String>) {
+        let has = |t: &str| types.contains(&t);
+        let mut eid: Option<i64> = None;
+        for (recs, n, cond) in &self.record_rules {
+            if !recs.iter().any(|t| has(t)) {
+                continue;
+            }
+            let hit = match cond {
+                Cond::None => true,
+                Cond::Unit(units) => unit.map_or(false, |u| units.iter().any(|x| x == u)),
+                Cond::UnitOther => !unit.map_or(false, |u| self.audit_units.iter().any(|x| x == u)),
+                Cond::Prefix(p) => user_msg.map_or(false, |m| m.starts_with(p.as_str())),
+            };
+            if hit {
+                eid = Some(*n);
+                break;
+            }
+        }
+        if eid.is_none() {
+            if let Some(name) = sc_name {
+                let arg = |n: usize| hex_arg(args.and_then(|a| a.get(n)));
+                let n = match self.syscall_ids.get(name).cloned().unwrap_or(Kind::Id(0)) {
+                    Kind::Id(n) => n,
+                    Kind::Open => {
+                        if name == "openat2" {
+                            key.and_then(|k| self.read_keys.get(k).copied()).unwrap_or(11)
+                        } else {
+                            match arg(self.open_flags_arg[name]) {
+                                None => 0,
+                                Some(f) if f & O_TMPFILE_BIT != 0 => 107,
+                                Some(f) if f & O_ACCMODE != 0 || f & (O_CREAT | O_TRUNC) != 0 => 11,
+                                Some(_) => key.and_then(|k| self.read_keys.get(k).copied()).unwrap_or(106),
+                            }
+                        }
+                    }
+                    Kind::Mknod => match arg(self.mknod_mode_arg[name]) {
+                        Some(m) if m & S_IFMT == S_IFIFO => 17,
+                        _ => 108,
+                    },
+                    Kind::Key => key.and_then(|k| self.by_key[name].get(k).copied()).unwrap_or(0),
+                };
+                eid = Some(n);
+            }
+        }
+        let eid = eid.unwrap_or(0);
+        let mut dets: Vec<String> = Vec::new();
+        let mut mitre: Vec<String> = Vec::new();
+        let user_text = if has("USER") { user_msg } else { None };
+        let mitre_of = |d: &str| self.det_mitre.get(d).cloned().unwrap_or_default();
+        for (recs, det, mt) in &self.record_dets {
+            let hit = match recs[0].strip_prefix("USER:") {
+                Some(p) => user_text.map_or(false, |u| u.starts_with(p)),
+                None => recs.iter().any(|t| has(t)),
+            };
+            if hit && !dets.contains(det) {
+                dets.push(det.clone());
+                mitre.extend(mt.clone().unwrap_or_else(|| mitre_of(det)));
+            }
+        }
+        if let Some(k) = key {
+            if let Some(kd) = self.key_dets.get(k) {
+                let by = self.key_det_by_syscall.get(k);
+                let list = by.and_then(|b| sc_name.and_then(|s| b.get(s)).filter(|l| !l.is_empty()))
+                    .or_else(|| by.and_then(|b| b.get("*")).filter(|l| !l.is_empty()))
+                    .unwrap_or(kd);
+                for det in list {
+                    if !dets.contains(det) {
+                        dets.push(det.clone());
+                        mitre.extend(mitre_of(det));
+                    }
+                }
+            }
+        }
+        let mut uniq: Vec<String> = Vec::new();
+        for m in mitre {
+            if !uniq.contains(&m) {
+                uniq.push(m);
+            }
+        }
+        let parents: Vec<String> = uniq.iter().filter(|t| uniq.iter().any(|u| u.starts_with(&format!("{}.", t))))
+            .cloned().collect();
+        uniq.retain(|t| !parents.contains(t));
+        (eid, dets, uniq)
+    }
+
+    /// classify() for a parsed event (the reference path).
+    fn classify_event(&self, ev: &Map<String, Value>) -> (i64, Vec<String>, Vec<String>) {
+        let types: Vec<&str> = ev.keys().map(|k| k.as_str()).filter(|k| *k != "ID" && *k != "EVENT").collect();
+        let empty = Map::new();
+        let sc = ev.get("SYSCALL").and_then(|v| v.as_object()).unwrap_or(&empty);
+        let sc_name = sc.get("SYSCALL").and_then(|v| v.as_str());
+        let key = sc.get("key").and_then(|v| v.as_str());
+        let args = sc.get("ARGV").and_then(|v| v.as_array()).map(|a| a.as_slice());
+        let user_msg = ev.get("USER").and_then(|u| u.as_object()).and_then(|u| u.get("msg")).and_then(|m| match m {
+            Value::String(s) => Some(s.as_str()),
+            // Laurel splits "text: key: value" into an object; the text is in "text"
+            Value::Object(o) => o.get("text").and_then(|t| t.as_str()),
+            _ => None,
+        });
+        let mut unit = None;
+        for t in ["SERVICE_START", "SERVICE_STOP"] {
+            if let Some(m) = ev.get(t).and_then(|r| r.as_object()).and_then(|r| r.get("msg")).and_then(|m| m.as_object()) {
+                unit = Some(m.get("unit").and_then(|u| u.as_str()));
+            }
+        }
+        // a unit that is not a string is "not in" any list: like no unit for "unit", unlike it for "unit_other"
+        let unit_s = unit.flatten();
+        self.classify(&types, sc_name, key, args, user_msg, unit_s)
+    }
+
+    fn event_object(&self, eid: i64, dets: &[String], mitre: &[String]) -> Value {
+        let mut o = Map::new();
+        o.insert("EventID".into(), Value::from(eid));
+        o.insert("EventName".into(), Value::from(self.names.get(&eid).cloned().unwrap_or_default()));
+        if !dets.is_empty() {
+            o.insert("DET".into(), Value::from(dets.to_vec()));
+        }
+        if !mitre.is_empty() {
+            o.insert("MITRE".into(), Value::from(mitre.to_vec()));
+        }
+        Value::Object(o)
+    }
+
+    /// ',"EVENT":{...}' as bytes
+    fn event_fragment(&self, c: (i64, Vec<String>, Vec<String>)) -> Vec<u8> {
+        let mut f = b",\"EVENT\":".to_vec();
+        js_val(&mut f, &self.event_object(c.0, &c.1, &c.2));
+        f
+    }
+}
+
+// ------------------------------------------------------------------ command-line cache
+
+/// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first.
+/// The fragment (',"ARGV":[...],"ARGV_STR":"..."[,"ARGV_SOURCE":".."]') is built on first use and spliced into
+/// every event that refers to the process; once built, the list is dropped. Bounded by entries and by bytes.
+struct Entry {
+    argv: Option<Vec<String>>,
+    source: String,
+    frag: Option<std::rc::Rc<Vec<u8>>>,
+    seq: u64,
+}
+
+struct ArgvCache {
+    limit: usize,
+    max_bytes: usize,
+    d: FastMap<std::rc::Rc<str>, Entry>,
+    order: BTreeMap<u64, std::rc::Rc<str>>,
+    seq: u64,
+    bytes: usize,
+    changes: u64,
+}
+
+const OVERHEAD: usize = 250;
+
+fn esize(e: &Entry) -> usize {
+    match (&e.frag, &e.argv) {
+        (Some(f), _) => f.len() + OVERHEAD,
+        // characters, not bytes, as the Python version counted them (same eviction order)
+        (None, Some(a)) => a.iter().map(|s| s.chars().count()).sum::<usize>() + 65 * a.len() + OVERHEAD,
+        (None, None) => OVERHEAD,
+    }
+}
+
+fn build_fragment(argv: &[String], src: &str) -> Vec<u8> {
+    let mut f = b",\"ARGV\":[".to_vec();
+    for (i, a) in argv.iter().enumerate() {
+        if i > 0 {
+            f.push(b',');
+        }
+        js_str(&mut f, a);
+    }
+    f.extend_from_slice(b"],\"ARGV_STR\":");
+    js_str(&mut f, &argv.join(" "));
+    if src != "exec" {
+        f.extend_from_slice(b",\"ARGV_SOURCE\":");
+        js_str(&mut f, src);
+    }
+    f
+}
+
+impl ArgvCache {
+    fn new(limit: usize, max_bytes: usize) -> ArgvCache {
+        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, changes: 0 }
+    }
+
+    fn touch(&mut self, k: &str) {
+        if let Some(e) = self.d.get_mut(k) {
+            let key = self.order.remove(&e.seq).unwrap();
+            self.seq += 1;
+            e.seq = self.seq;
+            self.order.insert(self.seq, key);
+        }
+    }
+
+    fn trim(&mut self) {
+        while !self.d.is_empty() && (self.d.len() > self.limit || self.bytes > self.max_bytes) {
+            let (&s, _) = self.order.iter().next().unwrap();
+            let k = self.order.remove(&s).unwrap();
+            if let Some(e) = self.d.remove(&*k) {
+                self.bytes -= esize(&e);
+            }
+        }
+    }
+
+    fn contains(&mut self, k: &str) -> bool {
+        if self.d.contains_key(k) {
+            self.touch(k);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn put(&mut self, k: &str, argv: Vec<String>, source: &str) {
+        if let Some(old) = self.d.remove(k) {
+            self.bytes -= esize(&old);
+            self.order.remove(&old.seq);
+        }
+        self.seq += 1;
+        let e = Entry { argv: Some(argv), source: source.into(), frag: None, seq: self.seq };
+        self.bytes += esize(&e);
+        let key: std::rc::Rc<str> = k.into();
+        self.order.insert(self.seq, key.clone());
+        self.d.insert(key, e);
+        self.changes += 1;
+        self.trim();
+    }
+
+    /// The entry's fragment, built on first use (the list is then dropped).
+    fn fragment(&mut self, k: &str) -> Option<std::rc::Rc<Vec<u8>>> {
+        let e = self.d.get_mut(k)?;
+        if let Some(f) = &e.frag {
+            return Some(f.clone());
+        }
+        let before = esize(e);
+        let f = std::rc::Rc::new(build_fragment(e.argv.as_ref().unwrap(), &e.source));
+        e.frag = Some(f.clone());
+        e.argv = None;
+        let after = esize(e);
+        self.bytes = self.bytes + after - before;
+        self.trim();
+        Some(f)
+    }
+
+    /// {"ARGV": [...], "ARGV_STR": "...", ["ARGV_SOURCE": ...]} of an entry.
+    fn fields(&self, k: &str) -> Option<Map<String, Value>> {
+        let e = self.d.get(k)?;
+        if let Some(a) = &e.argv {
+            let mut o = Map::new();
+            o.insert("ARGV".into(), Value::from(a.clone()));
+            o.insert("ARGV_STR".into(), Value::from(a.join(" ")));
+            if e.source != "exec" {
+                o.insert("ARGV_SOURCE".into(), Value::from(e.source.clone()));
+            }
+            return Some(o);
+        }
+        let f = e.frag.as_ref()?;
+        let mut j = b"{".to_vec();
+        j.extend_from_slice(&f[1..]);
+        j.push(b'}');
+        serde_json::from_slice::<Value>(&j).ok().and_then(|v| v.as_object().cloned())
+    }
+
+    fn dump(&mut self, n: usize) -> Value {
+        self.changes = 0;
+        let keys: Vec<std::rc::Rc<str>> = self.order.values().cloned().collect();
+        let start = keys.len().saturating_sub(n);
+        Value::Array(keys[start..].iter().filter_map(|k| {
+            let f = self.fields(k)?;
+            Some(Value::Array(vec![Value::from(&**k), f["ARGV"].clone(), Value::from(self.d[k].source.clone())]))
+        }).collect())
+    }
+
+    fn load(&mut self, rows: &Value) {
+        for r in rows.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if let (Some(k), Some(argv), Some(src)) = (r.get(0).and_then(|v| v.as_str()), r.get(1).and_then(|v| v.as_array()),
+                                                      r.get(2).and_then(|v| v.as_str())) {
+                if argv.iter().all(|a| a.is_string()) {
+                    self.put(k, argv.iter().map(|a| a.as_str().unwrap().to_string()).collect(), src);
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ /proc
+
+/// comm check: None = no check; Some(None) = a logged comm that is not a string (never matches).
+type CommCheck = Option<Option<String>>;
+
+fn comm_check(v: Option<&Value>) -> CommCheck {
+    match v {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => Some(None),
+    }
+}
+
+/// Command line of a live process from /proc, or None. comm, when given, must match /proc/<pid>/comm.
+fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
+    if pid <= 0 {
+        return None;
+    }
+    if let Some(c) = comm {
+        let c = c.as_ref()?;
+        let mut raw = std::fs::read(format!("/proc/{}/comm", pid)).ok()?;
+        while raw.last() == Some(&b'\n') {
+            raw.pop();
+        }
+        // comm is at most 15 bytes (TASK_COMM_LEN 16); Laurel logs the same kernel value
+        let want: String = c.chars().take(15).collect();
+        if String::from_utf8_lossy(&raw) != want {
+            return None;
+        }
+    }
+    let mut raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+    if raw.is_empty() {
+        return None; // kernel threads and zombies have an empty cmdline
+    }
+    while raw.last() == Some(&0) {
+        raw.pop();
+    }
+    Some(raw.split(|&b| b == 0).map(decode_backslash).collect())
+}
+
+fn event_time(eid: &str) -> f64 {
+    eid.split(':').next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0)
+}
+
+// ------------------------------------------------------------------ the enricher
+
+enum Res {
+    Unchanged,
+    New(Vec<u8>),
+    Slow,
+}
+
+struct Re {
+    id: Regex,
+    scfields: Regex,
+    ppid: Regex,
+    spawned: Regex,
+    pid: Regex,
+    scfields_lit: memchr::memmem::Finder<'static>,
+    ppid_lit: memchr::memmem::Finder<'static>,
+    spawned_lit: memchr::memmem::Finder<'static>,
+    pid_lit: memchr::memmem::Finder<'static>,
+    pidnum: Regex,
+    ppidnum: Regex,
+    comm: Regex,
+}
+
+/// A match of an object pattern: its groups, with offsets in the whole line.
+struct Obj<'h> {
+    base: usize,
+    c: regex::bytes::Captures<'h>,
+}
+
+#[derive(Clone, Copy)]
+struct Span<'h> {
+    s: &'h [u8],
+    end: usize,
+}
+
+impl<'h> Span<'h> {
+    fn as_bytes(&self) -> &'h [u8] {
+        self.s
+    }
+    fn end(&self) -> usize {
+        self.end
+    }
+}
+
+impl<'h> Obj<'h> {
+    fn span(&self, n: usize) -> Span<'h> {
+        let m = self.c.get(n).unwrap();
+        Span { s: m.as_bytes(), end: self.base + m.end() }
+    }
+}
+
+/// The leftmost match of an anchored pattern at or after `from`, trying only where its literal prefix occurs:
+/// the same match an unanchored search would find (every match starts with the literal).
+fn find_anchored<'h>(rx: &Regex, lit: &memchr::memmem::Finder, ln: &'h [u8], from: usize) -> Option<Obj<'h>> {
+    let mut at = from.min(ln.len());
+    while let Some(p) = lit.find(&ln[at..]) {
+        let base = at + p;
+        if let Some(c) = rx.captures(&ln[base..]) {
+            return Some(Obj { base, c });
+        }
+        at = base + 1;
+    }
+    None
+}
+
+const HIT: [&str; 3] = ["hit_PPID", "hit_SPAWNED_BY", "hit_PID"];
+const MISS: [&str; 3] = ["miss_PPID", "miss_SPAWNED_BY", "miss_PID"];
+
+fn field_ix(f: &str) -> usize {
+    match f {
+        "PPID" => 0,
+        "SPAWNED_BY" => 1,
+        _ => 2,
+    }
+}
+
+const NET_SYSCALLS: &[&[u8]] = &[b"connect", b"bind", b"sendto", b"sendmsg", b"sendmmsg", b"socketcall"];
+
+struct Enricher {
+    t: Tables,
+    re: std::rc::Rc<Re>,
+    cache: ArgvCache,
+    ev_frags: FastMap<Vec<u8>, std::rc::Rc<Vec<u8>>>,
+    ck: Vec<u8>,
+    proc_max_age: f64,
+    stats: BTreeMap<String, u64>,
+}
+
+/// A lazily computed lookup argument (pid or comm), like the Python version's callables.
+enum Lazy<'a, T> {
+    Val(T),
+    F(Box<dyn Fn() -> T + 'a>),
+}
+
+impl<'a, T: Clone> Lazy<'a, T> {
+    fn get(&self) -> T {
+        match self {
+            Lazy::Val(v) => v.clone(),
+            Lazy::F(f) => f(),
+        }
+    }
+}
+
+impl Enricher {
+    fn new(cache_entries: usize, cache_mb: usize, proc_max_age: f64) -> Enricher {
+        // (?-u): bytes, like Python's bytes patterns. Laurel's SYSCALL record starts with these fields in this order
+        // (lab-observed in 83 855 of 83 855 events).
+        let r = |p: &str| Regex::new(&format!("(?-u){}", p)).unwrap();
+        Enricher {
+            t: load_tables(),
+            re: std::rc::Rc::new(Re {
+                id: r(r#"^\{"ID":"([^"\\]+)""#),
+                scfields: r(r#"^"key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)""#),
+                // anchored: tried only where the literal prefix is (find_anchored)
+                ppid: r(r#"^"PPID":\{"EVENT_ID":"([^"\\]+)"\}"#),
+                spawned: r(r#"^"SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"([^{}]*)\}"#),
+                // "PID" cannot match inside "PPID": the key must start right after a quote
+                pid: r(r#"^"PID":\{"EVENT_ID":"([^"\\]+)"\}"#),
+                scfields_lit: memchr::memmem::Finder::new(b"\"key\":").into_owned(),
+                ppid_lit: memchr::memmem::Finder::new(b"\"PPID\":{\"EVENT_ID\":\"").into_owned(),
+                spawned_lit: memchr::memmem::Finder::new(b"\"SPAWNED_BY\":{\"EVENT_ID\":\"").into_owned(),
+                pid_lit: memchr::memmem::Finder::new(b"\"PID\":{\"EVENT_ID\":\"").into_owned(),
+                pidnum: r(r#""pid":(\d+)"#),
+                ppidnum: r(r#""ppid":(\d+)"#),
+                comm: r(r#""comm":("(?:[^"\\]|\\.)*")"#),
+            }),
+            cache: ArgvCache::new(cache_entries, cache_mb << 20),
+            ev_frags: FastMap::default(),
+            ck: Vec::new(),
+            proc_max_age,
+            stats: BTreeMap::new(),
+        }
+    }
+
+    fn stat(&mut self, k: &str) {
+        if let Some(v) = self.stats.get_mut(k) {
+            *v += 1;
+        } else {
+            self.stats.insert(k.to_string(), 1);
+        }
+    }
+
+    fn own_argv(ev: &Map<String, Value>) -> Option<Vec<String>> {
+        for (rec, f) in [("EXECVE", "ARGV"), ("PROCTITLE", "ARGV")] {
+            if let Some(a) = ev.get(rec).and_then(|r| r.as_object()).and_then(|r| r.get(f)).and_then(|a| a.as_array()) {
+                // a list with anything but strings is not a command line (the Python version could not join it)
+                return if a.iter().all(|x| x.is_string()) {
+                    Some(a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+                } else {
+                    None
+                };
+            }
+        }
+        None
+    }
+
+    /// Cache key of the entry for an event ID, after reading /proc if needed; None when unknown.
+    fn lookup(&mut self, eid: &str, pid: &Lazy<Option<i64>>, comm: &Lazy<CommCheck>, recent: bool) -> bool {
+        if self.cache.contains(eid) {
+            return true;
+        }
+        if recent {
+            if let Some(p) = pid.get() {
+                let c = comm.get();
+                if let Some(argv) = read_proc(p, &c) {
+                    self.cache.put(eid, argv, "proc");
+                    return self.cache.contains(eid);
+                }
+            }
+        }
+        false
+    }
+
+    /// Fast path on the raw line (see the module comment).
+    fn enrich_line(&mut self, ln: &[u8]) -> Res {
+        let re = self.re.clone();
+        let m = match re.id.captures(ln) {
+            Some(m) => m,
+            None => return Res::Unchanged,
+        };
+        let m_end = m.get(0).unwrap().end();
+        let i = m_end + 1;
+        if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) || memfind(ln, b"\"BPRM_FCAPS\":").is_some() {
+            return Res::Slow; // first record is not SYSCALL, or BPRM_FCAPS: parse
+        }
+        let f = match find_anchored(&re.scfields, &re.scfields_lit, ln, i) {
+            Some(f) => f,
+            None => return Res::Slow,
+        };
+        let keyb = f.span(1).as_bytes();
+        let argsb = f.span(2).as_bytes();
+        let name = f.span(3).as_bytes();
+        if NET_SYSCALLS.contains(&name) {
+            return Res::Slow; // EVENT.Process/Network need the parsed event
+        }
+        let name_s = std::str::from_utf8(name).unwrap_or("");
+        let pos = match self.t.syscall_ids.get(name_s) {
+            Some(Kind::Open) => self.t.open_flags_arg.get(name_s).copied(),
+            Some(Kind::Mknod) => self.t.mknod_mode_arg.get(name_s).copied(),
+            _ => None,
+        };
+        let part = pos.and_then(|p| argsb.split(|&b| b == b',').nth(p));
+        // key: (syscall, key, the one argument that matters), each with its length in front
+        self.ck.clear();
+        for x in [Some(name), Some(keyb), part] {
+            match x {
+                Some(x) => {
+                    self.ck.extend_from_slice(&(x.len() as u32).to_le_bytes());
+                    self.ck.extend_from_slice(x);
+                }
+                None => self.ck.extend_from_slice(&u32::MAX.to_le_bytes()),
+            }
+        }
+        let ev_frag = match self.ev_frags.get(&self.ck[..]) {
+            Some(f) => f.clone(),
+            None => {
+                let name_s = String::from_utf8_lossy(name).into_owned();
+                let key: Option<String> = if keyb == b"null" {
+                    None
+                } else {
+                    match serde_json::from_slice::<Value>(keyb) {
+                        Ok(Value::String(s)) => Some(s),
+                        _ => return Res::Slow,
+                    }
+                };
+                let args: Vec<Value> = if argsb.is_empty() {
+                    vec![]
+                } else {
+                    argsb.split(|&b| b == b',').map(|a| {
+                        let a = trim_quotes(a);
+                        Value::from(String::from_utf8_lossy(a).into_owned())
+                    }).collect()
+                };
+                let fr = std::rc::Rc::new(self.t.event_fragment(self.t.classify(&[], Some(&name_s), key.as_deref(),
+                                                                                 Some(&args), None, None)));
+                if self.ev_frags.len() < 20000 {
+                    self.ev_frags.insert(self.ck.clone(), fr.clone());
+                }
+                fr
+            }
+        };
+        let eid = String::from_utf8_lossy(m.get(1).unwrap().as_bytes()).into_owned();
+        let is_exec = memfind(ln, b"\"EXECVE\":{").is_some();
+        if is_exec {
+            // the whole line must be valid JSON (as for the Python version's json.loads), but only EXECVE and
+            // PROCTITLE are decoded; a key repeated in the line counts with its last value, as in json.loads
+            let recs: HashMap<String, &serde_json::value::RawValue> = match serde_json::from_slice(ln) {
+                Ok(r) => r,
+                Err(_) => return Res::Slow,
+            };
+            let mut ev = Map::new();
+            for k in ["EXECVE", "PROCTITLE"] {
+                if let Some(raw) = recs.get(k) {
+                    match serde_json::from_str::<Value>(raw.get()) {
+                        Ok(v) => {
+                            ev.insert(k.into(), v);
+                        }
+                        Err(_) => return Res::Slow,
+                    }
+                }
+            }
+            if let Some(argv) = Self::own_argv(&ev) {
+                self.cache.put(&eid, argv, "exec");
+            }
+        }
+        let mut objs = Vec::with_capacity(3);
+        for (rx, lit, key) in [(&re.ppid, &re.ppid_lit, &b"\"PPID\":{"[..]), (&re.spawned, &re.spawned_lit, &b"\"SPAWNED_BY\":{"[..]),
+                               (&re.pid, &re.pid_lit, &b"\"PID\":{"[..])] {
+            let mm = find_anchored(rx, lit, ln, i);
+            if mm.is_none() && memfind(&ln[i.min(ln.len())..], key).is_some() {
+                return Res::Slow;
+            }
+            objs.push(mm);
+        }
+        let (pp, sb, pd) = (&objs[0], &objs[1], &objs[2]);
+        fn g<'h>(c: &Option<Obj<'h>>, n: usize) -> Option<Span<'h>> {
+            c.as_ref().map(|c| c.span(n))
+        }
+        let sb_obj = || -> Map<String, Value> {
+            // decoded only when the cache misses; a bad shape gives {} (no /proc guard -> no /proc read)
+            let (Some(a), Some(b)) = (g(sb, 1), g(sb, 2)) else { return Map::new() };
+            let mut j = b"{\"EVENT_ID\":\"".to_vec();
+            j.extend_from_slice(a.as_bytes());
+            j.push(b'"');
+            j.extend_from_slice(b.as_bytes());
+            j.push(b'}');
+            match serde_json::from_slice::<Value>(&j) {
+                Ok(Value::Object(o)) => o,
+                _ => Map::new(),
+            }
+        };
+        let sb_pid = || sb.as_ref().and_then(|_| sb_obj().get("pid").and_then(py_int));
+        let sb_comm = || if sb.is_some() { comm_check(sb_obj().get("comm")) } else { None };
+        let same = matches!((g(pp, 1), g(sb, 1)), (Some(a), Some(b)) if a.as_bytes() == b.as_bytes());
+        let recent = now_s() - event_time(&eid) < self.proc_max_age;
+        let num = |rx: &Regex| -> Option<i64> {
+            rx.captures_at(ln, i).and_then(|c| std::str::from_utf8(c.get(1).unwrap().as_bytes()).ok()?.parse().ok())
+        };
+        let comm_of_syscall = || -> CommCheck {
+            match re.comm.captures_at(ln, i) {
+                None => None,
+                Some(c) => match serde_json::from_slice::<Value>(c.get(1).unwrap().as_bytes()) {
+                    Ok(v) => comm_check(Some(&v)),
+                    Err(_) => Some(Some(String::new())),
+                },
+            }
+        };
+        let mut inserts: Vec<(usize, std::rc::Rc<Vec<u8>>)> = vec![(m_end, ev_frag)];
+        // one field at a time, lookup then fragment, like the Python version (same LRU order and trimming)
+        let mut jobs: Vec<(&str, String, Lazy<Option<i64>>, Lazy<CommCheck>, usize)> = Vec::new();
+        if let Some(p) = g(pp, 0) {
+            let e = String::from_utf8_lossy(g(pp, 1).unwrap().as_bytes()).into_owned();
+            if same {
+                jobs.push(("PPID", e, Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), p.end() - 1));
+            } else {
+                jobs.push(("PPID", e, Lazy::F(Box::new(|| num(&re.ppidnum))), Lazy::Val(None), p.end() - 1));
+            }
+        }
+        if let (Some(s), false) = (g(sb, 0), same) {
+            let e = String::from_utf8_lossy(g(sb, 1).unwrap().as_bytes()).into_owned();
+            jobs.push(("SPAWNED_BY", e, Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), s.end() - 1));
+        }
+        if let (Some(p), false) = (g(pd, 0), is_exec) {
+            // PID.EVENT_ID == ID: forked process, see enrich()
+            let e = String::from_utf8_lossy(g(pd, 1).unwrap().as_bytes()).into_owned();
+            jobs.push(("PID", e, Lazy::F(Box::new(|| num(&re.pidnum))), Lazy::F(Box::new(comm_of_syscall)), p.end() - 1));
+        }
+        for (field, e, pid, comm, at) in &jobs {
+            let hit = self.lookup(e, pid, comm, recent);
+            self.stat(if hit { HIT[field_ix(field)] } else { MISS[field_ix(field)] });
+            if hit {
+                if let Some(fr) = self.cache.fragment(e) {
+                    inserts.push((*at, fr));
+                }
+            }
+        }
+        drop(jobs);
+        inserts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let extra: usize = inserts.iter().map(|x| x.1.len()).sum();
+        let mut out = Vec::with_capacity(ln.len() + extra);
+        // apply from the end: ascending order on a copy is simpler and gives the same bytes
+        let mut asc = inserts;
+        asc.reverse();
+        let mut last = 0;
+        for (pos, frag) in &asc {
+            out.extend_from_slice(&ln[last..*pos]);
+            out.extend_from_slice(frag);
+            last = *pos;
+        }
+        out.extend_from_slice(&ln[last..]);
+        Res::New(out)
+    }
+
+    /// Reference path on a parsed event; changes it, returns true when it changed.
+    fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+        let eid = match ev.get("ID") {
+            Some(Value::String(s)) => s.clone(),
+            _ => return false,
+        };
+        if !ev.contains_key("EVENT") {
+            let c = self.t.classify_event(ev);
+            let evo = self.t.event_object(c.0, &c.1, &c.2);
+            let rest: Vec<(String, Value)> = std::mem::take(ev).into_iter().filter(|(k, _)| k != "ID").collect();
+            ev.insert("ID".into(), Value::from(eid.clone()));
+            ev.insert("EVENT".into(), evo);
+            for (k, v) in rest {
+                ev.insert(k, v);
+            }
+        }
+        if !ev.get("SYSCALL").map_or(false, |s| s.is_object()) {
+            return true;
+        }
+        let is_exec = ev.get("EXECVE").map_or(false, |e| e.is_object());
+        if is_exec && !eid.is_empty() {
+            if let Some(argv) = Self::own_argv(ev) {
+                self.cache.put(&eid, argv, "exec");
+            }
+        }
+        let recent = now_s() - event_time(&eid) < self.proc_max_age;
+        let sc = ev.get("SYSCALL").unwrap().as_object().unwrap();
+        let empty = Map::new();
+        let sb = sc.get("SPAWNED_BY").and_then(|v| v.as_object()).unwrap_or(&empty);
+        let pp = sc.get("PPID");
+        let same = pp.and_then(|p| p.as_object()).map_or(false, |p| not_none(p.get("EVENT_ID")) && py_eq(p.get("EVENT_ID"), sb.get("EVENT_ID")));
+        let fields: [(&str, Option<Value>, Option<Value>); 3] = [
+            // PPID first: when SPAWNED_BY is the same process, its pid and comm guard the /proc read
+            ("PPID", if same { sb.get("pid").cloned() } else { sc.get("ppid").cloned() },
+             if same { sb.get("comm").cloned() } else { None }),
+            ("SPAWNED_BY", sb.get("pid").cloned(), sb.get("comm").cloned()),
+            ("PID", sc.get("pid").cloned(), sc.get("comm").cloned()),
+        ];
+        let mut updates: Vec<(&str, Map<String, Value>)> = Vec::new();
+        for (field, pid, comm) in fields {
+            let o = match sc.get(field).and_then(|v| v.as_object()) {
+                Some(o) if !o.contains_key("ARGV") => o,
+                _ => continue,
+            };
+            let rf = if let Some(e) = o.get("EVENT_ID") {
+                match e {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }
+            } else if o.contains_key("START_TIME") && not_none(pid.as_ref()) {
+                // started before Laurel: no event to point to
+                format!("start:{}:{}", py_str(&o["START_TIME"]), py_str(pid.as_ref().unwrap()))
+            } else {
+                continue;
+            };
+            if field == "SPAWNED_BY" && same {
+                continue; // already in PPID.ARGV
+            }
+            if field == "PID" && is_exec {
+                continue; // an exec event's own command line is EXECVE.ARGV
+            }
+            let pid_i = pid.as_ref().filter(|v| !v.is_null()).and_then(py_int);
+            // a pid that int() refuses: no /proc read, like a TypeError/ValueError in the Python version
+            let hit = self.lookup(&rf, &Lazy::Val(pid_i), &Lazy::Val(comm_check(comm.as_ref())), recent);
+            self.stat(&format!("{}_{}", if hit { "hit" } else { "miss" }, field));
+            if hit {
+                if let Some(f) = self.cache.fields(&rf) {
+                    updates.push((field, f));
+                }
+            }
+        }
+        let scm = ev.get_mut("SYSCALL").unwrap().as_object_mut().unwrap();
+        for (field, f) in updates {
+            if let Some(o) = scm.get_mut(field).and_then(|v| v.as_object_mut()) {
+                for (k, v) in f {
+                    o.insert(k, v);
+                }
+            }
+        }
+        let net = ev.get("EVENT").and_then(|e| e.as_object()).and_then(|e| e.get("EventID")).and_then(|n| n.as_f64())
+            .and_then(|n| if n == 3.0 { Some(3) } else if n == 125.0 { Some(125) } else { None });
+        if let Some(n) = net {
+            let sc = ev["SYSCALL"].as_object().unwrap();
+            let p = process_fields(ev, sc);
+            let nf = network_fields(ev, sc, n);
+            if let Some(evo) = ev.get_mut("EVENT").and_then(|e| e.as_object_mut()) {
+                evo.insert("Process".into(), Value::Object(p));
+                evo.insert("Network".into(), Value::Object(nf));
+            }
+        }
+        true
+    }
+}
+
+fn trim_quotes(a: &[u8]) -> &[u8] {
+    let mut s = 0;
+    let mut e = a.len();
+    while s < e && a[s] == b'"' {
+        s += 1;
+    }
+    while e > s && a[e - 1] == b'"' {
+        e -= 1;
+    }
+    &a[s..e]
+}
+
+fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
+    memchr::memmem::find(h, n)
+}
+
+/// EVENT.Process of a network event (docs/event-ids.md, "Process and network fields").
+fn process_fields(ev: &Map<String, Value>, sc: &Map<String, Value>) -> Map<String, Value> {
+    let empty = Map::new();
+    let d = |v: Option<&Value>| v.and_then(|x| x.as_object()).cloned().unwrap_or_else(|| empty.clone());
+    let (pid, ppid, sb) = (d(sc.get("PID")), d(sc.get("PPID")), d(sc.get("SPAWNED_BY")));
+    let mut p = Map::new();
+    p.insert("ProcessId".into(), sc.get("pid").cloned().unwrap_or(Value::Null));
+    if truthy(pid.get("EVENT_ID")) {
+        p.insert("ProcessGuid".into(), pid["EVENT_ID"].clone());
+    } else if truthy(pid.get("START_TIME")) {
+        p.insert("ProcessStartTime".into(), pid["START_TIME"].clone());
+    }
+    if not_none(sc.get("exe")) {
+        p.insert("Image".into(), sc["exe"].clone());
+    }
+    let join = |a: &Vec<Value>| a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| py_str(x))).collect::<Vec<_>>().join(" ");
+    let pt = d(ev.get("PROCTITLE")).get("ARGV").cloned();
+    if let Some(Value::Array(a)) = pid.get("ARGV") {
+        p.insert("CommandLine".into(), Value::from(join(a)));
+        p.insert("CommandLineSource".into(), pid.get("ARGV_SOURCE").cloned().unwrap_or_else(|| Value::from("exec")));
+    } else if let Some(Value::Array(a)) = &pt {
+        p.insert("CommandLine".into(), Value::from(join(a)));
+        p.insert("CommandLineSource".into(), Value::from("proctitle"));
+    }
+    if let Some(Value::String(h)) = sc.get("EXE_HASH") {
+        p.insert("Hashes".into(), Value::from(format!("SHA256={}", h)));
+    }
+    for (k, f) in [("User", "UID"), ("LoginUser", "AUID")] {
+        if let Some(Value::String(s)) = sc.get(f) {
+            p.insert(k.into(), Value::from(s.clone()));
+        }
+    }
+    if truthy(pid.get("systemd_service")) {
+        p.insert("Service".into(), pid["systemd_service"].clone());
+    }
+    p.insert("ParentProcessId".into(), sc.get("ppid").cloned().unwrap_or(Value::Null));
+    if truthy(ppid.get("EVENT_ID")) {
+        p.insert("ParentProcessGuid".into(), ppid["EVENT_ID"].clone());
+    }
+    if not_none(sb.get("pid")) && py_eq(sb.get("pid"), sc.get("ppid")) && not_none(sb.get("exe")) {
+        p.insert("ParentImage".into(), sb["exe"].clone());
+    }
+    if let Some(Value::String(s)) = ppid.get("ARGV_STR") {
+        p.insert("ParentCommandLine".into(), Value::from(s.clone()));
+    }
+    p
+}
+
+fn network_fields(ev: &Map<String, Value>, sc: &Map<String, Value>, eid: i64) -> Map<String, Value> {
+    let (direction, side) = if eid == 3 { ("outbound", "Destination") } else { ("listen", "Local") };
+    let mut n = Map::new();
+    n.insert("Direction".into(), Value::from(direction));
+    n.insert("Syscall".into(), sc.get("SYSCALL").cloned().unwrap_or(Value::Null));
+    if let Some(Value::Array(list)) = ev.get("SOCKADDR") {
+        for s in list {
+            let sa = s.as_object().and_then(|s| s.get("SADDR")).and_then(|v| v.as_object());
+            if let Some(sa) = sa {
+                if let Some(addr) = sa.get("addr") {
+                    n.insert("Family".into(), sa.get("saddr_fam").cloned().unwrap_or(Value::Null));
+                    n.insert(format!("{}Ip", side), addr.clone());
+                    if let Some(port) = sa.get("port") {
+                        n.insert(format!("{}Port", side), port.clone());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    n
+}
+
+// ------------------------------------------------------------------ files
+
+/// Size-based rotation like Laurel's: file, file.1 ... file.(generations-1). Only a regular file is rotated
+/// and has its mode set (--output /dev/null once had the device renamed to /dev/null.1 in the lab).
+struct RotatingWriter {
+    path: String,
+    size: u64,
+    gens: u32,
+    f: std::io::BufWriter<File>,
+    pos: u64,
+    regular: bool,
+}
+
+impl RotatingWriter {
+    fn new(path: &str, size: u64, gens: u32) -> std::io::Result<RotatingWriter> {
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let m = f.metadata()?;
+        let regular = m.file_type().is_file();
+        if regular {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640));
+        }
+        Ok(RotatingWriter { path: path.into(), size: if regular { size } else { u64::MAX }, gens,
+                            f: std::io::BufWriter::with_capacity(1 << 16, f), pos: if regular { m.len() } else { 0 }, regular })
+    }
+
+    fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.f.write_all(data)?;
+        self.pos += data.len() as u64;
+        if self.pos >= self.size {
+            self.rotate()?;
+        }
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        self.f.flush()?;
+        for i in (1..self.gens).rev() {
+            let src = if i == 1 { self.path.clone() } else { format!("{}.{}", self.path, i - 1) };
+            if std::path::Path::new(&src).exists() {
+                std::fs::rename(&src, format!("{}.{}", self.path, i))?;
+            }
+        }
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        self.f = std::io::BufWriter::with_capacity(1 << 16, f);
+        self.pos = 0;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o640));
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.f.flush()
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.f.flush()?;
+        if self.regular {
+            self.f.get_ref().sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Report on stderr (journal) and as an audit USER record (EventID 143). Needs CAP_AUDIT_WRITE.
+fn alert(text: &str) {
+    let line = format!("auditd-modular-enrich {}", text);
+    eprintln!("{}", line);
+    if let Err(e) = audit_user(&line, 1) {
+        eprintln!("enrich: audit write failed: {}", e);
+    }
+}
+
+/// Reads complete lines from a file that is rotated by rename (file -> file.1 -> file.2 ...). After a file is
+/// finished, the next one is the generation just newer than it; if the file is no longer among the generations,
+/// Laurel deleted it (and maybe newer ones) before they were read: on_lost is called and reading goes on with
+/// the oldest file left.
+struct Follower {
+    path: String,
+    f: File,
+    ino: u64,
+    pos: u64,
+    buf: Vec<u8>,
+    chunk: Vec<u8>,
+    lost: Vec<&'static str>,
+}
+
+impl Follower {
+    fn gen(&self, n: usize) -> String {
+        if n == 0 { self.path.clone() } else { format!("{}.{}", self.path, n) }
+    }
+
+    fn ino_of(p: &str) -> Option<u64> {
+        std::fs::metadata(p).ok().map(|m| m.ino())
+    }
+
+    fn index(&self, ino: u64) -> Option<usize> {
+        for n in 0..1000 {
+            match Self::ino_of(&self.gen(n)) {
+                None if n > 0 => return None,
+                Some(i) if i == ino => return Some(n),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn oldest(&self) -> usize {
+        let mut n = 0;
+        while Self::ino_of(&self.gen(n + 1)).is_some() {
+            n += 1;
+        }
+        n
+    }
+
+    fn open_at(&mut self, p: &str, offset: u64) -> std::io::Result<()> {
+        let mut f = File::open(p)?;
+        let m = f.metadata()?;
+        self.pos = if offset <= m.len() { offset } else { 0 };
+        f.seek(SeekFrom::Start(self.pos))?;
+        self.ino = m.ino();
+        self.f = f;
+        self.buf.clear();
+        Ok(())
+    }
+
+    fn new(path: &str, ino: Option<u64>, offset: u64) -> std::io::Result<Follower> {
+        let f = File::open(path)?;
+        let ino0 = f.metadata()?.ino();
+        let mut fw = Follower { path: path.into(), f, ino: ino0, pos: 0, buf: Vec::new(), chunk: Vec::new(), lost: Vec::new() };
+        if let Some(ino) = ino {
+            match fw.index(ino) {
+                Some(n) => fw.open_at(&fw.gen(n), offset)?, // rotated while stopped: finish the older files first
+                None => {
+                    eprintln!("enrich: saved input file is gone; starting at the oldest file of {}", path);
+                    let o = fw.gen(fw.oldest());
+                    fw.open_at(&o, 0)?;
+                    fw.lost.push("restart");
+                }
+            }
+        }
+        Ok(fw)
+    }
+
+    fn position(&self) -> (u64, u64) {
+        (self.ino, self.pos)
+    }
+
+    /// Opens the file after the current one; false when the current one is still the newest.
+    fn next(&mut self) -> bool {
+        for _ in 0..10 {
+            let n = self.index(self.ino);
+            match n {
+                Some(0) => return false,
+                None => {
+                    // rotated out while (or before) it was read to the end: newer files may be gone too
+                    self.lost.push("behind");
+                    let o = self.gen(self.oldest());
+                    if self.open_at(&o, 0).is_ok() {
+                        return true;
+                    }
+                }
+                Some(n) => {
+                    let f = match File::open(self.gen(n - 1)) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    };
+                    if self.index(self.ino) == Some(n) {
+                        // no rotation in between: f is the successor
+                        self.ino = f.metadata().map(|m| m.ino()).unwrap_or(0);
+                        self.f = f;
+                        self.pos = 0;
+                        self.buf.clear();
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Calls `each` for the complete lines available now.
+    fn lines(&mut self, mut each: impl FnMut(&[u8]) -> bool) {
+        if self.chunk.is_empty() {
+            self.chunk = vec![0u8; 1 << 20];
+        }
+        loop {
+            let n = self.f.read(&mut self.chunk).unwrap_or(0);
+            if n > 0 {
+                let mut buf = std::mem::take(&mut self.buf);
+                buf.extend_from_slice(&self.chunk[..n]);
+                let mut start = 0;
+                let mut stopped = false;
+                while let Some(p) = memchr::memchr(b'\n', &buf[start..]) {
+                    let ln = &buf[start..start + p];
+                    self.pos += (p + 1) as u64;
+                    start += p + 1;
+                    if !each(ln) {
+                        stopped = true;
+                        break;
+                    }
+                }
+                buf.drain(..start);
+                self.buf = buf;
+                if stopped {
+                    return;
+                }
+                continue;
+            }
+            match Self::ino_of(&self.path) {
+                Some(i) if i == self.ino => return,
+                None => return,
+                _ => {}
+            }
+            // Laurel renamed the file and started a new one; the old one is complete (drained above)
+            if !self.buf.is_empty() {
+                let ln = std::mem::take(&mut self.buf);
+                if !each(&ln) {
+                    return;
+                }
+            }
+            if !self.next() {
+                return;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ main
+
+struct Args {
+    input: String,
+    output: String,
+    state: String,
+    size: u64,
+    generations: u32,
+    cache_entries: usize,
+    cache_mb: usize,
+    state_entries: usize,
+    proc_max_age: f64,
+    once: bool,
+    slow: bool,
+    classify: bool,
+}
+
+fn parse_args() -> Args {
+    let mut a = Args { input: "/var/log/laurel/audit.log".into(), output: "/var/log/auditd-modular/audit.log".into(),
+                       state: "/var/lib/auditd-modular-enrich/state.json".into(), size: 50_000_000, generations: 10,
+                       cache_entries: 100_000, cache_mb: 128, state_entries: 20_000, proc_max_age: 10.0, once: false,
+                       slow: false, classify: false };
+    let v: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let usage = "usage: auditd-modular-enrich [--input F] [--output F] [--state F] [--size N] [--generations N] \
+                 [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify]";
+    while i < v.len() {
+        let (k, inline) = match v[i].split_once('=') {
+            Some((k, x)) if k.starts_with("--") => (k.to_string(), Some(x.to_string())),
+            _ => (v[i].clone(), None),
+        };
+        let mut val = || -> String {
+            if let Some(x) = &inline {
+                return x.clone();
+            }
+            i += 1;
+            v.get(i).cloned().unwrap_or_else(|| {
+                eprintln!("{}\n{}: expected one argument", usage, k);
+                std::process::exit(2)
+            })
+        };
+        let num = |s: String| -> f64 {
+            s.parse().unwrap_or_else(|_| {
+                eprintln!("{}\ninvalid value: {}", usage, s);
+                std::process::exit(2)
+            })
+        };
+        match k.as_str() {
+            "--input" => a.input = val(),
+            "--output" => a.output = val(),
+            "--state" => a.state = val(),
+            "--size" => a.size = num(val()) as u64,
+            "--generations" => a.generations = num(val()) as u32,
+            "--cache-entries" => a.cache_entries = num(val()) as usize,
+            "--cache-mb" => a.cache_mb = num(val()) as usize,
+            "--state-entries" => a.state_entries = num(val()) as usize,
+            "--proc-max-age" => a.proc_max_age = num(val()),
+            "--once" => a.once = true,
+            "--slow" => a.slow = true,
+            "--classify" => a.classify = true,
+            "-h" | "--help" => {
+                println!("{}", usage);
+                std::process::exit(0)
+            }
+            other => {
+                eprintln!("{}\nunrecognized argument: {}", usage, other);
+                std::process::exit(2)
+            }
+        }
+        i += 1;
+    }
+    a
+}
+
+/// --classify: one JSON event per input line -> [EventID, [DET...], [MITRE...]] (tests/event-ids/check.py).
+fn classify_mode() {
+    let t = load_tables();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for ln in stdin.lock().lines().map_while(Result::ok) {
+        let r = match serde_json::from_str::<Value>(&ln) {
+            Ok(Value::Object(ev)) => {
+                let (e, d, m) = t.classify_event(&ev);
+                serde_json::json!([e, d, m]).to_string()
+            }
+            _ => "null".into(),
+        };
+        let _ = writeln!(out, "{}", r);
+    }
+}
+
+fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
+    let tmp = format!("{}.new", path);
+    std::fs::write(&tmp, v.to_string())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&tmp, path)
+}
+
+fn main() {
+    // Our process name starts with "auditd-modular-": a "pkill -HUP auditd" without -x must not kill us
+    let a = parse_args();
+    if a.classify {
+        return classify_mode();
+    }
+    install_signals();
+    let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
+    let argv_file = format!("{}.argv", a.state);
+    let (mut ino, mut offset): (Option<u64>, u64) = (None, 0);
+    match std::fs::read_to_string(&a.state) {
+        Ok(s) => match serde_json::from_str::<Value>(&s) {
+            Ok(st) if st.get("ino").is_some() && st.get("offset").is_some() => {
+                ino = st["ino"].as_u64();
+                offset = st["offset"].as_u64().unwrap_or(0);
+                if let Some(rows) = st.get("argv") {
+                    en.cache.load(rows); // state files written before the command lines had their own file
+                }
+            }
+            _ => eprintln!("enrich: ignoring unreadable state {}", a.state),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("enrich: ignoring unreadable state {}: {}", a.state, e),
+    }
+    let have_argv_file = std::path::Path::new(&argv_file).exists();
+    if have_argv_file {
+        match std::fs::read_to_string(&argv_file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+            Some(rows) => en.cache.load(&rows),
+            None => eprintln!("enrich: ignoring unreadable state {}", argv_file),
+        }
+    }
+    // an old-format state: move its command lines to their own file at the first save
+    en.cache.changes = if have_argv_file { 0 } else { en.cache.d.len() as u64 };
+
+    let first_run = ino.is_none();
+    let mut src = match Follower::new(&a.input, ino, offset) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("enrich: cannot read {}: {}", a.input, e);
+            std::process::exit(1);
+        }
+    };
+    let mut out = match RotatingWriter::new(&a.output, a.size, a.generations) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("enrich: cannot write {}: {}", a.output, e);
+            std::process::exit(1);
+        }
+    };
+    if first_run && !a.once {
+        // First start: learn the command lines already logged (rotated files oldest first), but do not copy old
+        // events (the SIEM has them)
+        let learn = |en: &mut Enricher, ln: &[u8]| {
+            if let Res::Slow = en.enrich_line(ln) {
+                if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(ln) {
+                    en.enrich(&mut ev);
+                }
+            }
+        };
+        for i in (1..=a.generations).rev() {
+            if let Ok(f) = File::open(format!("{}.{}", a.input, i)) {
+                for ln in BufReader::new(f).split(b'\n').map_while(Result::ok) {
+                    learn(&mut en, &ln);
+                }
+            }
+        }
+        src.lines(|ln| {
+            learn(&mut en, ln);
+            true
+        });
+        eprintln!("enrich: first start, learned {} command lines from {}", en.cache.d.len(), a.input);
+    }
+
+    let mut lost_n = 0u64;
+    let mut lost_t: Option<Instant> = None;
+    let mut last_save = Instant::now();
+    let mut last_argv: Option<Instant> = if have_argv_file { Some(Instant::now()) } else { None };
+    let mut save = |en: &mut Enricher, out: &mut RotatingWriter, src: &Follower, final_: bool| {
+        // The read position is saved every SAVE_EVERY s; the command lines only when the cache changed, at most
+        // every ARGV_SAVE_EVERY s, and at stop. They are written first, so a saved position never refers to
+        // command lines that were not saved.
+        let _ = out.sync();
+        if en.cache.changes > 0 && (final_ || last_argv.map_or(true, |t| t.elapsed().as_secs_f64() >= ARGV_SAVE_EVERY)) {
+            let rows = en.cache.dump(a.state_entries);
+            if let Err(e) = write_json(&argv_file, &rows) {
+                eprintln!("enrich: cannot save {}: {}", argv_file, e);
+            }
+            last_argv = Some(Instant::now());
+        }
+        let (i, o) = src.position();
+        if let Err(e) = write_json(&a.state, &serde_json::json!({"ino": i, "offset": o})) {
+            eprintln!("enrich: cannot save {}: {}", a.state, e);
+        }
+    };
+    let mut line_out = Vec::with_capacity(1 << 16);
+    loop {
+        let mut n = 0u64;
+        let slow = a.slow;
+        let mut werr = None;
+        src.lines(|ln| {
+            n += 1;
+            let res = if slow { Res::Slow } else { en.enrich_line(ln) };
+            line_out.clear();
+            match res {
+                Res::Unchanged => line_out.extend_from_slice(ln),
+                Res::New(v) => line_out.extend_from_slice(&v),
+                Res::Slow => {
+                    *en.stats.entry("slow".into()).or_insert(0) += 1;
+                    match serde_json::from_slice::<Value>(ln) {
+                        Ok(Value::Object(mut ev)) => {
+                            if en.enrich(&mut ev) {
+                                js_val(&mut line_out, &Value::Object(ev))
+                            } else {
+                                line_out.extend_from_slice(ln)
+                            }
+                        }
+                        _ => line_out.extend_from_slice(ln), // unchanged lines keep their original bytes
+                    }
+                }
+            }
+            line_out.push(b'\n');
+            if let Err(e) = out.write(&line_out) {
+                werr = Some(e);
+                return false;
+            }
+            stop_signal() == 0
+        });
+        if let Some(e) = werr {
+            eprintln!("enrich: cannot write {}: {}", a.output, e);
+            std::process::exit(1);
+        }
+        if n > 0 {
+            let _ = out.flush();
+        }
+        for why in std::mem::take(&mut src.lost) {
+            // rate-limited: one record per 10 s, with the number of losses since the last one
+            lost_n += 1;
+            if lost_t.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
+                alert(&format!("ALERT input_lost reason={} count={} input={} (Laurel rotated away log files before they \
+                                were read; events are missing: docs/design.md, Log storage)", why, lost_n, a.input));
+                lost_n = 0;
+                lost_t = Some(Instant::now());
+            }
+        }
+        if last_save.elapsed().as_secs_f64() >= SAVE_EVERY {
+            save(&mut en, &mut out, &src, false);
+            last_save = Instant::now();
+        }
+        if a.once || stop_signal() != 0 {
+            break;
+        }
+        if n == 0 {
+            sleep_s(POLL);
+        }
+    }
+    save(&mut en, &mut out, &src, true);
+    eprintln!("enrich: stopped; {:?}; cache: {} entries, {} bytes accounted", en.stats, en.cache.d.len(), en.cache.bytes);
+}

@@ -361,11 +361,11 @@ sys.exit(len(want) - len(found))' "$TAG" "$CAP/ENRICH-test61.json"
 
 # Capacity monitor: a run above a (test-only) ceiling must be logged to its file and to the audit trail.
 # A second instance with its own config, log and a 5 s window; the installed service is not touched.
-t62() { mon="$REPO/scripts/capacity.py"; st="$REPO/tests/perf/stress.py"
+t62() { mon=/usr/local/sbin/auditd-modular-capacity; st="$REPO/tests/perf/stress.py"
         [ -f /etc/systemd/system/auditd-modular-capacity.service ] || { echo "SKIP  #62 capacity monitor not installed (deploy.sh --capacity)"; return; }
         conf=$(mktemp); log="$CAP/CAPACITY-test62.log"; rm -f "$log"
         printf 'ceiling = 200\nwindow = 5\n' > "$conf"
-        python3 -I "$mon" --config "$conf" --log "$log" --for 24 >/dev/null 2>&1 &
+        "$mon" --config "$conf" --log "$log" --for 24 >/dev/null 2>&1 &
         mp=$!; sleep 2
         python3 -I "$st" --rate 600 --secs 8 --max-secs 0 connect_udp >/dev/null
         wait "$mp"; rm -f "$conf"

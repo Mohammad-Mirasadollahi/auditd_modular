@@ -190,7 +190,7 @@ and the backlog spikes when a writer waits for writeback. So the ceiling of a ho
 its CPU, and varies with what else writes to that disk; hence the lowest of several runs.
 
 ## Knowing when a host goes above its ceiling
-`deploy.sh --capacity` installs the capacity monitor (`scripts/capacity.py`, service `auditd-modular-capacity`,
+`deploy.sh --capacity` installs the capacity monitor (`auditd-modular-capacity`, service `auditd-modular-capacity`,
 user `_laurel` with only `CAP_AUDIT_CONTROL` and `CAP_AUDIT_WRITE`). Every second it counts the events of Laurel's
 log per second (same definition as `peak_events_per_s` of `measure.sh`) and reads the kernel queue (`backlog`,
 `lost`) over netlink, without running `auditctl`. At the end of each 60 s window with something to report it writes

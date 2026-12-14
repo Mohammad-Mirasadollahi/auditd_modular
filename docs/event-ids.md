@@ -378,9 +378,10 @@ Events with `EVENT.Process`/`EVENT.Network` (3, 125) are parsed instead of patch
 - Unclassified events, to extend this table: `EVENT.EventID = 0`, grouped by record type.
 
 ## Keeping code and document in step
-`scripts/enrich.py` holds these tables as data. `tests/event-ids/check.py` reads this file and the registry and
-fails if any table here differs from the code, or if a DET's MITRE list differs from the registry. Change this
-file first, then the code, then run the check.
+`rust/tables.json` holds these tables as data (built into `auditd-modular-enrich`). `tests/event-ids/check.py`
+reads this file and the registry and fails if any table here differs from the code, if a DET's MITRE list differs
+from the registry, or if the binary classifies a described case differently (`auditd-modular-enrich --classify`).
+Change this file first, then `rust/tables.json`, then rebuild (`sh scripts/build.sh`) and run the check.
 
 ## Sources
 - Sysmon event IDs and names: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).

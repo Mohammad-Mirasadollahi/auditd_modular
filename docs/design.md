@@ -11,7 +11,7 @@ session) keeps working across exploits. Each layer has one job:
 | :--- | :--- |
 | auditd rules (`rules.d/`) | Sensor: record the syscalls and file changes an attacker has to make |
 | Laurel (`laurel/config.toml`) | Context: process tree, labels, environment, hashes, JSON; drop known noise |
-| Enricher (`scripts/enrich.py`, optional) | Parent and acting-process command lines (Sysmon `ParentCommandLine`) |
+| Enricher (`auditd-modular-enrich`, optional) | Parent and acting-process command lines (Sysmon `ParentCommandLine`) |
 | SIEM | Correlate events into detections; tune per server role |
 
 Noise is reduced per server role (labels and filters), not by deleting sensor coverage.
@@ -59,6 +59,35 @@ the copies back):
 - **`--no-enrich`** makes Laurel's log the final log again: it needs `--laurel-log disk` (deploy.sh refuses
   otherwise), and Laurel's 16 MB × 5 files may then be too little retention (raise `[auditlog] size`/`generations`).
 
+## Implementation (Rust)
+The four programs that run on every host are written in Rust, in one Cargo package ([`rust/`](../rust)): no
+interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing any work), and less CPU per event.
+
+| Binary (installed in `/usr/local/sbin`) | Source | Job |
+| :--- | :--- | :--- |
+| `auditd-modular-enrich` | `rust/src/bin/enrich.rs` | the enricher: command lines, EVENT, EVENT.Process/Network |
+| `auditd-modular-procwatch` | `rust/src/bin/procwatch.rs` | the process watcher (killed processes, DET-080) |
+| `auditd-modular-capacity` | `rust/src/bin/capacity.rs` | the capacity monitor |
+| `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
+
+- **The EventID tables** (docs/event-ids.md) are one JSON file, [`rust/tables.json`](../rust/tables.json), built into
+  the enricher. `tests/event-ids/check.py` reads the same file and asks the binary to classify its test events
+  (`auditd-modular-enrich --classify`), so document, tables and code are checked against each other as before.
+- **Same behavior, same files.** Paths, options, log formats, state files (`state.json`, `state.json.argv`) and
+  audit records are those of the Python versions, so a host switches without any other change. When the
+  enricher was ported, its output was compared byte for byte with the Python version's on the lab's logs (both
+  paths, 47 942 events: identical), as were the process watcher's, the capacity monitor's and the network filter
+  generator's; the Python versions stay in the git history. Fast and reference path are compared with
+  `tests/enrich/compare.sh` (the binary's `--slow` is the reference path): every line is identical, or equal once
+  parsed where Laurel wrote a key twice in one object (`SPAWNED_BY.pid`; the reference path keeps one).
+- **Dependencies:** `serde_json` (with `preserve_order`, so events keep Laurel's field order, and
+  `arbitrary_precision`, so numbers keep their text), `regex`, `memchr`, `libc` (netlink sockets, `openat`).
+  Versions are pinned in `rust/Cargo.lock`.
+- **Build:** `sh scripts/build.sh` (`cargo build --release --locked`) on a build host with the oldest glibc of the
+  fleet, or on each host; `deploy.sh` installs from `rust/target/release/` and runs the build itself when the
+  binaries are missing or older than the sources and `cargo` is installed. Production hosts need no compiler.
+- The tests and load tools (`tests/`) stay in Python: they run only when testing.
+
 ## Rule modules
 Loaded by `augenrules` in file-name order. Each module can be deployed and measured on its own.
 
@@ -80,7 +109,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
-| `49-network-trusted.rules` | generated per host (`scripts/gen-net-filter.py`): drops outbound connections of trusted system programs run as services; watches those programs ([network.md](network.md)) | DET-081 |
+| `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): drops outbound connections of trusted system programs run as services; watches those programs ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
 
 ### Rule-writing rules learned in the lab
@@ -163,7 +192,7 @@ SIEM notes:
 ## Command-line enricher (optional)
 Laurel v0.8.2 has no option that adds the parent's command line: its `PPID` and `SPAWNED_BY` enrichments give the
 parent's event ID, pid, comm and exe only ([laurel(8) v0.8.2](https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md),
-`[enrich] pid`, `ppid-verbose`, `spawned-by`). `scripts/enrich.py` (service `auditd-modular-enrich`, user `_laurel`)
+`[enrich] pid`, `ppid-verbose`, `spawned-by`). `auditd-modular-enrich` (`rust/src/bin/enrich.rs`, service of the same name, user `_laurel`)
 follows Laurel's log and fills it in:
 
 0. Fast path: only exec events are parsed as JSON. For other events the parent's event ID is found with a pattern

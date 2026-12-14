@@ -1,17 +1,51 @@
 #!/usr/bin/python3 -I
-"""Checks that scripts/enrich.py follows docs/event-ids.md, and that its MITRE lists follow the registry.
+"""Checks that the enricher's EventID tables (rust/tables.json, built into auditd-modular-enrich) follow
+docs/event-ids.md, that its MITRE lists follow the registry, and that the binary classifies the cases the
+document describes (auditd-modular-enrich --classify).
 
-Usage: python3 -I tests/event-ids/check.py     (exit 0 = in step; prints every difference otherwise)
+Usage: python3 -I tests/event-ids/check.py [--bin PATH]   (exit 0 = in step; prints every difference otherwise)
+       default binary: rust/target/release/auditd-modular-enrich, else the installed one
 """
-import importlib.util
+import json
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-spec = importlib.util.spec_from_file_location("enrich", os.path.join(ROOT, "scripts", "enrich.py"))
-E = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(E)
+BIN = os.path.join(ROOT, "rust", "target", "release", "auditd-modular-enrich")
+if "--bin" in sys.argv:
+    BIN = sys.argv[sys.argv.index("--bin") + 1]
+elif not os.path.exists(BIN):
+    BIN = "/usr/local/sbin/auditd-modular-enrich"
+
+
+class E:
+    """The tables as the Python enricher had them, from rust/tables.json, and the binary's classification."""
+    T = json.load(open(os.path.join(ROOT, "rust", "tables.json"), encoding="utf-8"))
+    EVENT_NAMES = {int(k): v for k, v in T["event_names"].items()}
+    RECORD_RULES = [(tuple(r), n, None if c is None else ("unit", tuple(c[1])) if c[0] == "unit" else tuple(c))
+                    for r, n, c in T["record_rules"]]
+    SYSCALL_IDS, READ_KEYS, BY_KEY = T["syscall_ids"], T["read_keys"], T["by_key"]
+    KEY_DETS, KEY_DET_BY_SYSCALL, DET_MITRE = T["key_dets"], T["key_det_by_syscall"], T["det_mitre"]
+    RECORD_DETS = [(tuple(r), d, m) for r, d, m in T["record_dets"]]
+
+    @staticmethod
+    def classify_event(ev):
+        r = subprocess.run([BIN, "--classify"], input=json.dumps(ev) + "\n", capture_output=True, text=True,
+                           timeout=10)
+        if r.returncode:
+            sys.exit(f"{BIN} --classify failed: {r.stderr}")
+        eid, dets, mitre = json.loads(r.stdout)
+        return eid, dets, mitre
+
+    @staticmethod
+    def classify(types, sc_name, key, args):
+        """A SYSCALL-only event (no record type in the tables depends on SYSCALL itself)."""
+        assert not types
+        return E.classify_event({"ID": "1:1", "SYSCALL": {"SYSCALL": sc_name, "key": key, "ARGV": args}})
+
+
 DOC = open(os.path.join(ROOT, "docs", "event-ids.md"), encoding="utf-8").read()
 REG = open(os.path.join(ROOT, "docs", "detection-registry.md"), encoding="utf-8").read()
 FAIL = []
@@ -164,7 +198,7 @@ for name, got, want in cases:
 
 if FAIL:
     print("\n".join(FAIL))
-    print(f"FAIL: {len(FAIL)} difference(s) between docs/event-ids.md and scripts/enrich.py")
+    print(f"FAIL: {len(FAIL)} difference(s) between docs/event-ids.md and the enricher")
     sys.exit(1)
-print(f"OK: docs/event-ids.md and scripts/enrich.py agree ({len(E.EVENT_NAMES)} EventIDs, {len(E.SYSCALL_IDS)} "
+print(f"OK: docs/event-ids.md and the enricher (rust/tables.json, {os.path.basename(BIN)}) agree ({len(E.EVENT_NAMES)} EventIDs, {len(E.SYSCALL_IDS)} "
       f"syscalls, {len(E.KEY_DETS)} keys, {len(cases)} cases); MITRE matches the registry")

@@ -48,7 +48,7 @@ Listening sockets are EventID 125 (`bind`, DET-030, now also 32-bit and `socketc
 
 ## The trusted list
 File: [auditd/network-trusted.conf](../auditd/network-trusted.conf) (shipped) and
-`/etc/auditd-modular/network-trusted.conf` (this host's additions, same format). `scripts/gen-net-filter.py` turns
+`/etc/auditd-modular/network-trusted.conf` (this host's additions, same format). `auditd-modular-net-filter` (`rust/src/bin/net-filter.rs`) turns
 them into `/etc/audit/rules.d/49-network-trusted.rules` (`deploy.sh --net-filter`, part of `--all`; re-run after
 installing or upgrading a listed program, for example after a snap refresh). The file sorts before
 `50-network-c2.rules`, and audit uses the first matching rule (auditctl(8)), so these `never` rules win.
