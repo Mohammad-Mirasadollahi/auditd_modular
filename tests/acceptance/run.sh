@@ -414,6 +414,44 @@ for name, text, sc, eid, det in want:
 sys.exit(fail)' "$TAG" "$CAP/EVENT-test63.json"
         r=$?; PASS=$((PASS + 7 - r)); FAIL=$((FAIL + r)); }
 
+t64() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] || { echo "SKIP  #64 enricher not installed (deploy.sh --enrich)"; return; }
+        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test64.json"
+        bash -c ": $TAG-t64-exit; exit 7"
+        bash -c "exec -a $TAG-t64-killed sleep 30" & kp=$!; sleep 1; kill -9 "$kp"; wait "$kp" 2>/dev/null
+        sleep 4
+        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+import json, sys
+tag, cap = sys.argv[1], sys.argv[2]
+execs, ends = {}, []
+for ln in sys.stdin:
+    e = json.loads(ln)
+    sc = e.get("SYSCALL")
+    if not isinstance(sc, dict):
+        continue
+    if sc.get("SYSCALL") in ("execve", "execveat") and tag + "-t64-" in ln:
+        execs["exit" if tag + "-t64-exit" in ln else "killed"] = e["ID"]
+    elif sc.get("SYSCALL") == "exit_group":
+        ends.append((e, ln))
+fail = 0
+def res(ok, text):
+    global fail
+    fail += not ok
+    print(("PASS" if ok else "FAIL") + "  #64 " + text)
+pid_of = lambda e: (e["SYSCALL"].get("PID") or {}).get("EVENT_ID")
+end = [(e, ln) for e, ln in ends if execs.get("exit") and pid_of(e) == execs["exit"]]
+ok = bool(end) and end[0][0].get("EVENT", {}).get("EventID") == 5 and "DET-079" in end[0][0]["EVENT"].get("DET", []) \
+     and end[0][0]["SYSCALL"]["ARGV"][0] == "0x7" and list(end[0][0])[1] == "EVENT"
+if ok:
+    open(cap, "a").write(end[0][1])
+elif end:
+    print("      got", end[0][0].get("EVENT"), end[0][0]["SYSCALL"].get("ARGV"))
+res(ok, "process end: EventID 5, DET-079, exit status 0x7, PID.EVENT_ID = ID of its exec event" + ("" if end else " (event not found)"))
+res("killed" in execs and not [1 for e, _ in ends if pid_of(e) == execs["killed"]],
+    "process killed by SIGKILL has no end event (documented limit)")
+sys.exit(fail)' "$TAG" "$CAP/EVENT-test64.json"
+        r=$?; PASS=$((PASS + 2 - r)); FAIL=$((FAIL + r)); }
+
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do "t$n"; done
 echo "== summary: pass=$PASS fail=$FAIL (tag $TAG, captures in $CAP)"

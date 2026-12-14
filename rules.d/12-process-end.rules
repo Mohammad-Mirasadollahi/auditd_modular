@@ -1,0 +1,10 @@
+## 12-process-end.rules — process end (DET-079, telemetry; EventID 5 in docs/event-ids.md)
+## Sources: exit_group(2) https://man7.org/linux/man-pages/man2/exit_group.2.html
+##          _exit(2) https://man7.org/linux/man-pages/man2/_exit.2.html (glibc _exit()/exit() call exit_group since 2.3)
+## Sysmon Event ID 5 "Process terminated" https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
+## exit_group does not return, so the event has no success/exit fields; a0 is the exit status.
+## A process killed by a signal makes no system call and is not logged (signal(7)); lab-tested.
+## The raw exit syscall ends only the calling thread (_exit(2)) and is not audited (it fires for every thread).
+
+-a always,exit -F arch=b64 -S exit_group -k process_end
+-a always,exit -F arch=b32 -S exit_group -k process_end

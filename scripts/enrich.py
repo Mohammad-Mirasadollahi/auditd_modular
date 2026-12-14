@@ -83,7 +83,7 @@ class ArgvCache:
 # ---------------------------------------------------------------- event IDs (docs/event-ids.md)
 # Change docs/event-ids.md first, then these tables, then run tests/event-ids/check.py.
 EVENT_NAMES = {
-    0: "Other", 1: "ProcessCreate", 2: "FileCreateTime", 3: "NetworkConnect", 4: "AuditServiceStateChange",
+    0: "Other", 1: "ProcessCreate", 2: "FileCreateTime", 3: "NetworkConnect", 4: "AuditServiceStateChange", 5: "ProcessTerminate",
     6: "DriverLoad", 9: "RawAccessRead", 10: "ProcessAccess", 11: "FileCreate", 16: "AuditConfigChange",
     17: "PipeCreated", 26: "FileDeleteDetected",
     100: "FileRename", 101: "FileLink", 102: "FileTruncate", 103: "FilePermissionChange", 104: "FileOwnerChange",
@@ -120,7 +120,7 @@ for _ids, _n in (
         (("link", "linkat", "symlink", "symlinkat"), 101), (("truncate", "ftruncate"), 102),
         (("chmod", "fchmod", "fchmodat", "fchmodat2"), 103), (("chown", "fchown", "lchown", "fchownat"), 104),
         (("setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "ioctl"), 105),
-        (("memfd_create",), 107), (("fork", "vfork", "clone", "clone3"), 110),
+        (("memfd_create",), 107), (("exit_group",), 5), (("fork", "vfork", "clone", "clone3"), 110),
         (("setuid", "setgid", "setreuid", "setregid", "setresuid", "setresgid"), 111),
         (("kill", "tkill", "tgkill"), 112), (("prctl",), 113), (("unshare", "setns", "chroot", "pivot_root"), 114),
         (("mount", "umount2", "move_mount"), 115), (("userfaultfd",), 116), (("socket",), "socket"),
@@ -135,7 +135,7 @@ S_IFMT, S_IFIFO = 0xF000, 0x1000                                        # linux/
 READ_KEYS = {"tactic_cred_raw_disk": 9, "tactic_cred_raw_mem": 127}
 SOCKET_KEYS = {"tactic_privesc_exploit": 116, "tactic_collection_raw_socket": 126}
 KEY_DETS = {
-    "tactic_execution": ["DET-001"], "fork_tracking": ["DET-002"],
+    "tactic_execution": ["DET-001"], "fork_tracking": ["DET-002"], "process_end": ["DET-079"],
     "tactic_evasion_fileless": ["DET-003", "DET-067"], "tactic_persistence_rootkit": ["DET-004"],
     "tactic_evasion_injection": ["DET-005"], "tactic_evasion_ebpf": ["DET-006"],
     "tactic_evasion_tamper": ["DET-007", "DET-078"], "tactic_evasion_mem_access": ["DET-008"],
@@ -201,7 +201,7 @@ DET_MITRE = {
     "DET-064": ["T1205.002"], "DET-065": ["T1685.006"], "DET-066": ["T1036"], "DET-067": ["T1027.011"],
     "DET-068": ["T1548.001", "T1548.003"], "DET-069": ["T1548.001"], "DET-070": ["T1068"], "DET-071": ["T1068"],
     "DET-072": ["T1547.006"], "DET-073": ["T1611"], "DET-074": ["T1548.003"], "DET-075": ["T1548"],
-    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"],
+    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"], "DET-079": [],
 }
 
 

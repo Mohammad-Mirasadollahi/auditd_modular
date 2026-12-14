@@ -37,6 +37,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 2 | FileCreateTime | a process set a file's timestamps (timestomping) | 2 A process changed a file creation time; see "Differences" |
 | 3 | NetworkConnect | a process opened an outbound connection (`connect`) | 3 Network connection |
 | 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
+| 5 | ProcessTerminate | a process ended by calling `exit_group` (normal exit; exit status in the event) | 5 Process terminated; see "Differences" |
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
 | 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
 | 10 | ProcessAccess | a process accessed another process (`ptrace`, `process_vm_readv/writev`) | 10 ProcessAccess |
@@ -76,7 +77,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 
-Not produced: 5 (process end is not audited), 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
+Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
 DNS, clipboard, named pipe connect, PE files) and 255.
 
 ## How the EventID is chosen
@@ -124,6 +125,7 @@ Laurel translates it) decides:
 | `chown`, `fchown`, `lchown`, `fchownat` | 104 |
 | `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr`, `ioctl` | 105 |
 | `memfd_create` | 107 |
+| `exit_group` | 5 |
 | `fork`, `vfork`, `clone`, `clone3` | 110 |
 | `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid` | 111 |
 | `kill`, `tkill`, `tgkill` | 112 |
@@ -172,6 +174,7 @@ only the matching one is listed.
 | :--- | :--- | :--- |
 | `tactic_execution` | DET-001 | |
 | `fork_tracking` | DET-002 | |
+| `process_end` | DET-079 | |
 | `tactic_evasion_fileless` | DET-003, DET-067 | `memfd_create` → DET-003; `open`/`openat` → DET-067 |
 | `tactic_persistence_rootkit` | DET-004 | |
 | `tactic_evasion_injection` | DET-005 | |
@@ -257,6 +260,15 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
 - **3 is outbound only.** A listening port (`bind`) is 125; Sysmon 3 records connections, not listening sockets.
 - **4 and 16** cover the audit pipeline itself (auditd, the rules, this project's services), as Sysmon's 4 and 16
   cover Sysmon itself. Other services are 135.
+- **5** is written only when the process calls `exit_group` ([exit_group(2)](https://man7.org/linux/man-pages/man2/exit_group.2.html):
+  "terminates all threads in the calling process's thread group"; the glibc `_exit()`/`exit()` wrapper calls it
+  since glibc 2.3, [_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html)). A process ended by a signal
+  (`SIGKILL`, `SIGTERM`, `SIGSEGV`, ...; [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html): "Default
+  action is to terminate the process") makes no system call, so it has **no** 5 event (lab: `kill -9` and
+  `timeout` → none). A crash with a core dump still gives 131 (`ANOM_ABEND`); a `kill` with SIGKILL/SIGTERM by a
+  logged-in user gives 112. Sysmon's ProcessGuid is replaced by Laurel's `SYSCALL.PID.EVENT_ID`: the `ID` of the
+  event in which the process was executed (lab-observed: the 5 event of `sh -c 'exit 7'` names the `ID` of its 1
+  event). The exit status is `SYSCALL.ARGV[0]` (hex); the parent sees `status & 0xFF` (_exit(2)).
 - **6:** a Linux kernel module plays the role of a Windows driver; Sysmon's hash/signature fields are not present.
 - **11** includes writes to existing files and new directories, because file watches (`-p wa`) fire on any write
   open. Sysmon 11 is "created or overwritten".
@@ -269,11 +281,15 @@ On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `E
 - `EVENT` exists only in the enricher's log. A host without the enricher has no EventID.
 - Where a key belongs to several DETs that differ only by path (for example `tactic_persistence_systemd`, DET-015
   and DET-033), all of them are listed; the path is in the event's `PATH` records.
+- 5 misses processes killed by a signal and processes whose last thread ends with the raw `exit` system call
+  ("terminates only the calling thread", _exit(2); not audited, it fires for every thread).
 - Flag decoding uses the generic Linux values (`asm-generic/fcntl.h`, `linux/stat.h`), the same values the rules use
   (`a2&=0x400000`). They match x86_64 and i386, where this project is tested.
 
 ## SIEM examples
 - All process starts: `EVENT.EventID = 1`.
+- Process lifetime: join `EVENT.EventID = 5` on `SYSCALL.PID.EVENT_ID` with the `ID` of the `EventID = 1` event;
+  the end time is the 5 event's time, the exit status `SYSCALL.ARGV[0]`.
 - Persistence file writes: `EVENT.EventID = 11 AND EVENT.DET IN ("DET-015", "DET-016", ...)`.
 - Unclassified events, to extend this table: `EVENT.EventID = 0`, grouped by record type.
 
@@ -285,6 +301,7 @@ file first, then the code, then run the check.
 ## Sources
 - Sysmon event IDs and names: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).
 - Audit record types (`CONFIG_CHANGE`, `NETFILTER_CFG`, `ANOM_ABEND`, `BPF`, ...): [linux/audit.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h).
+- Process end: [exit_group(2)](https://man7.org/linux/man-pages/man2/exit_group.2.html), [_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html), [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html).
 - Open flags: [open(2)](https://man7.org/linux/man-pages/man2/open.2.html), values in [asm-generic/fcntl.h](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/fcntl.h).
 - File types: [mknod(2)](https://man7.org/linux/man-pages/man2/mknod.2.html), [inode(7)](https://man7.org/linux/man-pages/man7/inode.7.html), values in [linux/stat.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/stat.h).
 - Laurel's event layout (record order, `SYSCALL.SYSCALL`, `SYSCALL.ARGV`, `key`): lab-observed with Laurel 0.8.2.

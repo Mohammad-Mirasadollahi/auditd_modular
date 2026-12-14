@@ -40,6 +40,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |
 | `10-process-tree.rules` | `execve`/`execveat` (b64 and b32) | DET-001 |
 | `11-fork-tracking.rules` | fork/vfork/clone, threads (`CLONE_VM` in `a0`) excluded, `clone3` not tracked | DET-002 |
+| `12-process-end.rules` | `exit_group` (b64 and b32): process end with exit status; processes killed by a signal are not seen | DET-079 |
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit/Laurel tampering | DET-003..007 |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill | DET-008..014 |
 | `26-evasion-extended.rules` | root CA store, sysctl config, journald config, root shell history, doas | DET-055..061 |

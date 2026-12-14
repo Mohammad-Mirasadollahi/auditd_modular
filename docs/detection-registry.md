@@ -340,6 +340,11 @@ Not added, by design:
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | DET-078 | Audit configuration integrity check (hash baseline) | `USER` record with text `auditd-modular-integrity OK/ALERT/BASELINE`; syslog tag `auditd-modular-integrity`; native `CONFIG_CHANGE`; baseline file watched with `tactic_evasion_tamper` (32) | [T1685.004](https://attack.mitre.org/techniques/T1685/004/) | auditctl(8) `-l`, `-s`, `-m`, `-e` (https://man7.org/linux/man-pages/man8/auditctl.8.html); audit.h `AUDIT_CONFIG_CHANGE` 1305 (https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h) | Lab tested (#60) | `scripts/integrity.sh`, systemd timer every 15 minutes. Compares SHA-256 of `auditctl -l`, the enabled flag, rule/config files and audit binaries with the baseline written by `deploy.sh`. Used instead of the `-e 2` lock (the project does not lock the rules; operations.md section 5). Lab: a rule added by root raised `ALERT: changed: kernel-rules` and a `CONFIG_CHANGE` record (`op=add_rule`, key, auid); on the locked host `auditctl -e 1` was denied with `CONFIG_CHANGE ... res=0`, and `systemctl restart auditd` kept all rules with `lost 0`. Also ALERTs when the kernel `lost` counter rose since the previous run (`--backlog_wait_time 0` drops records instead of stalling; lab: 2 s flood → `ALERT: lost 233461 audit records`, next run OK). |
 
+### Process end
+| ID | Name | Key / module | MITRE | Technical sources | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| DET-079 | Process end (telemetry) | `process_end` / 12 | — (not an alert) | exit_group(2) https://man7.org/linux/man-pages/man2/exit_group.2.html; _exit(2) https://man7.org/linux/man-pages/man2/_exit.2.html; signal(7) https://man7.org/linux/man-pages/man7/signal.7.html; Sysmon Event ID 5 https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon | Lab tested (#64) | EventID 5 (event-ids.md). Audits `exit_group` (b64 and b32): exit status in `a0`, Laurel's `PID.EVENT_ID` names the exec event of the process. A process ended by a signal makes no system call and is not logged (lab: `kill -9`, `timeout` → no event). The raw `exit` syscall ends one thread only (_exit(2)) and is not audited. |
+
 ## Open items
 - DET-032 needs a SIEM implementation.
 - DET-061 (doas) has no lab test.

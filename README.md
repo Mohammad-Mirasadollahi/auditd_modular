@@ -140,7 +140,7 @@ as in Sysmon; Linux-only events have their own numbers from 100; 0 means not cla
 
 | EventID | Event | EventID | Event |
 | ---: | :--- | ---: | :--- |
-| 1 | ProcessCreate (exec) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
+| 1 / 5 | ProcessCreate (exec) / ProcessTerminate (exit) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
 | 2 | FileCreateTime (timestomp) | 110–116 | fork, uid change, kill, name change, namespace, mount, exploit primitives |
 | 3 | NetworkConnect (outbound) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
 | 4 / 16 | audit service state / audit configuration change | 130–135 | account change, crash, firewall change, other services |
@@ -166,7 +166,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 63)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 64)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -226,6 +226,7 @@ and runs one script there:
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`) |
 | `10-process-tree.rules` | `execve`/`execveat` |
 | `11-fork-tracking.rules` | fork/clone for Laurel's process tree (dropped by Laurel) |
+| `12-process-end.rules` | process end (`exit_group`, EventID 5; exit status, link to the exec event) |
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit tampering |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill |
 | `26-evasion-extended.rules` | root CA store, sysctl and journald config, shell history, doas |

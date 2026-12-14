@@ -128,6 +128,7 @@ cases = [
     ("openat unreadable flags → 0", C((), "openat", "x", ["0x0", "0x0"])[0], 0),
     ("mknodat FIFO → 17", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x11a4", "0x0"])[0], 17),
     ("mknodat block device → 108", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x61a4", "0x0"])[0], 108),
+    ("exit_group → 5, DET-079", C((), "exit_group", "process_end", ["0x7", "0x0", "0x0", "0x0"]), (5, ["DET-079"], [])),
     ("unknown syscall → 0", C((), "read", None, [])[0], 0),
     ("log_wipe syslog → DET-065", C((), "syslog", "tactic_evasion_log_wipe", ["0x5"])[1], ["DET-065"]),
     ("log_wipe unlinkat → DET-024", C((), "unlinkat", "tactic_evasion_log_wipe", ["0x0"] * 4)[1], ["DET-024"]),

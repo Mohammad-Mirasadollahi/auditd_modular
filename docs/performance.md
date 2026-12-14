@@ -61,6 +61,13 @@ An audited syscall costs the caller roughly **40–80 µs** more on this host (2
 Operations that are already slow (exec ≈ 3 ms) are barely affected; cheap syscalls in tight loops are slowed down
 2–15×. `rm -rf` of a large tree or `tar x` as a logged-in user is the realistic case (`file_churn`: 2.5× slower).
 
+**Module 12 (process end), added after these measurements:** one more event for every process that ends normally
+(`exit_group`), so the `exec` scenario becomes ≈ 2.13 events per exec. Lab: 1 000 runs of `/usr/bin/true` gave
+1 000 exec and 1 000 end events; an end line is about as large as an exec line (≈ 5 kB vs 5.7 kB there), because
+Laurel adds the process's and its parent's command line (`PID.ARGV`, `PPID.ARGV`). On a host that starts many short
+processes, count it in the ceiling ([Capacity of each server](#capacity-of-each-server)); to leave it out, delete
+`/etc/audit/rules.d/12-process-end.rules` and run `augenrules --load`.
+
 ## Pipeline capacity
 One worker at fixed rates of audited, written events (`connect_udp`, 1 event each), 20 s each:
 
