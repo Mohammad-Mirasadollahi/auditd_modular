@@ -52,7 +52,8 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
-| `50-network-c2.rules` | outbound connect, bind, raw sockets | DET-029..031 |
+| `49-network-trusted.rules` | generated per host (`scripts/gen-net-filter.py`): drops outbound connections of trusted system programs run as services; watches those programs ([network.md](network.md)) | DET-081 |
+| `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
 
 ### Rule-writing rules learned in the lab
 1. **The first matching exit rule wins.** An event gets the key of the first rule that matches it. Consequences:

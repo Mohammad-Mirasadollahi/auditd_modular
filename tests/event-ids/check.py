@@ -64,17 +64,22 @@ for r in table("| Record type | EventID | Condition |"):
 check("Step 1 records", doc_rules, [(tuple(t), n, c) for t, n, c in E.RECORD_RULES])
 
 # Step 2: syscalls
-SPECIAL = {"by flags": "open", "17 if": "mknod", "116 with key": "socket"}
+SPECIAL = {"by flags": "open", "17 if": "mknod"}
+doc_by_key = {}
 doc_sc = {}
 for r in table("| Syscall | EventID |"):
     if r[0] == "any other":
         continue
-    v = next((k for p, k in SPECIAL.items() if r[1].startswith(p)), None) or int(r[1])
+    if " with key " in r[1]:
+        v = "key"
+        for sc in ticks(r[0]):
+            doc_by_key[sc] = {k: int(n) for n, k in re.findall(r"(\d+) with key `([^`]+)`", r[1])}
+    else:
+        v = next((k for p, k in SPECIAL.items() if r[1].startswith(p)), None) or int(r[1])
     for sc in ticks(r[0]):
         doc_sc[sc] = v
-    if v == "socket":
-        check("socket keys", {k: int(n) for n, k in re.findall(r"(\d+) with key `([^`]+)`", r[1])}, E.SOCKET_KEYS)
 check("Step 2 syscalls", doc_sc, E.SYSCALL_IDS)
+check("EventID by key", doc_by_key, E.BY_KEY)
 check("read-only open keys", {k: int(n) for k, n in re.findall(r"key `(tactic_cred_raw_\w+)` → (\d+)", DOC.split(
     "Flags that cannot be read")[0].split("by their flags")[1])}, E.READ_KEYS)
 
@@ -129,6 +134,10 @@ cases = [
     ("mknodat FIFO → 17", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x11a4", "0x0"])[0], 17),
     ("mknodat block device → 108", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x61a4", "0x0"])[0], 108),
     ("exit_group → 5, DET-079", C((), "exit_group", "process_end", ["0x7", "0x0", "0x0", "0x0"]), (5, ["DET-079"], [])),
+    ("sendto with network key → 3", C((), "sendto", "tactic_c2_network_out", ["0x3"] * 4), (3, ["DET-029"], ["T1071"])),
+    ("sendto other key → 0", C((), "sendto", None, ["0x3"] * 4)[0], 0),
+    ("32-bit socketcall bind → 125", C((), "socketcall", "tactic_c2_network_bind", ["0x2"] * 4)[0], 125),
+    ("hardlink of trusted program → 101, DET-081", C((), "linkat", "tactic_evasion_net_filter", ["0x0"] * 4), (101, ["DET-081"], ["T1554"])),
     ("unknown syscall → 0", C((), "read", None, [])[0], 0),
     ("log_wipe syslog → DET-065", C((), "syslog", "tactic_evasion_log_wipe", ["0x5"])[1], ["DET-065"]),
     ("log_wipe unlinkat → DET-024", C((), "unlinkat", "tactic_evasion_log_wipe", ["0x0"] * 4)[1], ["DET-024"]),

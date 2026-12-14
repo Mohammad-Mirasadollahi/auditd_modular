@@ -21,7 +21,8 @@ repository to the host over SSH (normalizing CRLF and BOM) and runs one script t
 `/root/auditd-modular-backup/<timestamp>/`, then runs `augenrules --load`.
 
 Everything at once: `--all` installs Laurel, the auditd settings, every rule module, the host rules, the integrity
-check, the command-line enricher, the capacity monitor and the process watcher. The rules are never locked: a `99-finalize.rules`
+check, the command-line enricher, the capacity monitor, the process watcher and the network trusted list. The rules
+are never locked: a `99-finalize.rules`
 (`-e 2`) left by an earlier version is moved to the backup folder (the kernel keeps the lock until the next reboot).
 
 ```sh
@@ -158,6 +159,14 @@ host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal
 `auditd-modular-capacity WARN|ALERT <reasons> ...`. SIEM: alert on `ALERT` (`queue_filling`, `records_lost`); collect
 `WARN` (`near_ceiling`, `over_ceiling`) per host to see which server needs a higher ceiling. Levels and the knobs to
 raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
+
+### Network trusted list
+`deploy.sh --net-filter` (part of `--all`) writes `/etc/audit/rules.d/49-network-trusted.rules` from
+`auditd/network-trusted.conf` and `/etc/auditd-modular/network-trusted.conf` (this host's additions: a UDP log
+shipper, a DNS/NTP server this host runs, a monitoring agent). Format: `path user(s) reason`. Run it again after
+installing or upgrading a listed program (a snap refresh changes the snap path), then it reloads the rules. An
+event with key `tactic_evasion_net_filter` (DET-081) means a trusted program was changed or hardlinked: expected
+during package upgrades (exe `dpkg`), otherwise investigate. Details: [network.md](network.md).
 
 ### Process watcher
 `sh scripts/deploy.sh --procwatch --apply` (part of `--all`) installs `auditd-modular-procwatch`. It writes a `USER`

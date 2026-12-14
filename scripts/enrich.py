@@ -113,7 +113,7 @@ RECORD_RULES = [
     (("USER",), 142, ("prefix", "auditd-modular-procwatch")),
     (("BPF",), 122, None),
 ]
-# Step 2; "open", "mknod", "socket" are decided by arguments or key (by_args below)
+# Step 2; "open", "mknod" are decided by arguments, "key" by the rule key (BY_KEY)
 SYSCALL_IDS = {}
 for _ids, _n in (
         (("execve", "execveat"), 1), (("utime", "utimes", "utimensat", "futimesat"), 2), (("connect",), 3),
@@ -126,7 +126,7 @@ for _ids, _n in (
         (("memfd_create",), 107), (("exit_group",), 5), (("fork", "vfork", "clone", "clone3"), 110),
         (("setuid", "setgid", "setreuid", "setregid", "setresuid", "setresgid"), 111),
         (("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"), 112), (("prctl",), 113), (("unshare", "setns", "chroot", "pivot_root"), 114),
-        (("mount", "umount2", "move_mount"), 115), (("userfaultfd",), 116), (("socket",), "socket"),
+        (("mount", "umount2", "move_mount"), 115), (("userfaultfd",), 116), (("socket", "sendto", "sendmsg", "sendmmsg", "socketcall"), "key"),
         (("delete_module",), 120), (("kexec_load", "kexec_file_load"), 121), (("bpf",), 122), (("setsockopt",), 123),
         (("io_uring_setup",), 124), (("bind",), 125), (("syslog",), 128)):
     for _sc in _ids:
@@ -136,7 +136,10 @@ MKNOD_MODE_ARG = {"mknod": 1, "mknodat": 2}
 O_ACCMODE, O_CREAT, O_TRUNC, O_TMPFILE_BIT = 3, 0x40, 0x200, 0x400000   # asm-generic/fcntl.h
 S_IFMT, S_IFIFO = 0xF000, 0x1000                                        # linux/stat.h
 READ_KEYS = {"tactic_cred_raw_disk": 9, "tactic_cred_raw_mem": 127}
-SOCKET_KEYS = {"tactic_privesc_exploit": 116, "tactic_collection_raw_socket": 126}
+_OUT = {"tactic_c2_network_out": 3}
+BY_KEY = {"socket": {"tactic_privesc_exploit": 116, "tactic_collection_raw_socket": 126},
+          "sendto": _OUT, "sendmsg": _OUT, "sendmmsg": _OUT,
+          "socketcall": {"tactic_c2_network_out": 3, "tactic_c2_network_bind": 125}}
 KEY_DETS = {
     "tactic_execution": ["DET-001"], "fork_tracking": ["DET-002"], "process_end": ["DET-079"],
     "tactic_evasion_fileless": ["DET-003", "DET-067"], "tactic_persistence_rootkit": ["DET-004"],
@@ -153,7 +156,7 @@ KEY_DETS = {
     "tactic_evasion_file_truncate": ["DET-023"], "tactic_evasion_log_wipe": ["DET-024", "DET-065"],
     "tactic_cred_access": ["DET-025"], "tactic_privesc_sudo": ["DET-026", "DET-061", "DET-074"],
     "tactic_privesc_perm": ["DET-027"], "tactic_privesc_uid": ["DET-028"], "tactic_c2_network_out": ["DET-029"],
-    "tactic_c2_network_bind": ["DET-030"], "tactic_collection_raw_socket": ["DET-031"],
+    "tactic_c2_network_bind": ["DET-030"], "tactic_collection_raw_socket": ["DET-031"], "tactic_evasion_net_filter": ["DET-081"],
     "tactic_persistence_generator": ["DET-034"], "tactic_persistence_motd": ["DET-037"],
     "tactic_persistence_udev": ["DET-038"], "tactic_persistence_autostart": ["DET-039"],
     "tactic_persistence_pkg_hook": ["DET-040"], "tactic_persistence_pkg_scripts": ["DET-041"],
@@ -205,7 +208,7 @@ DET_MITRE = {
     "DET-064": ["T1205.002"], "DET-065": ["T1685.006"], "DET-066": ["T1036"], "DET-067": ["T1027.011"],
     "DET-068": ["T1548.001", "T1548.003"], "DET-069": ["T1548.001"], "DET-070": ["T1068"], "DET-071": ["T1068"],
     "DET-072": ["T1547.006"], "DET-073": ["T1611"], "DET-074": ["T1548.003"], "DET-075": ["T1548"],
-    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"], "DET-079": [], "DET-080": ["T1685"],
+    "DET-076": ["T1068", "T1548", "T1098.007"], "DET-078": ["T1685.004"], "DET-079": [], "DET-080": ["T1685"], "DET-081": ["T1554"],
 }
 
 
@@ -252,8 +255,8 @@ def classify(types, sc_name, key, args, user_msg=None, unit=None):
         elif n == "mknod":
             mode = _arg(args, MKNOD_MODE_ARG[sc_name])
             n = 17 if mode is not None and mode & S_IFMT == S_IFIFO else 108
-        elif n == "socket":
-            n = SOCKET_KEYS.get(key, 0)
+        elif n == "key":
+            n = BY_KEY[sc_name].get(key, 0)
         eid = n
     if eid is None:
         eid = 0

@@ -5,8 +5,8 @@
 # Usage:
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
-#                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N] [--procwatch]
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch,
+#                        [--backlog N] [--raw-log yes|no] [--no-enrich] [--capacity] [--ceiling N] [--procwatch] [--net-filter]
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter,
 #                      with all rule modules.
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
 #     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
@@ -28,6 +28,8 @@
 #                    above its ceiling, its kernel queue fills or records are lost
 #   --ceiling N      this host's ceiling in events/s (from tests/perf/stress.py --capacity), written to
 #                    /etc/auditd-modular/capacity.conf; the monitor rereads it, no restart needed
+#   --net-filter     generate 49-network-trusted.rules (scripts/gen-net-filter.py): outbound connections of
+#                    trusted system programs (package updates, NTP, DNS upstream, ...) are not recorded; docs/network.md
 #   --procwatch      install the process watcher (scripts/procwatch.py, service auditd-modular-procwatch): writes
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
@@ -36,7 +38,7 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_NET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --no-enrich) NO_ENRICH=1 ;;
     --capacity) DO_CAP=1 ;;
     --procwatch) DO_PW=1 ;;
+    --net-filter) DO_NET=1 ;;
     --ceiling) shift; CEILING="$1"
       case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -63,7 +66,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_NET=1
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -250,6 +253,13 @@ if [ "$DO_HOST" -eq 1 ]; then
   echo "== Host rules (32-persistence-host.rules)"
   [ -f /etc/audit/rules.d/32-persistence-host.rules ] && run cp -p /etc/audit/rules.d/32-persistence-host.rules "$BACKUP/"
   if [ "$APPLY" -eq 1 ]; then sh "$REPO/scripts/gen-host-rules.sh" --apply; else sh "$REPO/scripts/gen-host-rules.sh" | grep -c '^-' | sed 's/^/DRY-RUN: would write rules: /'; fi
+fi
+
+if [ "$DO_NET" -eq 1 ]; then
+  echo "== Network trusted list (49-network-trusted.rules)"
+  [ -f /etc/audit/rules.d/49-network-trusted.rules ] && run cp -p /etc/audit/rules.d/49-network-trusted.rules "$BACKUP/"
+  if [ "$APPLY" -eq 1 ]; then python3 -I "$REPO/scripts/gen-net-filter.py" --apply
+  else python3 -I "$REPO/scripts/gen-net-filter.py" | grep -c '^-a never,exit -F arch=b64' | sed 's/^/DRY-RUN: trusted programs: /'; fi
 fi
 
 echo "== Load"

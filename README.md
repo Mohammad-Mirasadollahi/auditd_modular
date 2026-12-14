@@ -94,8 +94,9 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch` with all rule modules. Single parts:
-`--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--rules 00,10,...`
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter` with all rule modules.
+Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`,
+`--net-filter`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 
 #### Command-line enricher (`--enrich`)
@@ -142,7 +143,7 @@ as in Sysmon; Linux-only events have their own numbers from 100; 0 means not cla
 | ---: | :--- | ---: | :--- |
 | 1 / 5 | ProcessCreate (exec) / ProcessTerminate (exit or killed) | 100–108 | file rename, link, truncate, mode, owner, attributes, read, in-memory file, device node |
 | 2 | FileCreateTime (timestomp) | 110–116 | fork, uid change, kill, name change, namespace, mount, exploit primitives |
-| 3 | NetworkConnect (outbound) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
+| 3 | NetworkConnect (outbound, also UDP; trusted system programs filtered) | 120–128 | module unload, kexec, eBPF, socket filter, io_uring, bind, raw socket, /dev/mem, dmesg clear |
 | 4 / 16 | audit service state / audit configuration change | 130–135 | account change, crash, firewall change, other services |
 | 6 | DriverLoad (kernel module) | 140 / 141 / 142 | integrity check / capacity warning / process watcher status |
 | 9, 10, 11, 17, 26 | RawAccessRead, ProcessAccess, FileCreate, PipeCreated, FileDeleteDetected | 0 | Other |
@@ -166,7 +167,7 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 65)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 66)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -237,7 +238,8 @@ and runs one script there:
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
-| `50-network-c2.rules` | outbound connect, bind, raw sockets |
+| `49-network-trusted.rules` | generated per host: trusted system programs whose connections are not recorded |
+| `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
 group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys
@@ -257,6 +259,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `scripts/enrich.py` | Optional enricher: parent command lines (`deploy.sh --enrich`, service `auditd-modular-enrich`) |
 | `scripts/capacity.py` | Optional capacity monitor: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
+| `scripts/gen-net-filter.py` | Generates `49-network-trusted.rules` from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `scripts/procwatch.py` | Process watcher: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
@@ -276,6 +279,7 @@ key to its detection, MITRE technique and sources.
 | [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
 | [docs/event-ids.md](docs/event-ids.md) | Sysmon-style event IDs (`EVENT`) of the enricher's log: numbers, how they are chosen, differences from Sysmon |
+| [docs/network.md](docs/network.md) | Network connections (EventID 3): what is recorded, the trusted list and the ways around it |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
 

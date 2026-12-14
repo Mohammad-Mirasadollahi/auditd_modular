@@ -35,7 +35,7 @@ enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.l
 | 0 | Other | not classified (rule 3) | — |
 | 1 | ProcessCreate | a program was executed | 1 Process creation |
 | 2 | FileCreateTime | a process set a file's timestamps (timestomping) | 2 A process changed a file creation time; see "Differences" |
-| 3 | NetworkConnect | a process opened an outbound connection (`connect`) | 3 Network connection |
+| 3 | NetworkConnect | a process opened an outbound connection (`connect`) or sent a datagram to an address (`sendto`/`sendmsg`/`sendmmsg`); system programs on the trusted list are not recorded ([network.md](network.md)) | 3 Network connection |
 | 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
 | 5 | ProcessTerminate | a process ended: by calling `exit_group` (normal exit, exit status in the event) or by a signal (killed; reported by the process watcher, signal in the event) | 5 Process terminated; see "Differences" |
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
@@ -115,6 +115,8 @@ Laurel translates it) decides:
 | `execve`, `execveat` | 1 |
 | `utime`, `utimes`, `utimensat`, `futimesat` | 2 |
 | `connect` | 3 |
+| `sendto`, `sendmsg`, `sendmmsg` | 3 with key `tactic_c2_network_out`, else 0 |
+| `socketcall` | 3 with key `tactic_c2_network_out`, 125 with key `tactic_c2_network_bind`, else 0 |
 | `init_module`, `finit_module` | 6 |
 | `ptrace`, `process_vm_readv`, `process_vm_writev` | 10 |
 | `creat`, `mkdir`, `mkdirat` | 11 |
@@ -208,6 +210,7 @@ only the matching one is listed.
 | `tactic_c2_network_out` | DET-029 | |
 | `tactic_c2_network_bind` | DET-030 | |
 | `tactic_collection_raw_socket` | DET-031 | |
+| `tactic_evasion_net_filter` | DET-081 | |
 | `tactic_persistence_generator` | DET-034 | |
 | `tactic_persistence_motd` | DET-037 | |
 | `tactic_persistence_udev` | DET-038 | |
@@ -261,7 +264,8 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   `utime`/`utimensat` set the access and modification times ([utimensat(2)](https://man7.org/linux/man-pages/man2/utimensat.2.html)).
   The purpose (timestomping, T1070.006) is the same, so 2 is used.
 - **26, not 23:** Sysmon 23 also archives the deleted file; 26 only logs the deletion. Audit only logs, so 26.
-- **3 is outbound only.** A listening port (`bind`) is 125; Sysmon 3 records connections, not listening sockets.
+- **3 is outbound only.** Audit records no peer address for an accepted connection, so inbound connections have no
+  event (lab; [network.md](network.md)). A listening port (`bind`) is 125. The source port is not recorded.
 - **4 and 16** cover the audit pipeline itself (auditd, the rules, this project's services), as Sysmon's 4 and 16
   cover Sysmon itself. Other services are 135.
 - **5** is written only when the process calls `exit_group` ([exit_group(2)](https://man7.org/linux/man-pages/man2/exit_group.2.html):
