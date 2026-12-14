@@ -96,10 +96,11 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | :--- | :--- | :--- |
 | `00-base.rules` | `-D`, buffer (`-b 32768`), failure mode (`-f 1`), `--backlog_wait_time 0` (never block), `-c` | — |
 | `02-skip-unwatched.rules` | **generated per host** by `scripts/gen-skip-rules.sh` after every load: one `never,exit` rule per arch for the syscalls no other rule can match, so the kernel stops at the first rule for them instead of walking the whole list ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
+| `03-kernel-filters.rules` | only on a host **without** the enricher (`deploy.sh --no-enrich`): kernel `never` rules for thread creation (`CLONE_VM` in `a0`) and xattr changes on cgroupfs; with the enricher these are rules of the tuning file ([tuning.md](tuning.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)) | — |
 | `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10) | DET-068 |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |
 | `10-process-tree.rules` | `execve`/`execveat` (b64 and b32) | DET-001 |
-| `11-fork-tracking.rules` | fork/vfork/clone, threads (`CLONE_VM` in `a0`) excluded, `clone3` not tracked | DET-002 |
+| `11-fork-tracking.rules` | fork/vfork/clone (threads, `CLONE_VM` in `a0`, are left out of the final log by the tuning file, or by module 03), `clone3` not tracked | DET-002 |
 | `12-process-end.rules` | `exit_group` (b64 and b32): process end with exit status; processes killed by a signal are not seen | DET-079 |
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit/Laurel tampering | DET-003..007 |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill | DET-008..014 |
@@ -111,7 +112,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
-| `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): drops outbound connections of trusted system programs run as services; watches those programs ([network.md](network.md)) | DET-081 |
+| `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the tuning file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
 
 ### Rule-writing rules learned in the lab
@@ -152,8 +153,7 @@ Pinned to **Laurel v0.8.2** (minimum v0.8.1 for `exe-hash`).
 | `execve-env` | Selected environment variables (`LD_PRELOAD`, `LD_AUDIT`, `PYTHONPATH`, `SSH_CONNECTION`, ...) |
 | `label-exe` + `propagate-labels` | Role labels inherited by children (`remote_ssh`, `scheduled_task`, `software_mgmt`, ...) |
 | `unlabel-exe` | Network tools and interpreters lose the trusted `maint_script` label |
-| `filter-keys = ["fork_tracking"]` | Fork events feed the process tree but are not written |
-| `filter-sockaddr` | Drops `127.0.0.1` / `::1` network events (about 95% of network events on a busy host) |
+| `filter-keys`, `filter-sockaddr` | **Empty on a host with the enricher**: fork events and `127.0.0.1` / `::1` network events (about 95% of network events on a busy host) are written by Laurel and left out of the final log by the tuning file (`builtin-fork-tracking`, `builtin-loopback-*`, [tuning.md](tuning.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)). Without the enricher `deploy.sh` installs `["fork_tracking"]` and `["127.0.0.1", "::1"]`: fork events feed the process tree but are not written |
 | `filter-action` | `log` (to `filtered.log`) while tuning; `drop` in final state |
 | `statusreport-period`, `marker` | Heartbeat; written to **syslog**, not to the audit log |
 

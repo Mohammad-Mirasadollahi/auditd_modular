@@ -99,6 +99,7 @@ mode = "drop"                # "drop" (default) or "test" (mark, do not drop; se
 name = "backup-agent-lan"    # required, unique, [A-Za-z0-9_-]{1,64}
 eventid = [3]                # required, non-empty list of EventIDs from docs/event-ids.md
 mode = "test"                # optional, overrides the top-level mode for this rule
+keep_first_per_process = true  # optional (default false): never drop the first event of a process (below)
 [exclude.match]              # required, at least one condition; all must hold (AND)
 "EVENT.Process.Image" = { is = "/opt/backup/bin/agent" }
 "EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }
@@ -115,6 +116,10 @@ eventid = [1]
 - One inline table may hold several operators for the same field; each is a condition (AND):
   `"SYSCALL.exe" = { begins_with = "/opt/app/", ends_with = "/worker" }`.
 - A rule's `[exclude.match]` must follow its own `[[exclude]]` line (TOML: it belongs to the last array element).
+- `keep_first_per_process = true` keeps an event the rule would drop when it is the first event Laurel recorded for
+  its process: its `ID` equals `SYSCALL.PID.EVENT_ID` (lab: true for all 370 events Laurel's own
+  `keep-first-per-process` kept). Other events point to that event (`PPID.EVENT_ID`, `SPAWNED_BY.EVENT_ID`), so the
+  process tree in the SIEM keeps its anchors. Same meaning as Laurel's option of that name; it needs no memory.
 - Unknown keys, at any level, are errors: a typo (`contians`, `eventids`) is reported with the rule's name (or number)
   and the key, and syntax errors with their line; nothing unknown is ignored.
 - Rule names appear in the counters and alerts the enricher writes as `USER` records. Laurel turns ` key=value` tokens
@@ -132,7 +137,10 @@ sees in the log or the SIEM is what they write. Keys are case-sensitive: `SYSCAL
   `"SYSCALL.exe" = {...}` and `SYSCALL.exe = {...}` are equal. A nested table ends where its keys are operators.
 - **Arrays.** A path continues into each element of an array and the condition holds if it holds for **any** element:
   `PATH.name` tests every `PATH` item, `EXECVE.ARGV` every argument, `EVENT.DET` every detection,
-  `SOCKADDR.SADDR.addr` every address. Indexes (`PATH.0.name`) are not supported.
+  `SOCKADDR.SADDR.addr` every address.
+- **Index.** A number after an array picks one element, counted from 0: `SYSCALL.ARGV.0` is the first syscall
+  argument (`a0`, for example the flags of `clone`), `EXECVE.ARGV.0` the program name as typed, `PATH.0.name` the
+  first path. On an object a number is an ordinary key.
 - **Path ends at an object** (`SYSCALL`) or the field is missing: the condition is false.
 - **A key written twice in one object:** the last one counts. Laurel writes `pid` twice in its process objects
   `SYSCALL.PID` and `SYSCALL.PPID`; on the lab both values were equal in all 2 989 cases checked.
@@ -318,6 +326,7 @@ ERROR: line 6: rule 'lab test': field 'SYSCALL.exe': unknown operator 'contians'
 | a program path under `/tmp`, `/var/tmp`, `/dev/shm`, `/home`, `/run/user` | any user can put a program there |
 | a `regex` on a program path without `^` and `$` | `/opt/app/bin/x` also matches `/tmp/opt/app/bin/x.evil` |
 | a `contains`/`ends_with` on `PATH.name` | `PATH.name` can be relative to the working directory or to a directory fd; a suffix also matches the attacker's own files |
+| a drop rule on network events (3, 125) names a generic tool (shells, interpreters, `curl`, `wget`, `nc`, `socat`, `ssh`, `openssl`, `git`, ...) as the program | it can connect anywhere for anyone; the shipped trusted list refuses them (docs/network.md) |
 
 ## 12. Performance
 
@@ -380,17 +389,55 @@ some rules into `never` rules in the kernel, only where the meaning is the same:
 String operators, regular expressions, paths (`PATH.name` is a string, `-F path=` an inode) and addresses have no exact
 kernel equivalent and stay in the enricher. Phase 2 gets its own design review before any code.
 
-## 15. Relation to the other filters
+## 15. The filters of the kernel rules and Laurel, moved into this file
+
+On a host with the enricher (the default; `--all`), every exclusion the project ships is a rule of this file, so all
+of them are in one place, can be read and changed like any rule, and are counted per rule (`tuning_stats`). The
+shipped file (`auditd/tuning.example.toml`, installed as `/etc/auditd-modular/tuning.toml`) holds them, active, in a
+section of their own:
+
+| Before | Where it was | Rule in the tuning file | Same result because |
+| :--- | :--- | :--- | :--- |
+| thread creation: `clone` with `CLONE_VM` (`a0&0x100`) | kernel `never`, `11-fork-tracking.rules` | `builtin-threads`: EventID 110, `SYSCALL.SYSCALL` = `clone`, `SYSCALL.ARGV.0` (a0, hex) with bit `0x100` set | the same bit of the same argument; Laurel writes `a0` as `0x` and lowercase hex (lab) |
+| fork events, key `fork_tracking` | Laurel `filter-keys`, with `keep-first-per-process` | `builtin-fork-tracking`: EventID 110, `SYSCALL.key` = `fork_tracking`, `keep_first_per_process = true` | Laurel keeps the first event of a process; the rule keeps the event whose `ID` is its process's first (section 4) |
+| xattr changes under `/sys/fs/cgroup` | kernel `never`, `31-persistence-extended.rules` | `builtin-cgroup-xattr`: EventID 105, `PATH.name` begins with `/sys/fs/cgroup/` | the kernel's `dir=` is the path under that directory |
+| loopback addresses `127.0.0.1`, `::1` | Laurel `filter-sockaddr`, with `keep-first-per-process` | `builtin-loopback`: EventID 3 `EVENT.Network.DestinationIp`, EventID 125 `EVENT.Network.LocalIp`, `cidr` `127.0.0.1` and `::1`, `keep_first_per_process = true` | same addresses; `cidr` also matches `::ffff:127.0.0.1`, which Laurel's filter does not (section 7) |
+| trusted network programs (`auditd/network-trusted.conf`, 25 programs) | kernel `never` rules generated into `49-network-trusted.rules` | one rule per program, `builtin-net-NAME`: EventIDs 3 and 125, `SYSCALL.SYSCALL` in `connect`, `sendto`, `sendmsg`, `sendmmsg`, `socketcall`; `SYSCALL.exe` the program; `SYSCALL.AUID` = `unset`; `SYSCALL.UID` the listed user(s) | the same three conditions as the kernel rule (exactly this file, started by a service, as the listed user) and the same syscalls; snap revisions (`/snap/snapd/*/...`) are a `regex` on the revision number |
+
+What changes:
+
+- **Cost.** These events are now created by the kernel, written by auditd and Laurel and read by the enricher before
+  they are dropped. Lab: about +0.1 ms of one core per thread or fork, +0.07 ms per loopback event; the final log is
+  unchanged ([performance.md](performance.md#filters-moved-into-the-tuning-file)). On a host where that is too much, deploy it with `--no-enrich`
+  (below), or put a kernel `never` rule back for that one program.
+- **Laurel's log** (RAM, the enricher's input) holds the events the rules drop; the final log and the SIEM do not.
+- **DET-081 stays.** `auditd-modular-net-filter` now takes its list from the tuning file: every program named
+  (`is`/`in` on `SYSCALL.exe` or `EVENT.Process.Image`) in a drop rule on EventID 3 or 125 gets the watch and the
+  `link`/`linkat` rules (key `tactic_evasion_net_filter`) in `49-network-trusted.rules`, which then holds no `never`
+  rule. A replaced program file is still reported. A hardlink is reported too, though it would not be trusted any
+  more: the rule compares the path the event names, and a hardlink has another path. Programs under `/snap` are on
+  read-only images and get no watch. `deploy.sh --tuning` regenerates the file and loads the rules when it changed.
+- **Generic tools** in a network drop rule draw a warning (section 11); the old list refused them.
+- **Host additions** that used to go into `/etc/auditd-modular/network-trusted.conf` are now rules of the tuning
+  file. `deploy.sh` reports a host file that still exists.
+
+**Hosts without the enricher** (`deploy.sh --no-enrich`): nothing reads the tuning file, so the filters stay where they
+were: Laurel's `filter-keys` and `filter-sockaddr`, the kernel `never` rules (now in their own module,
+`03-kernel-filters.rules`, installed only on such hosts) and the generated `never` rules of the trusted list.
+`deploy.sh` chooses per host: with the enricher installed or being installed it empties Laurel's two filter lists in
+the installed `/etc/laurel/config.toml`, removes `03-kernel-filters.rules` and generates `49-network-trusted.rules`
+without `never` rules; otherwise the reverse. `auditd/network-trusted.conf` is still the list for those hosts;
+tests/tuning/check.py checks that it and the shipped tuning file name the same programs, users and syscalls.
+
+Layers that remain:
 
 | Layer | Configured in | Saves | Use for |
 | :--- | :--- | :--- | :--- |
-| Kernel rules: module choice, `never` rules | `deploy.sh --rules`, `rules.d/` ([operations](operations.md#4-tune)) | kernel, auditd, Laurel, enricher CPU | very high volume from one exact program and path |
-| Trusted network programs | `auditd/network-trusted.conf` ([network](network.md)) | as above, for outbound connections | system services' connections |
-| Laurel | `laurel/config.toml` `[filter]`: keys, labels, `filter-sockaddr` | Laurel's output, enricher CPU | whole keys, labelled process trees, addresses (both IPv4 forms, section 7) |
-| **Tuning file** | `/etc/auditd-modular/tuning.toml` | the log and the SIEM | everything else, with any field of the event |
+| Rule modules | `deploy.sh --rules` | everything after the kernel | whole areas a host does not need |
+| **Tuning file** | `/etc/auditd-modular/tuning.toml` | the log and the SIEM | every exclusion, with any field of the event |
 | SIEM | the SIEM | nothing upstream | views and alerts; keeps the raw data |
 
-An event missing from the log was dropped by one of these, in this order: kernel rules, Laurel, tuning file.
+An event missing from the final log was left out by a rule module not installed or by the tuning file;
 `--tuning-dry-run` and the counters show the tuning file's share.
 
 ## 16. Known limits

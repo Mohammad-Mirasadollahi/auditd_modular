@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 68)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 69)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -288,7 +288,7 @@ It copies the Rust sources, not a build: the host needs cargo to build them ([Bu
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
 | `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
-| `49-network-trusted.rules` | generated per host: trusted system programs whose connections are not recorded |
+| `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
 | `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
@@ -310,7 +310,7 @@ key to its detection, MITRE technique and sources.
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich.rs` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
 | `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling (`deploy.sh --capacity`) |
-| `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
+| `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the tuning file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events (`deploy.sh --procwatch`) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |

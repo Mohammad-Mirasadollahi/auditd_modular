@@ -104,6 +104,7 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 61 | command-line enricher (`deploy.sh --enrich`; skipped when not installed): `PPID.ARGV` from an exec and from `/proc`, `SPAWNED_BY.ARGV` |
 | 67 | 20: watch on `/etc/auditd-modular/` (DET-007) |
 | 68 | tuning file in the running enricher: test mode marks `EVENT.TuningTest`, drop leaves the event out of the final log (it stays in Laurel's), other events untouched; the operator's file is put back |
+| 69 | filters moved into the tuning file: threads, forks, loopback (also `::ffff:127.0.0.1`), cgroupfs xattrs reach Laurel's log and are left out of the final log; a control address and a `/sys/fs/cgroup/../..` path are kept |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
@@ -148,8 +149,10 @@ Summaries cover UTC hours; `complete = false` means that hour started before the
 Measure with no interactive monitoring running: SSH clients with a remote-monitoring bar (for example MobaXterm) run
 `head`, `tail`, `df`, `who` and `sleep` every second in the session, about 500 `tactic_execution` events per minute
 (found in the lab). Turn that feature off rather than filtering it.
-Tune with Laurel labels and filters first; use `never` rules only for exact `exe` + path combinations, placed before
-the rule they exclude.
+On a host with the enricher, every exclusion is a rule of the tuning file (below), including the filters this
+project ships (forks, threads, cgroup xattrs, loopback, trusted network programs: rules named `builtin-*`). A kernel
+`never` rule saves more CPU; use one only for very high volume from an exact `exe` + path, placed before the rule it
+excludes. Without the enricher, use Laurel labels and filters.
 
 For everything else, the tuning file `/etc/auditd-modular/tuning.toml` ([tuning.md](tuning.md)) drops events from
 the final log by any field of the event, after enrichment:
@@ -210,6 +213,10 @@ host goes above its ceiling: `/var/log/auditd-modular/capacity.log`, the journal
 raise it: [performance.md](performance.md#knowing-when-a-host-goes-above-its-ceiling).
 
 ### Network trusted list
+With the enricher, the trusted programs are `builtin-net-*` rules of the tuning file; add this host's own (a UDP log
+shipper, a DNS/NTP server this host runs, a monitoring agent) as rules there, with the same three conditions, and run
+`deploy.sh --tuning --apply`: it also writes the DET-081 watches of those programs into `49-network-trusted.rules`.
+Without the enricher:
 `deploy.sh --net-filter` (part of `--all`) writes `/etc/audit/rules.d/49-network-trusted.rules` from
 `auditd/network-trusted.conf` and `/etc/auditd-modular/network-trusted.conf` (this host's additions: a UDP log
 shipper, a DNS/NTP server this host runs, a monitoring agent). Format: `path user(s) reason`. Run it again after

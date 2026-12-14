@@ -44,14 +44,22 @@ Listening sockets are EventID 125 (`bind`, DET-030, now also 32-bit and `socketc
 | Whether a non-blocking connection succeeded | decided after the call returns. |
 | DNS names | audit sees the connection to the DNS server, not the question (Sysmon 22; planned separately). |
 | I/O submitted through io_uring | not a system call; only `io_uring_setup` is recorded (EventID 124, DET-009). |
-| Loopback (`127.0.0.0/8`, `::1`) is **kept** | audit cannot filter by destination address, and local tunnels and proxies (SSH `-L`, chisel) use loopback. Filter it in the SIEM if needed. |
+| Loopback `127.0.0.1` and `::1` are left out | audit cannot filter by destination address: the tuning file does it (`builtin-loopback-connect`, `builtin-loopback-bind`, also for `::ffff:127.0.0.1`), or Laurel's `filter-sockaddr` without the enricher. The first event of each process is kept. The rest of `127.0.0.0/8` is kept; local tunnels and proxies (SSH `-L`, chisel) use loopback, so remove those rules where that matters. |
 
 ## The trusted list
-File: [auditd/network-trusted.conf](../auditd/network-trusted.conf) (shipped) and
+**On a host with the enricher** (the default) the trusted programs are rules of the tuning file,
+`builtin-net-NAME` in `/etc/auditd-modular/tuning.toml` ([tuning.md](tuning.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)),
+with the same three conditions as below (`SYSCALL.exe`, `SYSCALL.AUID` = `unset`, `SYSCALL.UID`) and the same
+syscalls. Add a host's own programs there. `auditd-modular-net-filter --tuning` then writes only the DET-081 watches
+of the programs those rules name into `49-network-trusted.rules`.
+
+**On a host without the enricher** (`deploy.sh --no-enrich`): file
+[auditd/network-trusted.conf](../auditd/network-trusted.conf) (shipped) and
 `/etc/auditd-modular/network-trusted.conf` (this host's additions, same format). `auditd-modular-net-filter` (`rust/src/bin/net-filter.rs`) turns
 them into `/etc/audit/rules.d/49-network-trusted.rules` (`deploy.sh --net-filter`, part of `--all`; re-run after
 installing or upgrading a listed program, for example after a snap refresh). The file sorts before
 `50-network-c2.rules`, and audit uses the first matching rule (auditctl(8)), so these `never` rules win.
+tests/tuning/check.py checks that the shipped tuning file and this list name the same programs, users and syscalls.
 
 A connection is filtered only when **all three** hold:
 

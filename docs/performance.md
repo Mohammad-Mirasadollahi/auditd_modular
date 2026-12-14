@@ -374,6 +374,30 @@ the challenge also counting events auditd dropped for Laurel):
 5. Laurel (v0.8.2, not part of this project): its process table and caches grow while thousands of processes
    start; open.
 
+### Filters moved into the tuning file
+With the enricher, the filters that dropped events in the kernel (threads, cgroupfs xattrs, trusted network
+programs) and in Laurel (fork events, loopback) are rules of the tuning file
+([tuning.md](tuning.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)): the events are now
+created, written by Laurel and read by the enricher before they are dropped. Lab, 2 vCPU, 2026-12-14, CPU of auditd +
+Laurel + enricher per operation, 5 000 operations each, same host and script before and after:
+
+| Operation | Before (kernel / Laurel filter) | After (tuning file) | Laurel's log (RAM) | Final log |
+| :--- | ---: | ---: | ---: | :--- |
+| thread creation (`clone` with `CLONE_VM`) | 2 µs | 110 µs | +996 bytes | unchanged (0) |
+| fork + exit of the child | 404 µs | 512 µs | +1 012 bytes | unchanged (the exit event) |
+| UDP datagram to `127.0.0.1` | 260 µs | 330 µs | +≈ 1 kB | unchanged (0) |
+
+So about **+0.1 ms of one core per thread or fork** and **+0.07 ms per loopback event**: at 100 program starts/s
+(one fork each) +1% of a core; a runtime that creates 1 000 threads/s with `clone` (Go; glibc uses `clone3`, which is
+not audited) +11%; a host with 1 000 loopback connections/s (local database or proxy; Laurel's filter dropped about
+95% of network events on a busy host) +7%. Where that is too much, deploy the host with `--no-enrich` (old filters)
+or put a kernel `never` rule back for that program. Laurel also keeps more in its state: right after the challenge
+load (`#done` 127 349) a restart of Laurel (`SIGHUP` to auditd) took 6 s to write and read its state, against
+0.25 s at rest; events of that time are queued by auditd and arrive late, not lost (lab, acceptance test 10). The
+challenge suite stays within budget after the move
+(29 pass, 0 fail; rest 0.48% of one core, budget 0.5%; enricher per network event of a forked child 77 -> 119 µs,
+budget 300).
+
 ## Run it
 ```sh
 python3 tests/perf/stress.py --list                         # scenarios and modules
