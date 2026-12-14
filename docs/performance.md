@@ -393,7 +393,13 @@ not audited) +11%; a host with 1 000 loopback connections/s (local database or p
 95% of network events on a busy host) +7%. Where that is too much, deploy the host with `--no-enrich` (old filters)
 or put a kernel `never` rule back for that program. Laurel also keeps more in its state: right after the challenge
 load (`#done` 127 349) a restart of Laurel (`SIGHUP` to auditd) took 6 s to write and read its state, against
-0.25 s at rest; events of that time are queued by auditd and arrive late, not lost (lab, acceptance test 10). The
+0.25 s at rest; events of that time are queued by auditd and arrive late, not lost (lab, acceptance test 10).
+SIGKILL storm (challenge item `kills`, as fast as it goes), each run after an auditd restart, 3 runs each: with the
+filters in the config file 7 400 to 30 000 kills per run, every one recorded, auditd's queue to Laurel full in 2
+runs; with Laurel's old `filter-keys = ["fork_tracking"]` about 3 200 kills per run, 11 to 21 not recorded in every
+run, the queue full in all 3. So at that rate the plugin queue fills with either setting; the move does not add to it.
+(The challenge counted those drops as 0 once auditd had stopped logging them: it now also reads auditd's state
+report, see `plugin_drops` in tests/perf/stress.py.) The
 challenge suite stays within budget after the move
 (29 pass, 0 fail; rest 0.48% of one core, budget 0.5%; enricher per network event of a forked child 77 -> 119 µs,
 budget 300).

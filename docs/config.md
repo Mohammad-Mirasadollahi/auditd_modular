@@ -256,7 +256,7 @@ again before dropping (both, so a future code path cannot skip the check):
 | Situation | Behaviour |
 | :--- | :--- |
 | Start, valid file | rules active; `INFO config_loaded` |
-| Start, invalid file | **runs without rules** (drops nothing: more events, never fewer) and writes `ALERT config_invalid`; never refuses to start (a stopped enricher would stop the whole log) |
+| Start, invalid file | **runs without rules** (drops nothing: more events, never fewer) and writes `ALERT config_invalid`; never refuses to start (a stopped enricher would stop the whole log). The builtin-* rules stop too, so forks, threads and loopback events reach the SIEM until the file is fixed (lab: 20 forks gave 81 events in the final log, 0 with the file valid) |
 | Reload (`systemctl reload auditd-modular-enrich`, i.e. `SIGHUP`), valid file | counters of the old rules written, new rules swapped in between two lines |
 | Reload, invalid file | **old rules stay**; `ALERT config_invalid` |
 | File deleted, then reload | no rules (as a missing file at start) |
