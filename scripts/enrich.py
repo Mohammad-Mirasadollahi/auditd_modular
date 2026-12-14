@@ -14,6 +14,8 @@ ParentCommandLine (and, for non-exec events, the acting process's own CommandLin
   ...ARGV_SOURCE = "proc"              only when the value was read from /proc instead of a logged exec
   EVENT {EventID, EventName, DET, MITRE}  Sysmon-style event type, written right after ID on every event
                                        (docs/event-ids.md is the specification; the tables below follow it)
+  EVENT.Process, EVENT.Network         for EventIDs 3 and 125 only: the process that made the connection and
+                                       the address, flat, with Sysmon's field names (docs/event-ids.md)
 
 How an event ID is resolved:
   1. Laurel sets PID/PPID/SPAWNED_BY.EVENT_ID to the event in which that process was last exec'd (lab-observed,
@@ -21,7 +23,7 @@ How an event ID is resolved:
      Every successful execve is logged (rules.d/10-process-tree.rules), so the ID is usually an exec event
      already read: its EXECVE.ARGV is the answer.
   2. A process that forked without exec (shell subshells, $(...)) or started before Laurel has an ID that is
-     not an exec event. If the event is recent (default: < 10 s old) and the process is still alive, its
+     not an exec event, or no ID but a START_TIME (keyed "start:<START_TIME>:<pid>"). If the event is recent (default: < 10 s old) and the process is still alive, its
      /proc/<pid>/cmdline is read (proc(5)); a forked child inherits its parent's command line. For SPAWNED_BY
      the comm in /proc/<pid>/comm must match the logged comm (guards against pid reuse).
   3. Otherwise no ARGV is added.
@@ -372,6 +374,57 @@ def read_proc(pid, comm=None):
     return [a.decode("utf-8", "backslashreplace") for a in raw.rstrip(b"\0").split(b"\0")]
 
 
+NET_EVENTS = {3: ("outbound", "Destination"), 125: ("listen", "Local")}
+NET_SYSCALLS = {b"connect", b"bind", b"sendto", b"sendmsg", b"sendmmsg", b"socketcall"}
+
+
+def process_fields(ev, sc):
+    """EVENT.Process of a network event (docs/event-ids.md, "Process and network fields")."""
+    d = lambda o: o if isinstance(o, dict) else {}
+    pid, ppid, sb = d(sc.get("PID")), d(sc.get("PPID")), d(sc.get("SPAWNED_BY"))
+    p = {"ProcessId": sc.get("pid")}
+    if pid.get("EVENT_ID"):
+        p["ProcessGuid"] = pid["EVENT_ID"]
+    elif pid.get("START_TIME"):
+        p["ProcessStartTime"] = pid["START_TIME"]
+    if sc.get("exe") is not None:
+        p["Image"] = sc["exe"]
+    pt = d(ev.get("PROCTITLE")).get("ARGV")
+    if isinstance(pid.get("ARGV"), list):
+        p["CommandLine"], p["CommandLineSource"] = " ".join(pid["ARGV"]), pid.get("ARGV_SOURCE", "exec")
+    elif isinstance(pt, list):
+        p["CommandLine"], p["CommandLineSource"] = " ".join(pt), "proctitle"
+    if isinstance(sc.get("EXE_HASH"), str):
+        p["Hashes"] = "SHA256=" + sc["EXE_HASH"]
+    for k, f in (("User", "UID"), ("LoginUser", "AUID")):
+        if isinstance(sc.get(f), str):
+            p[k] = sc[f]
+    if pid.get("systemd_service"):
+        p["Service"] = pid["systemd_service"]
+    p["ParentProcessId"] = sc.get("ppid")
+    if ppid.get("EVENT_ID"):
+        p["ParentProcessGuid"] = ppid["EVENT_ID"]
+    if sb.get("pid") is not None and sb.get("pid") == sc.get("ppid") and sb.get("exe") is not None:
+        p["ParentImage"] = sb["exe"]
+    if isinstance(ppid.get("ARGV_STR"), str):
+        p["ParentCommandLine"] = ppid["ARGV_STR"]
+    return p
+
+
+def network_fields(ev, sc, eid):
+    direction, side = NET_EVENTS[eid]
+    n = {"Direction": direction, "Syscall": sc.get("SYSCALL")}
+    for s in ev.get("SOCKADDR") or []:
+        sa = s.get("SADDR") if isinstance(s, dict) else None
+        if isinstance(sa, dict) and "addr" in sa:
+            n["Family"] = sa.get("saddr_fam")
+            n[side + "Ip"] = sa["addr"]
+            if "port" in sa:
+                n[side + "Port"] = sa["port"]
+            break
+    return n
+
+
 class Enricher:
     def __init__(self, args):
         self.a = args
@@ -432,6 +485,8 @@ class Enricher:
         # Without special records the result depends only on syscall, key and (open/mknod) one argument:
         # computed once per combination
         keyb, argsb, name = f.group(1), f.group(2), f.group(3)
+        if name in NET_SYSCALLS:
+            return SLOW  # EVENT.Process/Network need the parsed event; these events are few
         kind = SYSCALL_IDS.get(name.decode())
         pos = (OPEN_FLAGS_ARG.get(name.decode()) if kind == "open" else
                MKNOD_MODE_ARG.get(name.decode()) if kind == "mknod" else None)
@@ -502,7 +557,7 @@ class Enricher:
             self.stats["hit_SPAWNED_BY" if res else "miss_SPAWNED_BY"] += 1
             if res:
                 inserts.append((sb.end() - 1, self.fragment(res)))
-        if pd is not None and not is_exec and pd.group(1).decode() != eid:
+        if pd is not None and not is_exec:  # PID.EVENT_ID == ID: forked process, see enrich()
             res = self.lookup(pd.group(1).decode(), num(RE_PIDNUM), comm_of_syscall, recent)
             self.stats["hit_PID" if res else "miss_PID"] += 1
             if res:
@@ -542,13 +597,20 @@ class Enricher:
             ("PID", sc.get("pid"), sc.get("comm")),
         ):
             o = sc.get(field)
-            if not isinstance(o, dict) or "EVENT_ID" not in o or "ARGV" in o:
+            if not isinstance(o, dict) or "ARGV" in o:
                 continue
-            ref = o["EVENT_ID"]
+            if "EVENT_ID" in o:
+                ref = o["EVENT_ID"]
+            elif "START_TIME" in o and pid is not None:
+                ref = "start:%s:%s" % (o["START_TIME"], pid)  # started before Laurel: no event to point to
+            else:
+                continue
             if field == "SPAWNED_BY" and same:
                 continue  # already in PPID.ARGV
-            if field == "PID" and (is_exec or ref == eid):
+            if field == "PID" and is_exec:
                 continue  # an exec event's own command line is EXECVE.ARGV
+            # PID.EVENT_ID == ID (lab): the first event of a process that never executed a program (forked); it is
+            # not an exec event, so the cache misses and /proc is read
             res = self.lookup(ref, pid, comm, recent)
             if res is None:
                 self.stats["miss_" + field] += 1
@@ -559,6 +621,10 @@ class Enricher:
             if src != "exec":
                 o["ARGV_SOURCE"] = src
             self.stats["hit_" + field] += 1
+        evo = ev.get("EVENT")
+        if isinstance(evo, dict) and evo.get("EventID") in NET_EVENTS:
+            evo["Process"] = process_fields(ev, sc)
+            evo["Network"] = network_fields(ev, sc, evo["EventID"])
         return True
 
 

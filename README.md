@@ -148,6 +148,10 @@ as in Sysmon; Linux-only events have their own numbers from 100; 0 means not cla
 | 6 | DriverLoad (kernel module) | 140 / 141 / 142 | integrity check / capacity warning / process watcher status |
 | 9, 10, 11, 17, 26 | RawAccessRead, ProcessAccess, FileCreate, PipeCreated, FileDeleteDetected | 0 | Other |
 
+Network events (3, 125) also carry `EVENT.Process` (`Image`, `ProcessId`, `ProcessGuid`, `CommandLine`, `User`,
+parent) and `EVENT.Network` (`DestinationIp`, `DestinationPort`), so the process behind every connection is named
+in the event itself.
+
 Full list, how each number is chosen and the differences from Sysmon: [docs/event-ids.md](docs/event-ids.md).
 
 #### Capacity of each host (`--capacity`, `--ceiling N`)

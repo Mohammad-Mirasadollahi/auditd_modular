@@ -23,7 +23,12 @@ Why the extra calls: without them a program can send data without a `connect`. L
   `connect`, and **neither** was recorded.
 - After: both 32-bit calls are recorded (lab, acceptance test 66).
 
-The event: `SYSCALL` (who: `exe`, `pid`, `uid`, `auid`, `PID.EVENT_ID` = its exec event, `PPID` and parent command
+Which process made the connection is in `EVENT.Process`, flat, with Sysmon's names (`Image`, `ProcessId`,
+`ProcessGuid`, `CommandLine`, `User`, `LoginUser`, `Hashes`, `Parent*`), and the address in `EVENT.Network`
+(`DestinationIp`, `DestinationPort`): [event-ids.md](event-ids.md#process-and-network-fields-eventids-3-and-125).
+The command line is found also for a process that started before Laurel or forked without executing a program
+(`CommandLineSource` = `proc`; lab, acceptance test 66). The original records stay:
+`SYSCALL` (who: `exe`, `pid`, `uid`, `auid`, `PID.EVENT_ID` = its exec event, `PPID` and parent command
 line from the enricher) and `SOCKADDR.SADDR` (where: `addr`, `port`, `saddr_fam`). `success`/`exit` are the call's
 result; a non-blocking `connect` returns `EINPROGRESS` (-115) and is still recorded, so `success=no` does not mean
 "no connection".

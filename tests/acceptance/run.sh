@@ -518,6 +518,11 @@ t66() { elog=/var/log/auditd-modular/audit.log; m=/usr/lib/apt/methods/http
         es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test66.json"; d=$(mktemp -d /var/tmp/acc66.XXXXXX); chmod 755 "$d"
         curl -s -m 1 "http://192.0.2.20/$TAG" >/dev/null
         python3 -I -c "import socket; socket.socket(2, 2).sendto(b'$TAG', ('192.0.2.21', 53))"
+        python3 -I -c "
+import os, socket, time
+if os.fork() == 0:  # a forked child that never executes a program: identified through /proc
+    time.sleep(0.5); socket.socket(2, 2).sendto(b'$TAG', ('192.0.2.26', 53)); time.sleep(2); os._exit(0)
+os.wait()" &
         b32=no
         if command -v as >/dev/null && command -v ld >/dev/null; then
           cat > "$d/c32.s" <<'ASM'
@@ -582,6 +587,18 @@ def is3(a, sc_names, arch=None):
     return bool(hits)
 res(is3("192.0.2.20", ("connect",)), "connect from a session: EventID 3, DET-029")
 res(is3("192.0.2.21", ("sendto",)), "UDP sendto without connect: EventID 3")
+def proc(a):
+    for ev, sc, ln in net.get(a, []):
+        return ev.get("Process", {}), ev.get("Network", {}), sc
+    return {}, {}, {}
+p, n, sc = proc("192.0.2.20")
+res(p.get("Image") == sc.get("exe") and "192.0.2.20/" in p.get("CommandLine", "") and p.get("CommandLineSource") == "exec"
+    and p.get("ProcessGuid") == (sc.get("PID") or {}).get("EVENT_ID") and p.get("ProcessId") == sc.get("pid")
+    and p.get("ParentCommandLine") and n.get("Direction") == "outbound" and n.get("DestinationIp") == "192.0.2.20"
+    and n.get("DestinationPort") == 80, "EVENT.Process names the process (Image, CommandLine, ProcessGuid, parent), EVENT.Network the address")
+p, n, sc = proc("192.0.2.26")
+res("192.0.2.26" in p.get("CommandLine", "") and p.get("ProcessId") == sc.get("pid"),
+    "forked child without exec: EVENT.Process.CommandLine found (%s)" % p.get("CommandLineSource"))
 res(is3("192.0.2.22", ("socketcall",), "i386"), "32-bit program, socketcall connect: EventID 3", b32 != "yes")
 res(is3("192.0.2.22", ("connect",), "i386"), "32-bit program, connect: EventID 3", b32 != "yes")
 t = trusted != "yes"
@@ -591,7 +608,7 @@ res(is3("192.0.2.25", ("connect",)), "copy of the trusted program as a service: 
 res(bool(links) and links[0][0].get("EventID") == 101 and "DET-081" in links[0][0].get("DET", []),
     "hardlink of the trusted program from a service: EventID 101, DET-081", t)
 sys.exit(fail)' "$CAP/EVENT-test66.json" "$b32" "$trusted"
-        r=$?; n=2; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
+        r=$?; n=4; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
         PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}

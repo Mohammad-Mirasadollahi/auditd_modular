@@ -14,9 +14,43 @@ what the event is, like Sysmon's `EventID`:
 | `EVENT.DET` | list of strings | The detection(s) in [detection-registry.md](detection-registry.md) that recorded the event. Absent when no detection applies. |
 | `EVENT.MITRE` | list of strings | MITRE ATT&CK techniques of those detections (as in the registry). Absent when none. |
 
-`EVENT` is written right after `ID`, so it is the second field of every line. Lines that are not audit events
+`EVENT` is written right after `ID`, so it is the second field of every line. EventIDs 3 and 125 also carry
+`EVENT.Process` and `EVENT.Network` (next section). Lines that are not audit events
 (no `ID`) are copied unchanged. It is added by the command-line
 enricher only (`deploy.sh --enrich`); Laurel's own log (`/var/log/laurel/audit.log`) does not have it.
+
+## Process and network fields (EventIDs 3 and 125)
+A connection must name the process that made it without searching other events. For EventID 3 (`NetworkConnect`)
+and 125 (`NetworkBind`) the enricher adds two flat objects to `EVENT`, with Sysmon's field names:
+
+```json
+"EVENT":{"EventID":3,"EventName":"NetworkConnect","DET":["DET-029"],"MITRE":["T1071"],
+ "Process":{"ProcessId":57594,"ProcessGuid":"1797259327.075:109946","Image":"/usr/bin/curl",
+            "CommandLine":"curl -s http://192.0.2.20/","CommandLineSource":"exec","Hashes":"SHA256=b618fe7f...",
+            "User":"root","LoginUser":"root","ParentProcessId":54333,"ParentProcessGuid":"1797258946.647:98077",
+            "ParentImage":"/usr/bin/dash","ParentCommandLine":"sh run.sh"},
+ "Network":{"Direction":"outbound","Syscall":"connect","Family":"inet","DestinationIp":"192.0.2.20","DestinationPort":80}}
+```
+
+| Field | From | Absent when |
+| :--- | :--- | :--- |
+| `Process.ProcessId` | `SYSCALL.pid` (thread group ID) | never |
+| `Process.ProcessGuid` | `SYSCALL.PID.EVENT_ID`: the `ID` of the process's exec event (EventID 1), as Sysmon's ProcessGuid joins events of one process | the process started before Laurel (then `ProcessStartTime` = `SYSCALL.PID.START_TIME`) |
+| `Process.Image` | `SYSCALL.exe`, the executable the kernel ran (not a name the process chose) | never |
+| `Process.CommandLine`, `CommandLineSource` | `exec`: its logged exec event; `proc`: `/proc/<pid>/cmdline` while it runs (a process started before Laurel, or forked without exec); `proctitle`: the event's own `PROCTITLE`, which the kernel cuts at 128 bytes (lab) | none of the three is available |
+| `Process.Hashes` | `SHA256=` + Laurel's `EXE_HASH` | the file is larger than `exe-hash-size-limit` (10 MB), or was gone or not readable when Laurel hashed it |
+| `Process.User`, `LoginUser` | `SYSCALL.UID`, `SYSCALL.AUID` (names from Laurel; `LoginUser` is the user who logged in, kept across `sudo`/`su`) | Laurel could not translate them |
+| `Process.Service` | `SYSCALL.PID.systemd_service` | not a systemd service, or Laurel did not add it |
+| `Process.ParentProcessId`, `ParentProcessGuid`, `ParentCommandLine` | `SYSCALL.ppid`, `SYSCALL.PPID.EVENT_ID`, `SYSCALL.PPID.ARGV_STR` | as for the process |
+| `Process.ParentImage` | `SYSCALL.SPAWNED_BY.exe` when `SPAWNED_BY` is the parent (`pid` = `ppid`) | otherwise |
+| `Network.Direction` | `outbound` (3) or `listen` (125) | never |
+| `Network.Syscall` | the system call (`connect`, `sendto`, `socketcall`, `bind`, ...) | never |
+| `Network.Family` | `SOCKADDR.SADDR.saddr_fam` (`inet`, `inet6`) | no address in the event |
+| `Network.DestinationIp`, `DestinationPort` (3); `LocalIp`, `LocalPort` (125) | `SOCKADDR.SADDR.addr`, `.port` | no address in the event |
+
+Not available from audit (see [network.md](network.md)): the source port, the protocol (audit does not record the
+socket type; `sendto`/`sendmsg`/`sendmmsg` with an address are almost always UDP) and the peer of an inbound
+connection. The original records stay unchanged next to `EVENT`.
 
 ## Numbering rules
 1. **1–29: same number and same meaning as Sysmon.** A Sysmon number is used only where the Linux event records
@@ -320,6 +354,9 @@ Ways around it, and what records them:
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
 1.5× the CPU of the version without it (2.54 s instead of 1.71 s for 129 707 events), ≈ 6 µs per event.
+Events with `EVENT.Process`/`EVENT.Network` (3, 125) are parsed instead of patched: ≈ 0.1 ms each (lab, offline:
++0.91 s for 9 735 network events), so ≈ 1 % of a core at 100 connections/s. Same result either way (0 differences on
+42 682 events).
 
 ## Limits
 - `EVENT` exists only in the enricher's log. A host without the enricher has no EventID.
