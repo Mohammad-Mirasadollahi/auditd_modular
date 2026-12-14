@@ -41,7 +41,7 @@ RHEL/Rocky/Alma 9+ (`ldd --version`).
 
 ```sh
 cd /tmp
-V=1.0.0
+V=1.0.1
 curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/auditd-modular-$V-x86_64-linux.tar.gz
 curl -fsSLO https://github.com/Mohammad-Mirasadollahi/auditd_modular/releases/download/v$V/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS

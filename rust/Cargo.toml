@@ -1,6 +1,6 @@
 [package]
 name = "auditd-modular"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Auditd-Modular host daemons: enricher, process watcher, capacity monitor, network filter generator"
 license = "Apache-2.0"
