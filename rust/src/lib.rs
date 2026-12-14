@@ -1,5 +1,5 @@
 //! Shared helpers of the Auditd-Modular daemons: the kernel audit netlink socket (status and USER records),
-//! signal flags and local time formatting.
+//! signal flags, local time formatting and Laurel's text encoding.
 //!
 //! Sources: linux/audit.h (AUDIT_GET, AUDIT_USER, struct audit_status)
 //!          https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h
@@ -140,6 +140,63 @@ pub fn install_signals() {
     }
 }
 
+/// Text as Laurel v0.8.2 writes the strings it decodes (exe, comm, cwd, path names, ARGV, PROCTITLE): `%` as
+/// `%25`, `+` as `%2b`, control characters (below 0x20, and 0x7f) and bytes that are not valid UTF-8 as `%xx`
+/// (two lowercase hex digits); everything else, valid non-ASCII UTF-8 included, unchanged (lab, docs/tuning.md
+/// section 6).
+pub fn laurel_encode(raw: &[u8]) -> String {
+    fn push(out: &mut String, s: &str) {
+        for c in s.chars() {
+            match c {
+                '%' => out.push_str("%25"),
+                '+' => out.push_str("%2b"),
+                c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("%{:02x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                push(&mut out, s);
+                return out;
+            }
+            Err(e) => {
+                let (ok, bad) = rest.split_at(e.valid_up_to());
+                push(&mut out, std::str::from_utf8(ok).unwrap());
+                let n = e.error_len().unwrap_or(bad.len());
+                for b in &bad[..n] {
+                    out.push_str(&format!("%{:02x}", b));
+                }
+                rest = &bad[n..];
+            }
+        }
+    }
+}
+
+/// The bytes behind a string Laurel encoded (inverse of `laurel_encode`; a `%` not followed by two hex digits
+/// stays as it is).
+pub fn laurel_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
 /// The signal that asked us to stop, or 0.
 pub fn stop_signal() -> i32 {
     SIGNAL.load(Ordering::SeqCst)
@@ -164,4 +221,28 @@ pub fn now_s() -> f64 {
 pub fn sleep_s(s: f64) {
     let ts = libc::timespec { tv_sec: s as libc::time_t, tv_nsec: ((s.fract()) * 1e9) as libc::c_long };
     unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_like_laurel() {
+        // lab: Laurel v0.8.2 output for the same bytes (docs/tuning.md section 6)
+        assert_eq!(laurel_encode(b"tail -n +5 %x"), "tail -n %2b5 %25x");
+        assert_eq!(laurel_encode(b"a\x7fb\tc\x00d"), "a%7fb%09c%00d");
+        assert_eq!(laurel_encode(b"x\xff\x01y"), "x%ff%01y");
+        assert_eq!(laurel_encode("caf\u{e9} \u{a0}".as_bytes()), "caf\u{e9} \u{a0}");
+        assert_eq!(laurel_encode(b"g\xc3h"), "g%c3h");
+    }
+
+    #[test]
+    fn decode_inverts_encode() {
+        for raw in [&b"g++"[..], b"100%", b"a\tb\xff", b"plain"] {
+            assert_eq!(laurel_decode(&laurel_encode(raw)), raw);
+        }
+        assert_eq!(laurel_decode("50%"), b"50%");
+        assert_eq!(laurel_decode("%zz"), b"%zz");
+    }
 }

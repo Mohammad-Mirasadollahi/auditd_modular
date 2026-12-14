@@ -40,7 +40,7 @@
 //!          proc(5) /proc/pid/cmdline, /proc/pid/comm https://man7.org/linux/man-pages/man5/proc.5.html
 //!          Sysmon Event ID 1 ParentCommandLine https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
 
-use auditd_modular::{audit_user, install_signals, now_s, sleep_s, stop_signal};
+use auditd_modular::{audit_user, install_signals, laurel_decode, laurel_encode, now_s, sleep_s, stop_signal};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -211,29 +211,6 @@ fn hex_arg(v: Option<&Value>) -> Option<i128> {
     }
     let n = i128::from_str_radix(&s.replace('_', ""), 16).ok()?;
     Some(if neg { -n } else { n })
-}
-
-/// bytes.decode("utf-8", "backslashreplace")
-fn decode_backslash(raw: &[u8]) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
-    loop {
-        match std::str::from_utf8(rest) {
-            Ok(s) => {
-                out.push_str(s);
-                return out;
-            }
-            Err(e) => {
-                let (ok, bad) = rest.split_at(e.valid_up_to());
-                out.push_str(std::str::from_utf8(ok).unwrap());
-                let n = e.error_len().unwrap_or(bad.len());
-                for b in &bad[..n] {
-                    out.push_str(&format!("\\x{:02x}", b));
-                }
-                rest = &bad[n..];
-            }
-        }
-    }
 }
 
 // ------------------------------------------------------------------ EventID tables (rust/tables.json)
@@ -669,9 +646,10 @@ fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
         while raw.last() == Some(&b'\n') {
             raw.pop();
         }
-        // comm is at most 15 bytes (TASK_COMM_LEN 16); Laurel logs the same kernel value
-        let want: String = c.chars().take(15).collect();
-        if String::from_utf8_lossy(&raw) != want {
+        // comm is at most 15 bytes (TASK_COMM_LEN 16); Laurel logs the same kernel value in its encoding
+        // (g++ as g%2b%2b, docs/tuning.md section 17): compare the bytes behind it
+        let want = laurel_decode(c);
+        if raw[..] != want[..want.len().min(15)] {
             return None;
         }
     }
@@ -682,7 +660,8 @@ fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
     while raw.last() == Some(&0) {
         raw.pop();
     }
-    Some(raw.split(|&b| b == 0).map(decode_backslash).collect())
+    // written as Laurel writes the command lines it logs, so a command line looks the same from both sources
+    Some(raw.split(|&b| b == 0).map(laurel_encode).collect())
 }
 
 fn event_time(eid: &str) -> f64 {
