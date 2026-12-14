@@ -1,7 +1,8 @@
 # Tuning file (design)
 
-**Status: design, not implemented yet** (accepted 2026-12-14). The implementation follows this document; a change of
-behaviour changes this document first. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
+**Status: implemented** (not in a release yet; design accepted 2026-12-14). The code follows this document
+(rust/src/tuning.rs, rust/src/bin/enrich.rs); a change of behaviour changes this document first. Tests:
+tests/tuning/check.py and acceptance tests #67 and #68. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
 no source states are marked "inferred".
 
 One file, `/etc/auditd-modular/tuning.toml`, in which an operator lists the events to drop from the final log, the
@@ -76,8 +77,9 @@ Events dropped earlier (kernel rules, Laurel's filters) never reach the enricher
 | :--- | :--- |
 | Path | `/etc/auditd-modular/tuning.toml` (outside the repository: an upgrade never overwrites it) |
 | Owner, mode | `root:_laurel`, `0640` (the enricher runs as `_laurel` with `ProtectSystem=strict`: it can read `/etc`, not write) |
-| Missing file | no filtering, normal operation; `INFO tuning_none` once at start |
-| Format | [TOML v1.0.0](https://toml.io/en/v1.0.0), UTF-8; a leading BOM and CRLF line ends are accepted (files edited on Windows) |
+| Missing file | no filtering, normal operation; one line in the journal (`no tuning file ...`) |
+| Empty file, or only comments | valid, no rules; any other content needs `version = 1` |
+| Format | [TOML v1.0.0](https://toml.io/en/v1.0.0), UTF-8 (read with the `toml` crate, which also accepts TOML 1.1); a leading BOM and CRLF line ends are accepted (files edited on Windows) |
 | Size limits | file ≤ 1 MiB, ≤ 1 000 rules, ≤ 32 conditions per rule, value ≤ 4 096 bytes, each regex ≤ 1 MiB compiled |
 | Example | `auditd/tuning.example.toml` in the repository; `deploy.sh --tuning` copies it only when the file does not exist |
 
@@ -201,7 +203,7 @@ All comparisons are case-sensitive and byte-exact on the value as defined in sec
 | `ends_with` | string | a string that ends with the value | |
 | `contains` | string | a string that contains the value | |
 | `regex` | string | a string the expression matches | [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax): linear time, no look-around or back-references; unanchored unless `^`/`$` are used; compiled at load |
-| `cidr` | IPv4/IPv6 network or address | an IP address inside it | an IPv4 network also matches the IPv4-mapped IPv6 form (`::ffff:a.b.c.d`, [RFC 4291 §2.5.5.2](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2)); not an address → false |
+| `cidr` | IPv4/IPv6 network or address, or a list of them | an IP address inside one of them | an IPv4 network also matches the IPv4-mapped IPv6 form (`::ffff:a.b.c.d`, [RFC 4291 §2.5.5.2](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2)); not an address → false |
 | `lt`, `le`, `gt`, `ge` | number | a number (JSON number) <, ≤, >, ≥ the value | strings are never compared as numbers |
 
 The IPv4-mapped rule matters: a program using an IPv6 socket sends to `192.0.2.77` as `::ffff:192.0.2.77`, and that is
@@ -226,13 +228,19 @@ again before dropping (both, so a future code path cannot skip the check):
 - **drop:** a matching event is not written.
 - **test:** a matching event is written with one more field, `EVENT.TuningTest` = the rule's name (the first rule that
   matched, in file order). Nothing else in the event changes. Use it for a new rule, then switch the rule to `drop`.
-- **Counters:** per rule, events dropped (or marked). Once an hour, and before a reload or stop, the enricher writes
-  `auditd-modular-enrich INFO tuning_stats total=N rules=NAME:N,NAME:N` (only rules with N > 0) as a `USER` record
-  (EventID 143): the SIEM can alert on a sudden rise, or on a rule that drops most events.
-- **Alerts** (EventID 143, `USER` record); free text comes last and its `=` characters are written as `:`:
+- **Both kinds match:** a matching drop rule drops the event, wherever it is in the file; otherwise the first matching
+  test rule marks it.
+- **Counters:** per rule, events dropped (or marked) since the last report. Once an hour, and before a reload or stop,
+  the enricher writes `auditd-modular-enrich INFO tuning_stats total=N rules=NAME:N,NAME:N` (only rules with N > 0;
+  nothing when no event was dropped or marked) as a `USER` record (EventID 143, text in `USER.msg`): the SIEM can
+  alert on a sudden rise, or on a rule that drops most events.
+- **Messages** (EventID 143, `USER` record, also in the journal); free text comes last and its `=` characters are
+  written as `:`:
   - `INFO tuning_loaded rules=N mode=drop|test file=PATH` at start and after each reload;
-  - `ALERT tuning_invalid file=PATH error=TEXT` (the file is refused; see section 10);
-  - `WARN tuning_warning rule=NAME text=TEXT` for each warning of section 11.
+  - `ALERT tuning_invalid file=PATH kept=TEXT error=TEXT` (the file is refused; `kept` says which rules stay in use;
+    see section 10);
+  - `WARN tuning_warning file=PATH text=TEXT` for each warning of section 11.
+- In `--once` runs (tests, tools) these messages go to stderr only, not into the audit trail.
 
 ## 10. Loading, reload and failure
 
@@ -244,21 +252,28 @@ again before dropping (both, so a future code path cannot skip the check):
 | Reload, invalid file | **old rules stay**; `ALERT tuning_invalid` |
 | File deleted, then reload | no rules (as a missing file at start) |
 
-Today the enricher ignores `SIGHUP` (`SIG_IGN` in `install_signals`, rust/src/lib.rs); reload is new code: a reload
-flag next to the stop flag, checked between lines.
+`SIGHUP` sets a reload flag next to the stop flag (`install_reload_signal`, rust/src/lib.rs); the output loop checks
+it between lines, writes the counters of the old rules and loads the file again.
 
 New options of `auditd-modular-enrich`:
 
 | Option | Does |
 | :--- | :--- |
 | `--tuning FILE` | the file to use (default `/etc/auditd-modular/tuning.toml`); `--tuning none` disables it |
-| `--tuning-check [FILE]` | validates only: prints errors and warnings; exit 0 valid, 1 invalid |
+| `--tuning-check [FILE]` | validates only: prints every problem and warning (section 11); exit 0 valid or no file, 1 invalid |
 | `--tuning-dry-run FILE --input LOG [--samples N]` | applies the file to an existing final log (for example yesterday's `audit.log.1`) and prints per rule: events matched, share of all events, N sample lines; also matches it refused because they were protected. Writes nothing |
 | `--explain [--rule]` | reads event lines on stdin and prints `path = value` for every value (section 5) |
 
-`deploy.sh --tuning` installs the example if no file exists, runs `--tuning-check`, reloads the enricher only when the
-check passes, then records the new state with `auditd-modular-integrity --baseline`. The unit gets
-`ExecReload=/bin/kill -HUP $MAINPID`.
+`sh scripts/deploy.sh --tuning --apply` installs the example (every rule commented out) if no file exists, sets
+`root:_laurel 0640`, runs `--tuning-check`, reloads the enricher only when the check passes, then records the new
+state with `auditd-modular-integrity --baseline`. Alone it does only this: no rule module is installed or loaded.
+With other options (and in `--all`) it is one step of the deployment.
+
+The file is checked automatically before every reload: the unit runs
+`ExecReload=/usr/local/sbin/auditd-modular-enrich --tuning-check`, then `ExecReload=/bin/kill -HUP $MAINPID`. With a
+problem, `systemctl reload auditd-modular-enrich` fails, the list is in `journalctl -u auditd-modular-enrich`, and the
+enricher is not signalled (it keeps its rules and keeps running). `deploy.sh --tuning` prints the same list and does not
+reload.
 
 ## 11. Validation
 
@@ -266,14 +281,40 @@ check passes, then records the new state with `auditd-modular-integrity --baseli
 duplicate or outside `[A-Za-z0-9_-]{1,64}`; `eventid` missing, empty, not in the EventID table, or protected;
 `match` empty; unknown operator; value of the wrong type for the operator; invalid regex or address; any size limit.
 
-**Warnings** (the file is accepted; each warning is printed by `--tuning-check` and written once as `WARN`):
+**Every problem at once.** The check does not stop at the first problem: it lists all of them (at most 50), sorted by
+line. Each one names its line, the rule and the field, says what is wrong and how to write it; `--tuning-check`,
+`--tuning-dry-run` and `deploy.sh --tuning` print the text of the line under it:
+
+```text
+ERROR: /etc/auditd-modular/tuning.toml: 3 problems; the file is not used (the enricher keeps the rules it has):
+ERROR: line 3: rule 'lab test': a name may only hold letters, digits, '_' and '-' (1 to 64), for example "lab-test"
+       3 | name = "lab test"
+ERROR: line 4: rule 'lab test': EventID 143 is protected and cannot be filtered (4, 16, 140-143 report the auditing itself; docs/tuning.md section 8): remove it from the list
+       4 | eventid = [1, 143]
+ERROR: line 6: rule 'lab test': field 'SYSCALL.exe': unknown operator 'contians'; did you mean 'contains'? (operators: is, in, begins_with, ends_with, contains, regex, cidr, lt, le, gt, ge)
+       6 | "SYSCALL.exe" = { contians = "x" }
+```
+
+- Syntax errors (the TOML parser recovers and reports all it finds) get the usual cause: a backslash inside `"..."`
+  (write regex values in `'...'`), a quote not closed, a header without its `]`, a key written twice, a missing comma
+  in a list, a text without quotes.
+- Usual mistakes get their own text: `[exclude]` instead of `[[exclude]]`, `[[exclude.match]]` instead of
+  `[exclude.match]`, `[match]` or `name` outside a rule, a condition without an operator (`"SYSCALL.exe" = "/x"`),
+  a number in quotes for `lt`/`gt`, a list given to `is`, a string `eventid`.
+- A key or operator close to a known one gets "did you mean" (`contians` → `contains`, `starts_with` →
+  `begins_with`, `eventids` → `eventid`, `dorp` → `drop`); so do unknown fields in warnings (`SYSCAL` → `SYSCALL`,
+  `EVENT.Proces` → `Process`).
+- The service writes the same list on one line, items separated by ` | `, in `ALERT tuning_invalid ... error=`.
+
+**Warnings** (the file is accepted; each warning, with its line, is printed by `--tuning-check` and written once as
+`WARN`):
 
 | Warning | Why |
 | :--- | :--- |
 | the first part of a path is not a record or field the enricher writes (`SYSCAL.exe`) | the condition can never hold; the rule would silently never match |
-| a string value holds `+`, or `%` not followed by two lowercase hex digits | Laurel writes them as `%2b`/`%25` (section 6); the value can never match |
-| an `is`/`begins_with` value of `SYSCALL.exe` or `EVENT.Process.Image` is a symlink on this host | the event holds the target; the warning names it |
-| every condition of a rule is on a field the program itself controls (`EXECVE.*`, `PROCTITLE.*`, `SYSCALL.comm`, `EVENT.Process.CommandLine`, `PATH.name`) | an attacker can shape those values to match the rule; add the program and the user |
+| a string value holds `+`, or `%` not followed by two lowercase hex digits | Laurel writes them as `%2b`/`%25` (section 6); the value can never match. The warning gives the value as it must be written |
+| an `is`/`begins_with` value of a program field (`SYSCALL.exe`, `EVENT.Process.Image`, `EVENT.Process.ParentImage`, the `exe` of `SYSCALL.PID`, `PPID`, `SPAWNED_BY`) is a symlink on this host | the event holds the target; the warning names it |
+| every condition of a rule is on a field the program itself controls (`EXECVE.*`, `PROCTITLE.*`, `SYSCALL.comm`, `EVENT.Process.CommandLine`, `EVENT.Process.ParentCommandLine`, `PATH.name`, the `ARGV`/`ARGV_STR`/`comm` of `SYSCALL.PID`, `PPID`, `SPAWNED_BY`) | an attacker can shape those values to match the rule; add the program and the user |
 | a program path under `/tmp`, `/var/tmp`, `/dev/shm`, `/home`, `/run/user` | any user can put a program there |
 | a `regex` on a program path without `^` and `$` | `/opt/app/bin/x` also matches `/tmp/opt/app/bin/x.evil` |
 | a `contains`/`ends_with` on `PATH.name` | `PATH.name` can be relative to the working directory or to a directory fd; a suffix also matches the attacker's own files |
@@ -291,6 +332,10 @@ event than the fast path (derived from the two runs).
 - **Parsed events cost no parse.** On the parse path the matcher reads the event the enricher already holds.
 - **EventID first.** On the fast path the EventID comes with the cached `EVENT` fragment; events whose EventID no rule
   names cost one table lookup.
+- **Decode only what the rules read.** A fast-path candidate is not parsed whole: only the top-level records its
+  rules name (plus `SYSCALL`, for the protected key). When those are `EVENT` and `SYSCALL`, the two objects are read
+  where they are (right after `ID`) and the rest of the line, often a long command line, is not read at all. A full
+  parse happens only to mark an event in test mode.
 - **Literal pre-check.** On the fast path, for `is`, `in`, `begins_with`, `ends_with`, `contains` with values of
   printable ASCII without `"` and `\`, the value must occur in the raw line; if one such value is absent, the rule
   cannot match and the line is not parsed. Laurel writes no `\uXXXX` escapes for such characters (lab: none in the
@@ -298,6 +343,12 @@ event than the fast path (derived from the two runs).
 - **Parse only candidates.** A fast-path line is parsed only when a rule passes both checks.
 - Targets: ≤ 1 µs added to an event whose EventID no rule names; ≤ 15 µs added to a fast-path candidate; checked by
   the challenge items exec, network, longargv and soak.
+
+Result (lab, same 46 021 events, user CPU, median of 3): without a file, with an empty file and with rules that match
+nothing, the output is byte-identical to the version before (tests/tuning/check.py, step 1). With 19 typical rules
+(`is`, `in`, `regex`, `cidr`, numbers, two conditions per rule) on the EventIDs of most events: 1.29 s → 1.41 s, about
+2.6 µs per event on average; with the same rules on an EventID no event has: 1.36 s (≈ 0.2 µs per event, the
+lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding only `EVENT` and `SYSCALL`: 40 µs).
 
 ## 13. Security
 
@@ -353,42 +404,33 @@ An event missing from the log was dropped by one of these, in this order: kernel
 - A change to the file between a stop and a restart applies to the lines read after the restart, also to lines that
   were read once before the stop and are read again.
 
-## 17. Prerequisite: one form for command lines read from /proc
+## 17. Prerequisite: one form for command lines read from /proc (fixed)
 
-Two existing faults of the enricher make the same process look different in different events; a rule on a command
-line would then match some of its events and miss others. Both are fixed first, in their own commit (lab, 2026-12-14):
+Two faults of the enricher made the same process look different in different events; a rule on a command line would
+then match some of its events and miss others. Both are fixed (lab, 2026-12-14; tests/tuning/check.py step 6):
 
 | Fault | Test | Effect |
 | :--- | :--- | :--- |
 | A command line read from `/proc` (`CommandLineSource` `proc`) is written raw, while Laurel's (`exec`) is encoded (section 6); invalid bytes become `\xff` instead of `%ff` (`decode_backslash`) | a live process with arguments `tail -n +5 %x`: `proc` gave `tail -n +5 %x`, Laurel writes `tail -n %2b5 %25x` | `EVENT.Process.CommandLine`, `ParentCommandLine`, `SYSCALL.PID.ARGV` and `SYSCALL.PPID.ARGV` differ by source |
 | `read_proc` checks that the pid was not reused by comparing the event's `comm` (encoded) with `/proc/PID/comm` (raw) | a live process named `g++`: with the event's real `comm` `g%2b%2b` no command line; with `g++` it was found | processes whose name holds `+`, `%`, control or non-UTF-8 bytes never get a command line from `/proc` |
 
-Fix: `read_proc` encodes the bytes of `/proc/PID/cmdline` and `/proc/PID/comm` with Laurel's rule of section 6 before
-using them. The log then shows `proc` command lines in Laurel's form; the release notes say so.
+Fix: `read_proc` writes the bytes of `/proc/PID/cmdline` with Laurel's rule of section 6 (`laurel_encode` in
+rust/src/lib.rs, checked against Laurel's output for the same bytes), and compares `/proc/PID/comm` with the bytes
+behind the logged `comm` (`laurel_decode`). The log now shows `proc` command lines in Laurel's form; the release notes
+say so. Command lines cached before the update keep their old form until they leave the cache.
 
-## 18. Implementation plan
+## 18. Implementation (done)
 
-In this order; each step is tested before the next:
-
-1. The fix of section 17, with a test that feeds the enricher events of a live process (`+`, `%`, a control byte, an
-   invalid byte in its arguments and name) and compares with Laurel's output for the same bytes.
-2. `rust/`: module `tuning` in the enricher: TOML loading (new dependency `toml`, pinned in `Cargo.lock`; `serde` is
-   already there through `serde_json`), validation (section 11), matching (sections 5-8), CIDR with `std::net` (no
-   extra crate), counters; `--tuning`, `--tuning-check`, `--explain`; unit tests for every operator, arrays, missing
-   fields, numbers, both IPv4 forms, encoded values, duplicate keys, protected events, every error and warning.
-3. Hook in the output loop (after enrichment, fast and parse paths), the EventID and literal pre-checks, test mode,
-   hourly counters; `SIGHUP` reload in `rust/src/lib.rs`.
-4. `--tuning-dry-run`; `auditd/tuning.example.toml` (commented examples, all `mode = "test"`).
-5. `auditd/systemd/auditd-modular-enrich.service` (`ExecReload`), `scripts/deploy.sh --tuning` (install if missing,
-   check, reload, re-baseline), `scripts/integrity.sh` (hash the file), `scripts/rollback.sh` (keep the file, report
-   it).
-6. Watch on `/etc/auditd-modular/` (`rules.d/20-execution-evasion.rules`, DET-007 registry entry and sources).
-7. Tests: `tests/tuning/check.sh` (no file and an empty file: output byte-identical to today on a lab log; a fixture
-   of events and rules with the expected decision per line; reload valid → invalid keeps the old rules and alerts;
-   protected events kept), new acceptance tests (a rule drops a real event; a rule on a protected EventID is refused;
-   the watch records a write to the file), the challenge suite with a 20-rule file.
-8. Documents: README (step 7 Tune), operations.md §4, event-ids.md (`EVENT.TuningTest`, EventID 143 texts),
-   design.md (pipeline), detection-registry.md (DET-007); this document's status becomes "implemented in vX.Y".
+| Step | Where |
+| :--- | :--- |
+| 1. Command lines from /proc in Laurel's form (section 17) | rust/src/lib.rs (`laurel_encode`, `laurel_decode`), rust/src/bin/enrich.rs (`read_proc`) |
+| 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/tuning.rs (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
+| 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich.rs, rust/src/lib.rs (`install_reload_signal`) |
+| 4. `--tuning-check`, `--tuning-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich.rs, auditd/tuning.example.toml |
+| 5. Unit `ExecReload`, `deploy.sh --tuning`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
+| 6. Watch on `/etc/auditd-modular/` (DET-007) | rules.d/20-execution-evasion.rules, docs/detection-registry.md |
+| 7. Tests | tests/tuning/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--tuning-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service) |
+| 8. Documents | this document, README (step 7 Tune), operations.md, event-ids.md, design.md, detection-registry.md |
 
 ## Sources
 

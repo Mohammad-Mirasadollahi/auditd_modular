@@ -13,6 +13,7 @@ what the event is, like Sysmon's `EventID`:
 | `EVENT.EventName` | string | Fixed name of that EventID. |
 | `EVENT.DET` | list of strings | The detection(s) in [detection-registry.md](detection-registry.md) that recorded the event. Absent when no detection applies. |
 | `EVENT.MITRE` | list of strings | MITRE ATT&CK techniques of those detections (as in the registry). Absent when none. |
+| `EVENT.TuningTest` | string | Only when a tuning-file rule in test mode matched: the rule's name; the event would be dropped in drop mode ([tuning.md](tuning.md)). |
 
 `EVENT` is written right after `ID`, so it is the second field of every line. EventIDs 3 and 125 also carry
 `EVENT.Process` and `EVENT.Network` (next section). Lines that are not audit events
@@ -111,7 +112,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
-| 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`) | — |
+| 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); tuning file loaded, refused, warnings and hourly counts (`INFO tuning_loaded`, `ALERT tuning_invalid`, `WARN tuning_warning`, `INFO tuning_stats`: [tuning.md](tuning.md#9-modes-counters-and-alerts)) | — |
 
 Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
 DNS, clipboard, named pipe connect, PE files) and 255.

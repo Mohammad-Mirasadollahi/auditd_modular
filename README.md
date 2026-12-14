@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 66)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 68)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -207,6 +207,18 @@ sh scripts/noise-report.sh 25        # rank noise by key, exe, parent, labels, a
 
 Turn off SSH-client "remote monitoring" features (for example in MobaXterm) while measuring: they run several
 commands every second in your session. See [docs/operations.md](docs/operations.md#4-tune).
+
+To leave noisy events out of the final log, list them in one file, `/etc/auditd-modular/tuning.toml`, like a Sysmon
+configuration: a rule names EventIDs and fields of the event as they appear in it ([docs/tuning.md](docs/tuning.md)).
+
+```sh
+grep -m1 '"EventID":1,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule   # a rule to start from
+auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1
+sh scripts/deploy.sh --tuning --apply   # check the file, reload the enricher, update the integrity baseline
+```
+
+New rules start in test mode (events kept, marked `EVENT.TuningTest`); switch them to `drop` once they mark only what
+you meant.
 
 ### 8. Protect the configuration
 
@@ -325,7 +337,7 @@ key to its detection, MITRE technique and sources.
 | [docs/network.md](docs/network.md) | Network connections (EventID 3): what is recorded, the trusted list and the ways around it |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
 | [docs/operations.md](docs/operations.md) | Prepare, deploy, test, tune, protect (integrity check) and roll back in detail |
-| [docs/tuning.md](docs/tuning.md) | Design (not implemented yet) of one file that excludes noisy events by any field, like a Sysmon configuration |
+| [docs/tuning.md](docs/tuning.md) | The tuning file: leave noisy events out of the final log by any field, like a Sysmon configuration |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

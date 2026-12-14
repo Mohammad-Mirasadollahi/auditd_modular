@@ -102,6 +102,8 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 | 59 | Laurel `execve-env` (`GLIBC_TUNABLES`, `GCONV_PATH`) |
 | 60 | integrity check (`deploy.sh --integrity`; skipped when not installed, or while an old lock is active) |
 | 61 | command-line enricher (`deploy.sh --enrich`; skipped when not installed): `PPID.ARGV` from an exec and from `/proc`, `SPAWNED_BY.ARGV` |
+| 67 | 20: watch on `/etc/auditd-modular/` (DET-007) |
+| 68 | tuning file in the running enricher: test mode marks `EVENT.TuningTest`, drop leaves the event out of the final log (it stays in Laurel's), other events untouched; the operator's file is put back |
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
@@ -149,12 +151,27 @@ Measure with no interactive monitoring running: SSH clients with a remote-monito
 Tune with Laurel labels and filters first; use `never` rules only for exact `exe` + path combinations, placed before
 the rule they exclude.
 
+For everything else, the tuning file `/etc/auditd-modular/tuning.toml` ([tuning.md](tuning.md)) drops events from
+the final log by any field of the event, after enrichment:
+
+1. `grep -m1 '"EventID":N,' /var/log/auditd-modular/audit.log | auditd-modular-enrich --explain --rule` prints a rule
+   from a noisy event (program, user, parent); narrow it down and add it with `mode = "test"`.
+2. `auditd-modular-enrich --tuning-dry-run /etc/auditd-modular/tuning.toml --input /var/log/auditd-modular/audit.log.1`
+   shows how many events each rule would take, with samples.
+3. `sh scripts/deploy.sh --tuning --apply` checks the file, reloads the enricher (`systemctl reload`), and records the
+   integrity baseline. A file with errors is not loaded; the rules in use stay.
+4. Marked events carry `EVENT.TuningTest`; when they are the ones you meant, set `mode = "drop"` and apply again.
+
+Each hour the enricher reports how many events each rule took (`INFO tuning_stats`, EventID 143). Write rules on the
+program and the user, not on command lines alone (an attacker chooses those). EventIDs 4, 16, 140–143 and
+audit-tampering events cannot be dropped.
+
 ## 5. Protect the configuration: integrity check
 Set `filter-action = "drop"` and disable `[filterlog]` in `laurel/config.toml` first.
 
 The rules are **not locked** (no `-e 2`): rule changes, fixes of noisy rules and rollbacks apply at once, without a
 reboot. Tampering stays visible: every rule change or disable writes a native `CONFIG_CHANGE` record with the user's
-`auid` and the key; DET-007 watches the audit and Laurel files; DET-001 records the `auditctl`/`systemctl` command
+`auid` and the key; DET-007 watches the audit and Laurel files and `/etc/auditd-modular/` (the tuning file); DET-001 records the `auditctl`/`systemctl` command
 line; and the integrity check below compares everything with a trusted hash baseline. **Forward the logs to the SIEM
 in near real time**: root can delete local logs, so detection depends on the events leaving the host first.
 

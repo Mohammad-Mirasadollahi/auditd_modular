@@ -28,7 +28,8 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-procwatch: kernel process events (killed processes) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
-the same events, in the same order, with command lines added (see below).
+the same events, in the same order, with command lines added (see below), less the events the tuning file
+`/etc/auditd-modular/tuning.toml` excludes ([tuning.md](tuning.md); no file, nothing excluded).
 - auditd uses `log_format = RAW`; Laurel does the translation (`[translate] universal`, `user-db`).
 - Laurel runs as the unprivileged user `_laurel` and keeps process state in `/var/log/laurel/state`.
 
@@ -209,9 +210,12 @@ follows Laurel's log and fills it in:
    For events younger than 10 s, the enricher reads `/proc/<pid>/cmdline` of the still-running process
    ([proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html)) and marks it `ARGV_SOURCE: "proc"`; a forked child
    inherits its parent's command line. When `/proc/<pid>/comm` is known from the event it must match (pid reuse).
+   The command line is written in Laurel's encoding (`+` as `%2b`, `%` as `%25`, control and invalid bytes as `%xx`),
+   so it looks the same as one from an exec event ([tuning.md](tuning.md#6-how-values-are-written-in-the-event)).
 4. Otherwise no `ARGV` is added.
 
-Ordering is kept and nothing is dropped; lines that are not JSON are copied unchanged. The read position is saved every
+Ordering is kept and nothing is dropped except by the tuning file (after enrichment, [tuning.md](tuning.md)); lines
+that are not JSON are copied unchanged. The read position is saved every
 30 s, so a crash can repeat up to 30 s of events but does not skip any, unless Laurel rotated its log more than once
 while the service was stopped. Laurel's heartbeat passes through, so the telemetry watchdog (DET-032) also notices a
 stopped enricher; the integrity check (DET-078) reports `enricher not running`.
