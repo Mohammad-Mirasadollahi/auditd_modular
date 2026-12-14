@@ -590,14 +590,47 @@ impl ArgvCache {
         serde_json::from_slice::<Value>(&j).ok().and_then(|v| v.as_object().cloned())
     }
 
-    fn dump(&mut self, n: usize) -> Value {
+    /// Writes the last n entries as [[event id, argv, source], ...] straight to w: no copy of the cache is built
+    /// (a JSON tree of 7 500 entries of 8 kB held twice the cache at every save). The ARGV array of a built entry
+    /// is cut from its fragment: inside a JSON string every quote is escaped, so the first `],"ARGV_STR":` is the
+    /// end of the array.
+    fn dump_to<W: Write>(&mut self, n: usize, w: &mut W) -> std::io::Result<()> {
         self.changes = 0;
-        let keys: Vec<std::rc::Rc<str>> = self.order.values().cloned().collect();
-        let start = keys.len().saturating_sub(n);
-        Value::Array(keys[start..].iter().filter_map(|k| {
-            let f = self.fields(k)?;
-            Some(Value::Array(vec![Value::from(&**k), f["ARGV"].clone(), Value::from(self.d[k].source.clone())]))
-        }).collect())
+        let skip = self.order.len().saturating_sub(n);
+        let mut row = Vec::with_capacity(16 << 10);
+        w.write_all(b"[")?;
+        let mut first = true;
+        for k in self.order.values().skip(skip) {
+            let e = &self.d[&**k];
+            row.clear();
+            row.extend_from_slice(if first { b"[" } else { b",[" });
+            js_str(&mut row, k);
+            row.push(b',');
+            if let Some(a) = &e.argv {
+                row.push(b'[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        row.push(b',');
+                    }
+                    js_str(&mut row, x);
+                }
+                row.push(b']');
+            } else if let Some(f) = &e.frag {
+                const HEAD: &[u8] = b",\"ARGV\":";
+                match memchr::memmem::find(f, b"],\"ARGV_STR\":") {
+                    Some(end) if f.starts_with(HEAD) => row.extend_from_slice(&f[HEAD.len()..end + 1]),
+                    _ => continue,
+                }
+            } else {
+                continue;
+            }
+            row.push(b',');
+            js_str(&mut row, &e.source);
+            row.push(b']');
+            w.write_all(&row)?;
+            first = false;
+        }
+        w.write_all(b"]")
     }
 
     fn load(&mut self, rows: &Value) {
@@ -1507,6 +1540,17 @@ fn classify_mode() {
     }
 }
 
+/// Writes path.new through a buffer with f, then renames it into place (mode 0600).
+fn write_with<F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Result<()>>(path: &str, f: F) -> std::io::Result<()> {
+    let tmp = format!("{}.new", path);
+    let mut w = std::io::BufWriter::with_capacity(1 << 16, File::create(&tmp)?);
+    f(&mut w)?;
+    w.flush()?;
+    drop(w);
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&tmp, path)
+}
+
 fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
     let tmp = format!("{}.new", path);
     std::fs::write(&tmp, v.to_string())?;
@@ -1597,8 +1641,8 @@ fn main() {
         // command lines that were not saved.
         let _ = out.sync();
         if en.cache.changes > 0 && (final_ || last_argv.map_or(true, |t| t.elapsed().as_secs_f64() >= ARGV_SAVE_EVERY)) {
-            let rows = en.cache.dump(a.state_entries);
-            if let Err(e) = write_json(&argv_file, &rows) {
+            let n = a.state_entries;
+            if let Err(e) = write_with(&argv_file, |w| en.cache.dump_to(n, w)) {
                 eprintln!("enrich: cannot save {}: {}", argv_file, e);
             }
             last_argv = Some(Instant::now());
