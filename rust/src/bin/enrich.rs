@@ -50,7 +50,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::time::Instant;
 
 /// FxHash (rustc's hasher): the maps here are keyed by event IDs and syscall names from the kernel, so a
@@ -683,7 +683,6 @@ fn is_recent(t: f64, now: f64, max_age: f64) -> bool {
 // ------------------------------------------------------------------ the enricher
 
 enum Res {
-    Unchanged,
     New(Vec<u8>),
     Slow,
 }
@@ -858,11 +857,19 @@ impl Enricher {
         let re = self.re.clone();
         let m = match re.id.captures(ln) {
             Some(m) => m,
-            // an ID the pattern does not take (empty, escaped, not a string): the reference path decides
-            None if ln.starts_with(b"{\"ID\":") => return Res::Slow,
-            None => return Res::Unchanged,
+            // not Laurel's shape (ID first): an ID the pattern does not take, ID later in the line, a space before
+            // it, or no JSON at all: the reference path decides (a line it cannot parse is written unchanged)
+            None => return Res::Slow,
         };
         let m_end = m.get(0).unwrap().end();
+        // Cheap checks of Laurel's shape, instead of a full JSON check (that costs 25-35% more CPU, lab 2026-12-15):
+        // a line that does not end with '}' (text after it, or a line cut short), a second "ID": (a cut line followed
+        // by the next one, or ID twice: json.loads keeps the last), or an EVENT key already there. The reference path
+        // decides; none of the 55 530 lab lines of 2026-12-15 has any of these. A line broken inside (a missing
+        // brace, an extra comma) still takes the fast path: docs/design.md, "Lines of an unexpected shape".
+        if ln.last() != Some(&b'}') || memfind(&ln[m_end..], b"\"ID\":").is_some() || memfind(ln, b"\"EVENT\":").is_some() {
+            return Res::Slow;
+        }
         let i = m_end + 1;
         if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) || memfind(ln, b"\"BPRM_FCAPS\":").is_some() {
             return Res::Slow; // first record is not SYSCALL, or BPRM_FCAPS: parse
@@ -1304,6 +1311,8 @@ struct Follower {
     buf: Vec<u8>,
     chunk: Vec<u8>,
     lost: Vec<&'static str>,
+    /// the saved offset was inside a line (the file is not the one the offset was saved for): skip to the next line
+    partial: bool,
 }
 
 impl Follower {
@@ -1338,6 +1347,15 @@ impl Follower {
         let mut f = File::open(p)?;
         let m = f.metadata()?;
         self.pos = if offset <= m.len() { offset } else { 0 };
+        // our offsets are always at the start of a line: a byte before it that is not a newline means another file
+        // (the inode was reused): the rest of that line is skipped, not written as a line of its own
+        self.partial = false;
+        if self.pos > 0 {
+            let mut b = [0u8; 1];
+            if f.read_at(&mut b, self.pos - 1).map_or(true, |n| n == 1 && b[0] != b'\n') {
+                self.partial = true;
+            }
+        }
         f.seek(SeekFrom::Start(self.pos))?;
         self.ino = m.ino();
         self.f = f;
@@ -1348,7 +1366,8 @@ impl Follower {
     fn new(path: &str, ino: Option<u64>, offset: u64) -> std::io::Result<Follower> {
         let f = File::open(path)?;
         let ino0 = f.metadata()?.ino();
-        let mut fw = Follower { path: path.into(), f, ino: ino0, pos: 0, buf: Vec::new(), chunk: Vec::new(), lost: Vec::new() };
+        let mut fw = Follower { path: path.into(), f, ino: ino0, pos: 0, buf: Vec::new(), chunk: Vec::new(), lost: Vec::new(),
+                                partial: false };
         if let Some(ino) = ino {
             match fw.index(ino) {
                 Some(n) => fw.open_at(&fw.gen(n), offset)?, // rotated while stopped: finish the older files first
@@ -1416,6 +1435,11 @@ impl Follower {
                     let ln = &buf[start..start + p];
                     self.pos += (p + 1) as u64;
                     start += p + 1;
+                    if self.partial {
+                        self.partial = false;
+                        self.lost.push("partial");
+                        continue;
+                    }
                     if !each(ln) {
                         stopped = true;
                         break;
@@ -1968,7 +1992,6 @@ fn main() {
             // config decision after enrichment (docs/config.md section 2); Keep = write line_out as it is
             let mut decision = Decision::Keep;
             match res {
-                Res::Unchanged => line_out.extend_from_slice(ln), // not an event: never filtered
                 Res::New(v) => {
                     let mut done = false;
                     if let Some(t) = &tun {
@@ -2057,8 +2080,13 @@ fn main() {
             // rate-limited: one record per 10 s, with the number of losses since the last one
             lost_n += 1;
             if lost_t.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
-                alert(&format!("ALERT input_lost reason={} count={} input={} (Laurel rotated away log files before they \
-                                were read; events are missing: docs/design.md, Log storage)", why, lost_n, a.input));
+                let what = if why == "partial" {
+                    "the saved position was inside a line: the input file is not the one it was saved for (inode \
+                     reused); the rest of that line was skipped"
+                } else {
+                    "Laurel rotated away log files before they were read; events are missing: docs/design.md, Log storage"
+                };
+                alert(&format!("ALERT input_lost reason={} count={} input={} ({})", why, lost_n, a.input, what));
                 lost_n = 0;
                 lost_t = Some(Instant::now());
             }
@@ -2287,6 +2315,15 @@ mod tests {
             "".into(), "   ".into(), "[1,2]".into(), "\"s\"".into(), "null".into(), "{".into(), "{\"ID\":\"1\"".into(),
             "not json".into(), "{\"ID\":\"1.0:1\"} trailing".into(),
             "{\"ID\":\"100.000:13\",\"SYSCALL\":{\"key\":null,\"ARGV\":[\"0x0\",".into(),
+            // found by review (2026-12-15): text after the object, a cut line followed by the next one, ID twice,
+            // an EVENT already there, ID not first, a space before it
+            format!("{}GARBAGE", open),
+            format!("{}{}", &open[..120], open),
+            open.replace("\"PATH\":[{", "\"ID\":\"999.000:7\",\"PATH\":[{"),
+            open.replace("\"PATH\":[{", "\"EVENT\":{\"EventID\":5},\"PATH\":[{"),
+            open.replace("{\"ID\":\"100.000:3\",", "{").replace("]}", "],\"ID\":\"100.000:3\"}"),
+            open.replacen("{", "{ ", 1),
+            format!(" {}", open),
         ];
         // the same lines once more: the second time every reference is in the cache
         v.extend(v.clone());
@@ -2314,7 +2351,6 @@ mod tests {
 
     fn fast_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
         match en.enrich_line(ln) {
-            Res::Unchanged => ln.to_vec(),
             Res::New(v) => v,
             Res::Slow => slow_line(en, ln),
         }
@@ -2389,6 +2425,34 @@ mod tests {
             assert!(std::fs::metadata(&p).unwrap().len() < 100, "generations {}", gens);
             assert!(!dir.join(format!("g{}.log.1", gens)).exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follower_skips_rest_of_line_at_wrong_offset() {
+        let dir = std::env::temp_dir().join(format!("acc-enrich-fol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("audit.log");
+        std::fs::write(&p, "{\"ID\":\"1\"}\n{\"ID\":\"2\"}\n{\"ID\":\"3\"}\n").unwrap();
+        let ps = p.to_str().unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        let read = |offset: u64| {
+            let mut f = Follower::new(ps, Some(ino), offset).unwrap();
+            let mut got = Vec::new();
+            f.lines(|ln| {
+                got.push(String::from_utf8_lossy(ln).into_owned());
+                true
+            });
+            (got, f.lost.clone())
+        };
+        // at a line start: every line from there, nothing lost
+        assert_eq!(read(11), (vec!["{\"ID\":\"2\"}".to_string(), "{\"ID\":\"3\"}".to_string()], vec![]));
+        assert_eq!(read(0).0.len(), 3);
+        // inside line 2: its rest is skipped and reported
+        assert_eq!(read(14), (vec!["{\"ID\":\"3\"}".to_string()], vec!["partial"]));
+        // past the end: from the start (the file is shorter than the saved offset)
+        assert_eq!(read(1000).0.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
