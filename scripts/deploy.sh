@@ -110,6 +110,13 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 STAMP=$(date +%Y%m%d-%H%M%S)
 BACKUP=/root/auditd-modular-backup/$STAMP
 run() { if [ "$APPLY" -eq 1 ]; then "$@"; else echo "DRY-RUN: $*"; fi; }
+# While rules and files change, the integrity timer must not compare against the old baseline (a false ALERT):
+# the marker makes its --check skip, and goes away when this script ends, however it ends.
+if [ "$APPLY" -eq 1 ]; then
+  mkdir -p /var/lib/auditd-modular && chmod 700 /var/lib/auditd-modular
+  : > /var/lib/auditd-modular/deploying
+  trap 'rm -f /var/lib/auditd-modular/deploying' EXIT
+fi
 
 BIN="$REPO/rust/target/release"
 bins_ready() {  # the Rust binaries exist and match their sources; builds them if not (and cargo is there)

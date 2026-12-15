@@ -34,7 +34,10 @@ PROBE_UID=3999999996   # no process runs under it: the probe rule never matches
 # CONFIG_CHANGE, account and service records), setsockopt (NETFILTER_CFG, legacy iptables), bpf and the syscalls that
 # release a BPF fd (BPF load/unload: close, close_range, dup2, dup3; execve closes O_CLOEXEC fds), module syscalls,
 # execve/execveat (BPRM_FCAPS). Lab: an UNLOAD during a skipped close came without its SYSCALL record.
-KEEP="sendto sendmsg sendmmsg socketcall setsockopt bpf close close_range dup2 dup3 init_module finit_module delete_module execve execveat"
+# Also the 32-bit only syscalls that the kernel counts in the attribute and write classes of a watch (-p a, -p w) on
+# ia32 (include/asm-generic/audit_change_attr.h and audit_write.h): the probe gets its list from audit-userspace,
+# which lacks them, so a 32-bit chown32 or truncate64 on a watched file (shadow, sudoers) was skipped (review, 2026-12-15).
+KEEP="sendto sendmsg sendmmsg socketcall setsockopt bpf close close_range dup2 dup3 init_module finit_module delete_module execve execveat chown32 fchown32 lchown32 truncate64 ftruncate64"
 # This file turns the skip rules and the gate off (the generated file then holds no rule): for hosts that need the
 # SYSCALL record of other records written during skipped syscalls or read-only opens (AppArmor, IMA)
 OPTOUT=/etc/auditd-modular/no-skip-rules

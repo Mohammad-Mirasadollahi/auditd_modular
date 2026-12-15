@@ -33,7 +33,9 @@ esac
 
 DIR=/var/lib/auditd-modular
 BASE=$DIR/integrity.baseline
-LOSTF=$DIR/lost.last
+LOSTF=$DIR/lost.last        # "BOOT_ID COUNT": the counter only rises within one boot
+DEPLF=$DIR/deploying        # made by deploy.sh while it changes rules and files
+BOOTID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
 TAG=auditd-modular-integrity
 
 files() {
@@ -43,7 +45,9 @@ files() {
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
            /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
-           /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml; do [ -f "$f" ] && echo "$f"; done
+           /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml \
+           /usr/local/sbin/auditd-modular-integrity /etc/systemd/system/auditd-modular-integrity.service \
+           /etc/systemd/system/auditd-modular-integrity.timer; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 
@@ -51,6 +55,11 @@ state() {
   echo "kernel-rules $(auditctl -l | sha256sum | cut -d' ' -f1)"
   echo "enabled $(auditctl -s | awk '$1=="enabled"{print $2}')"
   files | sort -u | while IFS= read -r f; do echo "file $f $(sha256sum "$f" | cut -d' ' -f1)"; done
+  # A watch of a directory that did not exist when the rules were loaded is a watch of that one name: files
+  # created below it later are not recorded (auditctl). Record which watched directories exist, so that a
+  # directory appearing later is reported, and the rules are loaded again.
+  cat /etc/audit/rules.d/*.rules 2>/dev/null | awk '$1=="-w" && $2 ~ /\/$/ {print $2}' | sort -u |
+    while IFS= read -r d; do if [ -d "$d" ]; then echo "watchdir $d present"; else echo "watchdir $d missing"; fi; done
 }
 
 report() { # report <OK|ALERT> <text>
@@ -63,12 +72,17 @@ report() { # report <OK|ALERT> <text>
 if [ "${1:-}" = "--baseline" ]; then
   mkdir -p "$DIR"; chmod 700 "$DIR"
   state > "$BASE.new" && mv "$BASE.new" "$BASE"; chmod 600 "$BASE"
-  auditctl -s | awk '$1=="lost"{print $2}' > "$LOSTF"; chmod 600 "$LOSTF"
+  echo "$BOOTID $(auditctl -s | awk '$1=="lost"{print $2}')" > "$LOSTF"; chmod 600 "$LOSTF"
   echo "baseline written: $BASE ($(grep -c . "$BASE") entries)"
   auditctl -m "$TAG BASELINE: new baseline recorded" 2>/dev/null || true
   exit 0
 fi
 
+# deploy.sh is changing rules and files right now: a comparison would only report that (a marker older than 30
+# minutes is left over from a deploy that was killed, and does not count)
+if [ -n "$(find "$DEPLF" -mmin -30 2>/dev/null)" ]; then
+  echo "$TAG: skipped, deploy.sh is running"; exit 0
+fi
 [ -f "$BASE" ] || { report ALERT "no baseline ($BASE); run integrity.sh --baseline"; exit 2; }
 
 problems=""
@@ -76,9 +90,10 @@ add() { problems="${problems:+$problems; }$1"; }
 
 cur=$(mktemp); state > "$cur"
 # Lines that changed, were added or disappeared since the baseline
-changed=$(diff "$BASE" "$cur" | sed -n 's/^[<>] //p' | awk '{ if ($1 == "file") print $1 " " $2; else print $1 }' | sort -u | tr '\n' ',' | sed 's/,$//')
+changed=$(diff "$BASE" "$cur" | sed -n 's/^[<>] //p' | awk '{ if ($1 == "file" || $1 == "watchdir") print $1 " " $2; else print $1 }' | sort -u | tr '\n' ',' | sed 's/,$//')
 rm -f "$cur"
 [ -n "$changed" ] && add "changed: $changed"
+case "$changed" in *watchdir*) add "a watched directory appeared or went away: its watch does not cover new files until the rules are loaded again (deploy.sh --rules none --apply)" ;; esac
 
 en=$(auditctl -s | awk '$1=="enabled"{print $2}')
 [ "$en" = "0" ] && add "auditing disabled (enabled 0)"
@@ -115,10 +130,15 @@ if [ -n "$since" ] && command -v journalctl >/dev/null 2>&1; then
   fi
 fi
 lost=$(auditctl -s | awk '$1=="lost"{print $2}')
-prev=$(cat "$LOSTF" 2>/dev/null); echo "${lost:-0}" > "$LOSTF"; chmod 600 "$LOSTF"
-# First run, or the counter restarted at boot: nothing to compare
-if [ -n "$prev" ] && [ "${lost:-0}" -gt "$prev" ] 2>/dev/null; then
-  add "lost $((lost - prev)) audit records since the last check (queue full: flood or overload)"
+set -- $(cat "$LOSTF" 2>/dev/null); pboot=${1:-}; prev=${2:-}
+echo "$BOOTID ${lost:-0}" > "$LOSTF"; chmod 600 "$LOSTF"
+# First run, or a new boot (the counter restarted): nothing to compare
+if [ "$pboot" = "$BOOTID" ] && [ -n "$prev" ]; then
+  if [ "${lost:-0}" -gt "$prev" ] 2>/dev/null; then
+    add "lost $((lost - prev)) audit records since the last check (queue full: flood or overload)"
+  elif [ "${lost:-0}" -lt "$prev" ] 2>/dev/null; then
+    add "the lost counter went down within one boot ($prev to $lost): $LOSTF was changed, or the kernel counter was reset"
+  fi
 fi
 
 if [ -n "$problems" ]; then

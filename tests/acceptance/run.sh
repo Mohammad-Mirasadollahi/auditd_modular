@@ -115,6 +115,14 @@ t18() { pysys "$TAG-t18" "libc.mount(b'none', b'/nonexistent-acc', b'tmpfs', 0, 
 # Opens through python, not a renamed copy of dd/chmod/head: uutils coreutils (Ubuntu 26.04+) is one multicall
 # binary that picks the tool from argv[0], so a renamed copy fails with "unknown program" before any syscall.
 # The watch records the open even when it fails (EPERM on /dev/mem). Disk: first sd/vd/nvme disk watched in 25.
+# The lines a log gained since a mark (inode and line count taken before the test). The enriched log rotates at
+# 50 MB, which can happen during a test: then the old file is the .1 generation and the rest is in the new file.
+newlines() { # newlines <file> <inode-then> <lines-then>
+  if [ "$(stat -c %i "$1")" = "$2" ]; then tail -n +"$(($3 + 1))" "$1"
+  elif [ -f "$1.1" ] && [ "$(stat -c %i "$1.1")" = "$2" ]; then tail -n +"$(($3 + 1))" "$1.1"; cat "$1"
+  else cat "$1"; fi
+}
+
 t19() { d=$(for x in /dev/sda /dev/vda /dev/nvme0n1; do [ -b "$x" ] && { echo "$x"; break; }; done)
         pysys "$TAG-t19" "
 for p in ('/dev/mem', '$d'):
@@ -165,7 +173,11 @@ t30() { f="/var/log/$TAG-t30.log"; echo x > "$f"; sh -c ": > $f"; rm -f "$f"
 t31() { pysys "$TAG-t31" "os.close(os.open('/etc/shadow', os.O_RDONLY))"
         check 31 DET-025 tactic_cred_access "$TAG-t31"; }
 # sudo ignores sudoers.d files whose name contains '.' (sudoers(5)), so a dot-file is never loaded
-t32() { touch_rm /etc/sudoers.d t32; check 32 DET-026 tactic_privesc_sudo "$TAG-t32"; }
+# An edit by rename (visudo, passwd, useradd replace the file so) and a delete keep the watch key: module 34 sorts
+# before module 35 (DET-023), whose rename/unlink rule would otherwise take the key (found in the lab, 2026-12-15)
+t32() { touch_rm /etc/sudoers.d t32; check 32 DET-026 tactic_privesc_sudo "$TAG-t32"
+        f="/etc/sudoers.d/.$TAG-t32a"; touch "$f"; mv "$f" "/etc/sudoers.d/.$TAG-t32r"; rm -f "/etc/sudoers.d/.$TAG-t32r"
+        check 32 DET-026 tactic_privesc_sudo "$TAG-t32r"; }
 # SUID bit on our own non-executable temp file via chmod, then via fchmodat2 (452); then deleted
 t33() { f="/tmp/$TAG-t33"; : > "$f"; chmod 4644 "$f"
         pysys "$TAG-t33b" "libc.syscall(452, -100, b'$f', 0o644, 0)"; rm -f "$f"
@@ -176,7 +188,9 @@ t34() { pysys "$TAG-t34" "os.setresgid(0, 0, 0); os.setresuid(0, 0, 0)"; check 3
 # ---- Module 50. Raw sockets opened and closed immediately (nothing is received or sent).
 # AF_PACKET+SOCK_RAW, and AF_INET+SOCK_RAW|SOCK_CLOEXEC (0x80000) to prove the a1&=3 bit test ignores flags.
 t35() { pysys "$TAG-t35" "import socket; socket.socket(17, 3, 0).close(); socket.socket(2, 3 | 0x80000, 1).close()"
-        check 35 DET-031 tactic_collection_raw_socket "$TAG-t35"; }
+        check 35 DET-031 tactic_collection_raw_socket "$TAG-t35"
+        pysys "$TAG-t35v6" "import socket; socket.socket(10, 3, 58).close()"
+        check 35 DET-031 tactic_collection_raw_socket "$TAG-t35v6"; }
 
 # ---- Modules 31/32 (extended persistence). Dot-files are ignored by every consumer below: systemd and
 # run-parts skip hidden files; udev reads *.rules, modprobe.d *.conf, polkit *.rules, D-Bus *.conf,
@@ -344,12 +358,12 @@ t60() { ic=/usr/local/sbin/auditd-modular-integrity
 # The child's own argv (sleep 0.3n) does not contain the marker, so a match can only come from the enrichment.
 t61() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] || { echo "SKIP  #61 enricher not installed (deploy.sh --enrich)"; return; }
-        es=$(wc -l < "$elog"); rm -f "$CAP/ENRICH-test61.json"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/ENRICH-test61.json"
         bash -c ": $TAG-t61a; /bin/sleep 0.31; true"
         bash -c ": $TAG-t61b; ( /bin/sleep 0.32; sleep 2; true )"
         bash -c ": $TAG-t61c; /bin/sleep 0.33"
         sleep 4
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 want = {"0.31": ("a", "PPID", "exec"), "0.32": ("b", "PPID", "proc"), "0.33": ("c", "SPAWNED_BY", "exec")}
@@ -390,7 +404,7 @@ t62() { mon=/usr/local/sbin/auditd-modular-capacity; st="$REPO/tests/perf/stress
 # Event IDs (docs/event-ids.md): real actions must get the EventID and DET the document gives them.
 t63() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] || { echo "SKIP  #63 enricher not installed (deploy.sh --enrich)"; return; }
-        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test63.json"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test63.json"
         cf="/etc/cron.d/.$TAG-t63"; ff="/tmp/$TAG-t63.fifo"; sf="/tmp/$TAG-t63.suid"
         bash -c ": $TAG-t63-exec; true"
         echo "# $TAG" > "$cf"; rm -f "$cf"
@@ -399,7 +413,7 @@ t63() { elog=/var/log/auditd-modular/audit.log
         python3 -I -c "import socket; s = socket.socket(2, 2); s.connect(('192.0.2.1', 9))  # $TAG-t63-net"
         [ -x /usr/local/sbin/auditd-modular-integrity ] && /usr/local/sbin/auditd-modular-integrity >/dev/null
         sleep 4
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 # name, text that identifies the event, syscall name(s) (None: an event without SYSCALL), EventID, DET
@@ -435,11 +449,11 @@ sys.exit(fail)' "$TAG" "$CAP/EVENT-test63.json"
 
 t64() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] || { echo "SKIP  #64 enricher not installed (deploy.sh --enrich)"; return; }
-        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test64.json"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test64.json"
         bash -c ": $TAG-t64-exit; exit 7"
         bash -c "exec -a $TAG-t64-killed sleep 30" & kp=$!; sleep 1; kill -9 "$kp"; wait "$kp" 2>/dev/null
         sleep 4
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 execs, ends = {}, []
@@ -475,7 +489,7 @@ sys.exit(fail)' "$TAG" "$CAP/EVENT-test64.json"
 t65() { elog=/var/log/auditd-modular/audit.log
         if [ ! -f "$elog" ] || ! systemctl is-active --quiet auditd-modular-procwatch.service; then
           echo "SKIP  #65 enricher or process watcher not installed (deploy.sh --enrich --procwatch)"; return; fi
-        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test65.json"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test65.json"
         bash -c "exec -a $TAG-t65-kill9 sleep 30" & p1=$!; sleep 0.5; kill -9 "$p1"; wait "$p1" 2>/dev/null
         bash -c "exec -a $TAG-t65-pipe yes" | head -c 1 >/dev/null
         bash -c "exec -a $TAG-t65-svc sleep 30" & p3=$!; sleep 0.5
@@ -484,7 +498,7 @@ t65() { elog=/var/log/auditd-modular/audit.log
         systemctl kill -s KILL auditd-modular-procwatch.service; sleep 3
         new=$(systemctl show -p MainPID --value auditd-modular-procwatch.service)
         sleep 2
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, re, sys
 tag, cap, p1, p3, old, new = sys.argv[1:7]
 killed, senders, started, stops = {}, {}, [], []
@@ -541,7 +555,7 @@ sys.exit(fail)' "$TAG" "$CAP/EVENT-test65.json" "$p1" "$p3" "$old" "$new"
 # Network: connect, UDP sendto, 32-bit, the trusted list and ways around it (docs/network.md)
 t66() { elog=/var/log/auditd-modular/audit.log; m=/usr/lib/apt/methods/http
         [ -f "$elog" ] || { echo "SKIP  #66 enricher not installed (deploy.sh --enrich)"; return; }
-        es=$(wc -l < "$elog"); rm -f "$CAP/EVENT-test66.json"; d=$(mktemp -d /var/tmp/acc66.XXXXXX); chmod 755 "$d"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test66.json"; d=$(mktemp -d /var/tmp/acc66.XXXXXX); chmod 755 "$d"
         curl -s -m 1 "http://192.0.2.20/$TAG" >/dev/null
         python3 -I -c "import socket; socket.socket(2, 2).sendto(b'$TAG', ('192.0.2.21', 53))"
         python3 -I -c "
@@ -585,7 +599,7 @@ ASM
           systemd-run --quiet --wait --collect ln "$m" "$d/http-link"
         fi
         sleep 3; rm -rf "$d"
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 cap, b32, trusted = sys.argv[1], sys.argv[2], sys.argv[3]
 net, links = {}, []
@@ -659,12 +673,12 @@ t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
           done; } > "$tf"
         chown root:_laurel "$tf" 2>/dev/null; chmod 0640 "$tf"
         systemctl reload auditd-modular-enrich; sleep 2
-        es=$(wc -l < "$elog")
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog")
         /usr/bin/true "$TAG-t68m"; /usr/bin/true "$TAG-t68d"; /usr/bin/true "$TAG-t68k"
         sleep 4
         if [ "$had" = yes ]; then cp -p "$bak" "$tf"; else rm -f "$tf"; fi
         rm -f "$bak"; systemctl reload auditd-modular-enrich
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 seen = {}
@@ -692,7 +706,7 @@ sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/CONFIG-test68.json"
 t69() { elog=/var/log/auditd-modular/audit.log; llog=/var/log/laurel/audit.log; tf=/etc/auditd-modular/config.toml
         { [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich && grep -q '^name = "builtin-threads"' "$tf" 2>/dev/null; } ||
           { echo "SKIP  #69 the shipped filters are not config rules on this host (enricher, deploy.sh --config)"; return; }
-        es=$(wc -l < "$elog"); ls=$(wc -l < "$llog"); rm -f "$CAP/CONFIG-test69.json"
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); ls=$(wc -l < "$llog"); li=$(stat -c %i "$llog"); rm -f "$CAP/CONFIG-test69.json"
         d=$(mktemp -d /var/tmp/acc69.XXXXXX); chmod 755 "$d"; thr=no
         if command -v cc >/dev/null; then
           printf '%s\n' '#define _GNU_SOURCE' '#include <sched.h>' '#include <stdlib.h>' '#include <sys/wait.h>' \
@@ -718,7 +732,7 @@ for p in (cg, '/sys/fs/cgroup/../../$d/'.replace('//', '/') + 'x-' + tag):
     except OSError: pass
 os.rmdir(cg)" 2>/dev/null
         sleep 4
-        tail -n +"$((ls + 1))" "$llog" > "$d/laurel"; tail -n +"$((es + 1))" "$elog" > "$d/final"
+        newlines "$llog" "$li" "$ls" > "$d/laurel"; newlines "$elog" "$ei" "$es" > "$d/final"
         python3 -I - "$TAG" "$d" "$thr" "$CAP/CONFIG-test69.json" <<'PY'
 import json, sys
 tag, d, thr, cap = sys.argv[1:]
@@ -782,12 +796,12 @@ t70() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
         if grep -q -- "-k acc-t70$" "$wf" 2>/dev/null && auditctl -l | grep -q "key=acc-t70$"; then
           echo "PASS  #70 deploy: $wf written and loaded"; PASS=$((PASS + 1))
         else echo "FAIL  #70 deploy: $wf written and loaded (see $CAP/WATCH-test70-deploy.txt)"; FAIL=$((FAIL + 1)); fi
-        es=$(wc -l < "$elog")
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog")
         cat "$d/f" > /dev/null; echo y >> "$d/f"; head -c1 /etc/shadow > /dev/null
         sleep 4
         cp -p "$bak" "$tf"; rm -f "$bak"
         sh "$REPO/scripts/deploy.sh" --config --apply >> "$CAP/WATCH-test70-deploy.txt" 2>&1
-        tail -n +"$((es + 1))" "$elog" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
 import json, sys
 d, cap = sys.argv[1], sys.argv[2]
 seen = []

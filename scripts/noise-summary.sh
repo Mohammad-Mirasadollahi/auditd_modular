@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tuning: hourly noise summary (run ON the server as root, from cron at minute 5).
-# Summarizes the PREVIOUS full hour of Laurel output (audit.log + filtered.log, current and .1 generation)
+# Summarizes the PREVIOUS full hour of Laurel output (audit.log + filtered.log, the current file and every rotated generation)
 # into one JSON line in /var/lib/auditd-modular/noise/YYYY-MM-DD.jsonl, so the data outlives log rotation
 # (local retention can be only hours). Read-only on the logs; nothing is changed in audit or Laurel.
 # Usage: sh scripts/noise-summary.sh [hour_start_epoch]   (default: start of the previous hour)
@@ -21,13 +21,17 @@ export ACPU=$(cpu_ticks auditd) LCPU=$(cpu_ticks laurel) LPID=$(pgrep -x laurel 
 DAY=$(date -d "@$START" +%F)
 
 nice -n 19 python3 -I - >> "$OUT/$DAY.jsonl" <<'EOF'
-import json, os, re, collections, time
+import glob, json, os, re, collections, time
 S, E = int(os.environ["START"]), int(os.environ["END"])
 TS = re.compile(r'^\{"ID":"(\d+)\.')
 TOPN = 60
 
 def files(base):
-    return [f for f in (base + ".1", base) if os.path.exists(f)]
+    # every rotated generation (base.N ... base.1, oldest first), then the current file; the hour is read from all
+    # of them, so a log that rotated more than once within the hour is not cut short
+    gens = sorted((f for f in glob.glob(base + ".[0-9]*") if f[len(base) + 1:].isdigit()),
+                  key=lambda f: -int(f[len(base) + 1:]))
+    return [f for f in gens + [base] if os.path.exists(f)]
 
 def scan(base):
     by_key = collections.Counter(); top = collections.Counter(); argv = collections.Counter()

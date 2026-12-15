@@ -46,6 +46,9 @@ run 2 "takes no option" "rollback.sh --dry-run refused"        env PATH="$SAFE" 
 run 0 "Emergency rollback" "rollback.sh --help prints help"   env PATH="$SAFE" /bin/sh scripts/rollback.sh --help
 run 2 "unknown option" "integrity.sh --bogus refused"          env PATH="$SAFE" /bin/sh scripts/integrity.sh --bogus
 run 0 "baseline" "integrity.sh --help prints help"             env PATH="$SAFE" /bin/sh scripts/integrity.sh --help
+# the host-specific disk watches come from /sys/block (DET-013), not from the rule file
+if grep -q 'dev/sd' rules.d/25-evasion-advanced.rules; then echo "FAIL  25-evasion-advanced.rules has a fixed /dev/sd* watch"; FAIL=$((FAIL + 1)); else echo "PASS  no fixed disk device in module 25"; PASS=$((PASS + 1)); fi
+if [ -d /sys/block ] && sh scripts/gen-host-rules.sh 2>/dev/null | grep -q 'tactic_cred_raw_disk'; then echo "PASS  gen-host-rules.sh writes the disk watches"; PASS=$((PASS + 1)); elif [ -d /sys/block ] && ls /sys/block | grep -qE '^(sd|vd|xvd|hd|nvme|mmcblk)'; then echo "FAIL  gen-host-rules.sh writes no disk watch"; FAIL=$((FAIL + 1)); else echo "SKIP  no disk on this host"; fi
 run 2 "unknown option" "noise-install.sh --bogus refused"      env PATH="$SAFE" /bin/sh scripts/noise-install.sh --bogus
 run 2 "unknown option" "gen-skip-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-skip-rules.sh --aply
 run 2 "unknown option" "gen-host-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-host-rules.sh --aply
@@ -63,6 +66,12 @@ run 2 "cannot be combined" "deploy.sh --all --no-enrich"       env PATH="$SAFE" 
 # the help text: each line of the --all list is whole (two lines were once joined)
 sh scripts/deploy.sh --help 2>&1 | grep -q -- '--config --laurel-log ram'; res $? "deploy.sh --help: --all list intact"
 grep -q -- '--net-filter --config --laurel-log ram' README.md; res $? "README: --all list names --config"
+
+echo "== skip rule"
+# the 32-bit syscalls the kernel counts in a watch's classes must stay out of the skip rule (probe does not list them)
+for sc in chown32 fchown32 lchown32 truncate64 ftruncate64; do
+  grep -E '^KEEP=' scripts/gen-skip-rules.sh | grep -qw "$sc"; res $? "gen-skip-rules.sh keeps $sc out of the skip rule"
+done
 
 echo "== acceptance runner"
 n=$(grep -c '^t[0-9]*()' tests/acceptance/run.sh)
