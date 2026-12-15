@@ -293,10 +293,21 @@ def step_rules(d, inp):
     # a rule on events that carry the tamper key must not drop them: make one such event and a rule for it
     rules.append({"name": "tamper-protected", "eventid": [], "match": {"SYSCALL.exe": {"is": "/usr/bin/tamper-test"}}})
     tam = None
+    # The template is the first event of the log with a project key that is no exec, and that the tamper key gives an
+    # EventID a rule may name: 4, 16 and 140-143 are refused by --config-check ("protected"), and which event comes
+    # first depends on the log (it failed on a host whose log held a kill event first).
     for ln in open(inp, "rb"):
         if b'"SYSCALL":{' in ln and b'"key":"tactic_' in ln and b'"EXECVE"' not in ln:
-            tam = json.loads(ln)
-            break
+            t = json.loads(ln)
+            t["SYSCALL"]["key"] = "tactic_evasion_tamper"
+            c = subprocess.run([BIN, "--classify"], input=json.dumps(t), capture_output=True, text=True)
+            try:
+                eid = json.loads(c.stdout.strip().splitlines()[0])[0]
+            except (ValueError, IndexError, TypeError):
+                continue
+            if eid not in (4, 16, 140, 141, 142, 143):
+                tam = json.loads(ln)
+                break
     tin = inp
     if tam:
         tam["ID"] = "1.000:999999999"

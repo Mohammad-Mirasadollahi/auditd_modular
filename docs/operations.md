@@ -140,7 +140,8 @@ tmpfs, `var-log-laurel.mount`); the enricher's `/var/log/auditd-modular/audit.lo
 A switch of `--laurel-log` stops auditd for a few seconds, waits until the enricher has read Laurel's log to its end,
 carries Laurel's process state over, mounts or unmounts, and starts everything again. If the enricher falls behind
 by more than Laurel's RAM buffer (5 files of 16 MB: about a minute at 1 000 events/s, hours at rest), it writes
-`auditd-modular-enrich ALERT input_lost` (EventID 143): alert on it in the SIEM. auditd 4.1.2 can crash (SEGV)
+`auditd-modular-enrich ALERT input_lost` (EventID 143; `reason=behind`: Laurel rotated files away unread, events are
+missing; `partial` and `restart`: the saved position was unusable, events may repeat): alert on it in the SIEM. auditd 4.1.2 can crash (SEGV)
 while it stops; systemd starts it again normally (lab, also seen before this change).
 
 ## 4. Tune

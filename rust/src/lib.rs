@@ -118,7 +118,19 @@ pub fn audit_user(text: &str, seq: u32) -> io::Result<()> {
     body.push(0);
     s.send(&nlmsg(AUDIT_USER, NLM_F_REQUEST | NLM_F_ACK, seq, &body))?;
     let mut buf = [0u8; 8192];
-    s.recv(&mut buf)?;
+    let n = s.recv(&mut buf)?;
+    ack_status(&buf[..n])
+}
+
+/// The kernel's answer to a request with NLM_F_ACK: NLMSG_ERROR with error 0 is the ack, a negative error is the
+/// errno (EPERM when the process has no CAP_AUDIT_WRITE: the record was not written).
+pub fn ack_status(reply: &[u8]) -> io::Result<()> {
+    if reply.len() >= 20 && u16::from_ne_bytes([reply[4], reply[5]]) == NLMSG_ERROR {
+        let e = i32::from_ne_bytes([reply[16], reply[17], reply[18], reply[19]]);
+        if e < 0 {
+            return Err(io::Error::from_raw_os_error(-e));
+        }
+    }
     Ok(())
 }
 
@@ -181,6 +193,9 @@ pub fn laurel_encode(raw: &[u8]) -> String {
                 '%' => out.push_str("%25"),
                 '+' => out.push_str("%2b"),
                 c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("%{:02x}", c as u32)),
+                // measured on Laurel 0.8.2 (echo with each of these in an argument): the byte order mark is
+                // written as %ef%bb%bf; U+2028, U+0085, U+200B, U+00AD, U+FFFE, U+202E and others stay as they are
+                '\u{feff}' => out.push_str("%ef%bb%bf"),
                 c => out.push(c),
             }
         }
@@ -258,6 +273,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ack_errors_are_reported() {
+        let mut ok = vec![0u8; 36];
+        ok[4..6].copy_from_slice(&NLMSG_ERROR.to_ne_bytes());
+        assert!(ack_status(&ok).is_ok()); // error 0 = ack
+        ok[16..20].copy_from_slice(&(-1i32).to_ne_bytes());
+        assert_eq!(ack_status(&ok).unwrap_err().raw_os_error(), Some(1)); // EPERM
+        assert!(ack_status(&[]).is_ok());
+    }
+
+    #[test]
     fn encode_like_laurel() {
         // lab: Laurel v0.8.2 output for the same bytes (docs/config.md section 6)
         assert_eq!(laurel_encode(b"tail -n +5 %x"), "tail -n %2b5 %25x");
@@ -265,6 +290,8 @@ mod tests {
         assert_eq!(laurel_encode(b"x\xff\x01y"), "x%ff%01y");
         assert_eq!(laurel_encode("caf\u{e9} \u{a0}".as_bytes()), "caf\u{e9} \u{a0}");
         assert_eq!(laurel_encode(b"g\xc3h"), "g%c3h");
+        assert_eq!(laurel_encode("a\u{feff}b".as_bytes()), "a%ef%bb%bfb");
+        assert_eq!(laurel_encode("\u{2028}\u{85}\u{200b}\u{ad}\u{fffe}\u{202e}".as_bytes()), "\u{2028}\u{85}\u{200b}\u{ad}\u{fffe}\u{202e}");
     }
 
     #[test]

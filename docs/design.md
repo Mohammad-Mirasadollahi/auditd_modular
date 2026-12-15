@@ -108,9 +108,9 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles | DET-015..021 |
 | `31-persistence-extended.rules` | user/runtime systemd units, generators, SysV init, at/anacron, MOTD, udev, module autoload config, shell/env files, boot chain, system binaries, file capabilities | DET-033..052 |
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |
-| `34-privesc.rules` | SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-069..075 |
+| `34-privesc.rules` | shadow and sudoers watches (before 35: an edit by rename keeps their key), SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-025, DET-026, DET-069..075 |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
-| `40-cred-privesc.rules` | shadow, sudoers, chmod/SUID, setuid family | DET-025..028 |
+| `40-cred-privesc.rules` | chmod/SUID, setuid family | DET-027..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
@@ -129,7 +129,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 5. **Do not filter on success where failures matter.** Non-blocking `connect` returns `EINPROGRESS`; a failed module load
    or ptrace attempt is itself suspicious.
 6. **`-F dir=` needs a path.** Descriptor-based calls (`ftruncate`) have no PATH record and cannot match `dir=`.
-7. **Unknown syscall names:** auditd 3.1.2 does not know `fchmodat2`; the rule uses its x86_64 number (452).
+7. **Unknown syscall names:** auditd 3.1.2 did not know `fchmodat2` (4.1 does); the rule uses its x86_64 number (452), which loads on both.
    Syscall numbers are architecture-specific.
 8. **Use `-c`, not `-i`,** in the base module, so a rule that fails to load makes `augenrules` report failure.
 9. Distribution defaults: Ubuntu's `/etc/audit/rules.d/audit.rules` contains `-D` and sorts after `00-…`; move it away
@@ -201,12 +201,19 @@ follows Laurel's log and fills it in:
    and the cached `,"ARGV":[...],"ARGV_STR":"..."` fragment is inserted into the original line, so the other bytes
    are unchanged. Lines of an unexpected shape take the full parse (`--slow` forces it; same fields, verified on
    179 641 lab events): `ID` not first, a line that does not end with `}` (text after the object, or a line cut
-   short), a second `"ID":` (a cut line followed by the next one, or `ID` twice) or an `EVENT` key already there.
-   These are cheap checks, not a full JSON check (that costs 25–35% more CPU; these 2–5%, lab 2026-12-15): a line
-   broken inside (a missing brace, an extra comma) still takes the fast path and keeps its broken shape. Laurel
-   writes none of these (0 of 55 530 lab lines).
+   short), a second `"ID":` (a cut line followed by the next one, or `ID` twice), an `EVENT` key already there, a
+   `SYSCALL` record twice in one line (the full parse keeps the last), and any line that is not valid JSON as a whole.
+   The last check is a plain scan (`clearly_valid_json`: structure, strings, numbers, UTF-8, no control character, at
+   most 128 levels), not a tree: a full parse of every line costs 25-35% more CPU, the scan about 10-15% of the
+   enricher's own run (about 2 microseconds a line, lab 2026-12-15). It says "valid" only when it is sure; anything
+   doubtful (a lone surrogate escape, a control character) takes the full parse, which decides. A line that is not
+   valid JSON is written as it is, as on the reference path. Laurel writes none of these (0 of 55 530 lab lines).
    If the saved position is inside a line (the input file is not the one it was saved for: an inode reused), the
-   rest of that line is skipped and `ALERT input_lost reason=partial` is written.
+   rest of that line is skipped and `ALERT input_lost reason=partial` is written. A state file that exists but
+   cannot be read is not a first run: reading restarts at the oldest input file (events may repeat, none is
+   skipped) and `reason=restart` is written. State files are on disk before the rename that publishes them. A write
+   error on the output stops the enricher (exit 1, systemd restarts it) before the position is saved: nothing is
+   skipped. A loss held back by the 10 s rate limit is reported when the 10 s are over.
 1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 100 000, least recently used dropped first;
    the 20 000 most recent are kept across restarts).
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
@@ -255,7 +262,12 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 1. **No DNS content with PID.** Complement with resolver logging, or an eBPF sensor (Falco, Tetragon).
 2. **Detection only.** Nothing is blocked and deleted files are not archived. Complement with `noexec,nosuid,nodev` on
    `/tmp`, `/var/tmp`, `/dev/shm`, and fapolicyd or Tetragon enforcement.
-3. **32-bit syscalls:** only modules 10 and 11 have `arch=b32` rules. A 32-bit binary can make the other syscalls unaudited.
+3. **32-bit syscalls:** only modules 04, 05, 10, 11, 12, 25 (DET-014) and 50 have `arch=b32` rules; watches (`-w`) see 32-bit syscalls too. A 32-bit binary can make the other syscalls unaudited.
+   **A watch on a directory that does not exist yet** is a watch of that name only: auditctl makes a directory watch
+   when the directory is there at load time. Files created below it later are not recorded until the rules are loaded
+   again (`/etc/zsh/` on a host without zsh). The integrity check records which watched directories exist
+   (`watchdir` lines of the baseline) and raises an ALERT when one appears or goes away, with the command that loads
+   the rules again.
 4. **Early boot:** without `audit=1` on the kernel command line, processes started before auditd have no audit context.
    Recommended: `audit=1 audit_backlog_limit=8192`.
 5. **Rules are not locked.** Root can change the rules or stop auditd. Every change writes a `CONFIG_CHANGE` record and
@@ -267,4 +279,4 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 9. **The enricher is outside the kernel and Laurel.** If it stops, the SIEM stops receiving events (Laurel's log keeps
    them); the integrity check and the heartbeat watchdog alert on it. Its `/proc` fallback can miss processes that
    exited before it ran, and it cannot verify a parent whose comm is not in the event against pid reuse.
-10. Device paths (`/dev/sda`) and syscall numbers (452) in the rules are host/architecture-specific; check them per host.
+10. Device paths are written per host (`gen-host-rules.sh`, DET-013); the syscall number 452 in the rules is architecture-specific (x86_64).

@@ -680,6 +680,188 @@ fn is_recent(t: f64, now: f64, max_age: f64) -> bool {
     (now - t).abs() < max_age
 }
 
+/// A line that is valid JSON beyond doubt (RFC 8259: structure, strings, numbers, UTF-8, at most 128 levels, as
+/// serde_json allows). Anything doubtful is "not": the caller then takes the full parse, which decides. So it may say
+/// no to a valid line (a lone surrogate escape, more than 128 levels), never yes to an invalid one. It is a plain scan
+/// without a tree (a full serde parse of every line cost 25-35% of the run, this one a few percent).
+fn clearly_valid_json(b: &[u8]) -> bool {
+    #[derive(PartialEq, Clone, Copy)]
+    enum S {
+        Val,
+        ValOrEnd,
+        KeyOrEnd,
+        Key,
+        Colon,
+        After,
+    }
+    // valid UTF-8, and no control character at all (not even a tab or a carriage return between tokens): Laurel
+    // escapes them all, so a line that has one is "doubtful" and takes the full parse
+    if b.iter().any(|&c| c < 0x20) || std::str::from_utf8(b).is_err() {
+        return false;
+    }
+    let n = b.len();
+    let mut i = 0;
+    let mut stack = [0u8; 128];
+    let mut d = 0usize;
+    let mut st = S::Val;
+    loop {
+        while i < n && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        }
+        if i >= n {
+            return d == 0 && st == S::After;
+        }
+        let c = b[i];
+        match st {
+            S::Val | S::ValOrEnd => match c {
+                b'{' | b'[' => {
+                    if d >= 128 {
+                        return false;
+                    }
+                    stack[d] = c;
+                    d += 1;
+                    i += 1;
+                    st = if c == b'{' { S::KeyOrEnd } else { S::ValOrEnd };
+                }
+                b']' if st == S::ValOrEnd => {
+                    d -= 1; // ValOrEnd is only entered right after a '[' pushed
+                    i += 1;
+                    st = S::After;
+                }
+                b'"' => match string_end(b, i) {
+                    Some(e) => {
+                        i = e;
+                        st = S::After;
+                    }
+                    None => return false,
+                },
+                b'-' | b'0'..=b'9' => match number_end(b, i) {
+                    Some(e) => {
+                        i = e;
+                        st = S::After;
+                    }
+                    None => return false,
+                },
+                b't' | b'f' | b'n' => {
+                    let w: &[u8] = match c {
+                        b't' => b"true",
+                        b'f' => b"false",
+                        _ => b"null",
+                    };
+                    if !b[i..].starts_with(w) {
+                        return false;
+                    }
+                    i += w.len();
+                    st = S::After;
+                }
+                _ => return false,
+            },
+            S::KeyOrEnd | S::Key => match c {
+                b'}' if st == S::KeyOrEnd => {
+                    d -= 1;
+                    i += 1;
+                    st = S::After;
+                }
+                b'"' => match string_end(b, i) {
+                    Some(e) => {
+                        i = e;
+                        st = S::Colon;
+                    }
+                    None => return false,
+                },
+                _ => return false,
+            },
+            S::Colon => {
+                if c != b':' {
+                    return false;
+                }
+                i += 1;
+                st = S::Val;
+            }
+            S::After => {
+                if d == 0 {
+                    return false; // something after the top-level value
+                }
+                let top = stack[d - 1];
+                match c {
+                    b',' => {
+                        st = if top == b'{' { S::Key } else { S::Val };
+                        i += 1;
+                    }
+                    b'}' if top == b'{' => {
+                        d -= 1;
+                        i += 1;
+                    }
+                    b']' if top == b'[' => {
+                        d -= 1;
+                        i += 1;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    }
+}
+
+/// The end (after the closing quote) of the string that starts at b[i] == '"'; None for anything not clearly valid.
+/// Control characters were refused for the whole line before (clearly_valid_json), so only the quote and the
+/// backslash are looked for here, with memchr.
+fn string_end(b: &[u8], mut i: usize) -> Option<usize> {
+    i += 1;
+    loop {
+        i += memchr::memchr2(b'"', b'\\', b.get(i..)?)?;
+        if b[i] == b'"' {
+            return Some(i + 1);
+        }
+        i += 1; // the backslash
+        match *b.get(i)? {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
+            b'u' => {
+                let h = b.get(i + 1..i + 5)?;
+                if !h.iter().all(|x| x.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let v = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
+                if (0xd800..=0xdfff).contains(&v) {
+                    return None; // surrogates: left to the full parse
+                }
+                i += 5;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The end of the number that starts at b[i] ('-' or a digit): -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+fn number_end(b: &[u8], mut i: usize) -> Option<usize> {
+    let digits = |mut j: usize| -> Option<usize> {
+        let s = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > s { Some(j) } else { None }
+    };
+    if b[i] == b'-' {
+        i += 1;
+    }
+    match *b.get(i)? {
+        b'0' => i += 1,
+        b'1'..=b'9' => i = digits(i)?,
+        _ => return None,
+    }
+    if b.get(i) == Some(&b'.') {
+        i = digits(i + 1)?;
+    }
+    if matches!(b.get(i), Some(b'e') | Some(b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+') | Some(b'-')) {
+            i += 1;
+        }
+        i = digits(i)?;
+    }
+    Some(i)
+}
+
 // ------------------------------------------------------------------ the enricher
 
 enum Res {
@@ -868,6 +1050,17 @@ impl Enricher {
         // decides; none of the 55 530 lab lines of 2026-12-15 has any of these. A line broken inside (a missing
         // brace, an extra comma) still takes the fast path: docs/design.md, "Lines of an unexpected shape".
         if ln.last() != Some(&b'}') || memfind(&ln[m_end..], b"\"ID\":").is_some() || memfind(ln, b"\"EVENT\":").is_some() {
+            return Res::Slow;
+        }
+        // a SYSCALL record twice at the top level: the full parse keeps the last; and a line that is not valid JSON
+        // is written as it is, with no EVENT (docs/design.md)
+        let sk = b"\"SYSCALL\":{";
+        if let Some(p) = memfind(ln, sk) {
+            if memfind(&ln[p + sk.len()..], sk).is_some() {
+                return Res::Slow;
+            }
+        }
+        if !clearly_valid_json(ln) {
             return Res::Slow;
         }
         let i = m_end + 1;
@@ -1603,13 +1796,25 @@ fn parse_args() -> Args {
     a
 }
 
+/// The text of an ALERT input_lost record.
+fn input_lost_text(why: &str, n: u64, input: &str) -> String {
+    let what = match why {
+        "partial" => "the saved position was inside a line: the input file is not the one it was saved for (inode \
+                      reused); the rest of that line was skipped",
+        "restart" => "the saved position or file is not usable: reading restarted at the oldest file of the input, \
+                      so events may repeat",
+        _ => "Laurel rotated away log files before they were read; events are missing: docs/design.md, Log storage",
+    };
+    format!("ALERT input_lost reason={} count={} input={} ({})", why, n, input, what)
+}
+
 /// --classify: one JSON event per input line -> [EventID, [DET...], [MITRE...]] (tests/event-ids/check.py).
 fn classify_mode() {
     let t = load_tables();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
-    for ln in stdin.lock().lines().map_while(Result::ok) {
-        let r = match serde_json::from_str::<Value>(&ln) {
+    for ln in stdin.lock().split(b'\n').map_while(Result::ok) {
+        let r = match serde_json::from_slice::<Value>(&ln) {
             Ok(Value::Object(ev)) => {
                 let (e, d, m) = t.classify_event(&ev);
                 serde_json::json!([e, d, m]).to_string()
@@ -1626,6 +1831,8 @@ fn write_with<F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Result<()>>(p
     let mut w = std::io::BufWriter::with_capacity(1 << 16, File::create(&tmp)?);
     f(&mut w)?;
     w.flush()?;
+    // on disk before the rename: after a power loss the old file or the new one, not an empty one
+    w.get_ref().sync_all()?;
     drop(w);
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     std::fs::rename(&tmp, path)
@@ -1633,7 +1840,11 @@ fn write_with<F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Result<()>>(p
 
 fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
     let tmp = format!("{}.new", path);
-    std::fs::write(&tmp, v.to_string())?;
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(v.to_string().as_bytes())?;
+        f.sync_all()?;
+    }
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     std::fs::rename(&tmp, path)
 }
@@ -1731,8 +1942,16 @@ fn head_records(v: &[u8], recs: &[String]) -> Option<Map<String, Value>> {
     for (name, key) in [("EVENT", &b",\"EVENT\":"[..]), ("SYSCALL", &b",\"SYSCALL\":"[..])] {
         let at = memfind(v, key)? + key.len();
         // the first value only (an object ends itself; what follows is not read)
-        let val = serde_json::Deserializer::from_slice(&v[at..]).into_iter::<Value>().next()?.ok()?;
+        let mut it = serde_json::Deserializer::from_slice(&v[at..]).into_iter::<Value>();
+        let val = it.next()?.ok()?;
         if !val.is_object() {
+            return None;
+        }
+        // the same record twice at the top level: a full parse keeps the last, so take that path (the SYSCALL
+        // record has a key "SYSCALL":"name" of its own, which is a string, not an object)
+        let mut again = key.to_vec();
+        again.push(b'{');
+        if memfind(&v[at + it.byte_offset()..], &again).is_some() {
             return None;
         }
         ev.insert(name.into(), val);
@@ -1849,7 +2068,8 @@ fn dry_run_mode(path: &str, input: &str, samples: usize) -> ! {
 fn explain_mode(rule: bool) {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
-    for ln in stdin.lock().lines().map_while(Result::ok) {
+    for ln in stdin.lock().split(b'\n').map_while(Result::ok) {
+        let ln = String::from_utf8_lossy(&ln).into_owned();
         let ev = match serde_json::from_str::<Value>(&ln) {
             Ok(Value::Object(ev)) => ev,
             _ => {
@@ -1894,6 +2114,7 @@ fn main() {
     let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
     let argv_file = format!("{}.argv", a.state);
     let (mut ino, mut offset): (Option<u64>, u64) = (None, 0);
+    let mut state_bad = false;
     match std::fs::read_to_string(&a.state) {
         Ok(s) => match serde_json::from_str::<Value>(&s) {
             Ok(st) if st.get("ino").is_some() && st.get("offset").is_some() => {
@@ -1903,10 +2124,22 @@ fn main() {
                     en.cache.load(rows); // state files written before the command lines had their own file
                 }
             }
-            _ => eprintln!("enrich: ignoring unreadable state {}", a.state),
+            _ => {
+                eprintln!("enrich: unreadable state {}", a.state);
+                state_bad = true;
+            }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!("enrich: ignoring unreadable state {}: {}", a.state, e),
+        Err(e) => {
+            eprintln!("enrich: unreadable state {}: {}", a.state, e);
+            state_bad = true;
+        }
+    }
+    // A state file that exists but cannot be used is not a first run: the position is lost, so reading starts at
+    // the oldest file of the input (events may repeat, none is skipped) and input_lost reason=restart is written.
+    // inode 0 never exists: Follower::new takes it as "the saved file is gone".
+    if state_bad {
+        ino = Some(0);
     }
     let have_argv_file = std::path::Path::new(&argv_file).exists();
     if have_argv_file {
@@ -1958,6 +2191,7 @@ fn main() {
     }
 
     let mut lost_n = 0u64;
+    let mut lost_why = "behind";
     let mut lost_t: Option<Instant> = None;
     let mut last_save = Instant::now();
     let mut last_argv: Option<Instant> = if have_argv_file { Some(Instant::now()) } else { None };
@@ -1965,7 +2199,11 @@ fn main() {
         // The read position is saved every SAVE_EVERY s; the command lines only when the cache changed, at most
         // every ARGV_SAVE_EVERY s, and at stop. They are written first, so a saved position never refers to
         // command lines that were not saved.
-        let _ = out.sync();
+        // a failed write must not be followed by a saved position: that would skip the lines not written
+        if let Err(e) = out.sync() {
+            eprintln!("enrich: cannot write {}: {}", a.output, e);
+            std::process::exit(1);
+        }
         if en.cache.changes > 0 && (final_ || last_argv.map_or(true, |t| t.elapsed().as_secs_f64() >= ARGV_SAVE_EVERY)) {
             let n = a.state_entries;
             if let Err(e) = write_with(&argv_file, |w| en.cache.dump_to(n, w)) {
@@ -2015,6 +2253,7 @@ fn main() {
                             if let Some(ev) = part {
                                 decision = t.decide(eid, &ev);
                             }
+
                             if let Decision::Mark(i) = decision {
                                 if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(&v) {
                                     config::mark(&mut ev, &t.rules[i].name);
@@ -2074,22 +2313,26 @@ fn main() {
             std::process::exit(1);
         }
         if n > 0 {
-            let _ = out.flush();
+            if let Err(e) = out.flush() {
+                eprintln!("enrich: cannot write {}: {}", a.output, e);
+                std::process::exit(1);
+            }
         }
         for why in std::mem::take(&mut src.lost) {
             // rate-limited: one record per 10 s, with the number of losses since the last one
             lost_n += 1;
+            lost_why = why;
             if lost_t.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
-                let what = if why == "partial" {
-                    "the saved position was inside a line: the input file is not the one it was saved for (inode \
-                     reused); the rest of that line was skipped"
-                } else {
-                    "Laurel rotated away log files before they were read; events are missing: docs/design.md, Log storage"
-                };
-                alert(&format!("ALERT input_lost reason={} count={} input={} ({})", why, lost_n, a.input, what));
+                alert(&input_lost_text(why, lost_n, &a.input));
                 lost_n = 0;
                 lost_t = Some(Instant::now());
             }
+        }
+        // losses held back by the rate limit are reported once the 10 s are over, not only at the next loss
+        if lost_n > 0 && lost_t.map_or(false, |t| t.elapsed().as_secs_f64() >= 10.0) {
+            alert(&input_lost_text(lost_why, lost_n, &a.input));
+            lost_n = 0;
+            lost_t = Some(Instant::now());
         }
         if last_save.elapsed().as_secs_f64() >= SAVE_EVERY {
             save(&mut en, &mut out, &src, false);
@@ -2426,6 +2669,69 @@ mod tests {
             assert!(!dir.join(format!("g{}.log.1", gens)).exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_check_never_says_yes_to_invalid() {
+        let ok = |s: &str| clearly_valid_json(s.as_bytes());
+        for good in ["{}", "[]", "  {\"a\":[1,-2.5e+3,0,true,false,null,\"x\\u00e9\\n\"],\"b\":{\"c\":{}}} ", "\"s\"", "-0.0", "1e5"] {
+            assert!(ok(good), "{}", good);
+        }
+        for bad in ["", " ", "{", "}", "{\"a\":}", "{\"a\":1,}", "[1,]", "[,]", "[1 2]", "{\"a\" 1}", "{a:1}", "01", "1.", ".5",
+                    "1e", "+1", "tru", "nulll", "\"a", "\"a\\x\"", "{} {}", "{}x", "[\"a\nb\"]", "{\"a\":1}}", "[[]",
+                    "{\"a\":\"\\ud800\"}" /* doubtful: left to the full parse */] {
+            assert!(!ok(bad), "{:?}", bad);
+        }
+        assert!(!clearly_valid_json(b"\"\xff\"")); // not UTF-8
+        assert!(!ok(&"[".repeat(129)) && !ok(&format!("{}{}", "[".repeat(129), "]".repeat(129))));
+        assert!(ok(&format!("{}{}", "[".repeat(128), "]".repeat(128))));
+        // differential: mutations of real-shaped lines; a "yes" must be a "yes" of serde_json too
+        let mut seeds: Vec<Vec<u8>> = corpus().into_iter().filter(|l| l.len() > 20 && l.len() < 5000).collect();
+        seeds.push(br#"{"a":[1,2,{"b":"c\"d"}],"e":-1.5E+3,"f":null}"#.to_vec());
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut yes = 0;
+        for _ in 0..40000 {
+            let mut l = seeds[(rnd() % seeds.len() as u64) as usize].clone();
+            for _ in 0..(1 + rnd() % 3) {
+                if l.is_empty() {
+                    break;
+                }
+                let at = (rnd() % l.len() as u64) as usize;
+                match rnd() % 4 {
+                    0 => { l.remove(at); }
+                    1 => l.insert(at, b",:{}[]\"\\ 0aeE-+.\n"[(rnd() % 17) as usize]),
+                    2 => l[at] = (rnd() % 256) as u8,
+                    _ => l.truncate(at),
+                }
+            }
+            if clearly_valid_json(&l) {
+                yes += 1;
+                assert!(serde_json::from_slice::<serde_json::Value>(&l).is_ok(), "yes for invalid: {}", String::from_utf8_lossy(&l));
+            }
+        }
+        assert!(yes > 0);
+        // and every valid line of the corpus is a "yes" (else the fast path would be lost for it)
+        for l in corpus() {
+            if serde_json::from_slice::<serde_json::Value>(&l).is_ok() && !l.contains(&0xed) {
+                assert!(clearly_valid_json(&l), "no for valid: {}", String::from_utf8_lossy(&l));
+            }
+        }
+    }
+
+    #[test]
+    fn head_records_takes_the_last_of_a_repeated_record() {
+        let l = br#"{"ID":"1.0:1","EVENT":{"EventID":1},"SYSCALL":{"exe":"/a","SYSCALL":"openat"},"SYSCALL":{"exe":"/b","SYSCALL":"openat"}}"#;
+        // a repeated top-level record: not decided on the head (None); the nested "SYSCALL":"openat" is no repeat
+        assert!(head_records(l, &["SYSCALL".to_string()]).is_none());
+        let one = br#"{"ID":"1.0:1","EVENT":{"EventID":1},"SYSCALL":{"exe":"/a","SYSCALL":"openat"},"PATH":[]}"#;
+        let m = head_records(one, &["SYSCALL".to_string()]).unwrap();
+        assert_eq!(m["SYSCALL"]["exe"], "/a");
     }
 
     #[test]

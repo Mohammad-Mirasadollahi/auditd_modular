@@ -470,7 +470,7 @@ fn parse_watches(root: &toml::Table, pr: &mut Problems, warnings: &mut Vec<Strin
     }
     let project = project_keys();
     let mut names: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Watch> = Vec::new();
     for (i, w) in list.iter().enumerate().take(MAX_WATCHES) {
         let n = i + 1;
         let base = keys(&["watch", &i.to_string()]);
@@ -559,11 +559,14 @@ fn parse_watches(root: &toml::Table, pr: &mut Problems, warnings: &mut Vec<Strin
         }
         let line = pr.line(&with(&base, "path"));
         // the shape of the path cannot tell a directory; a final "/" is refused, so only the host can (warnings)
-        // the kernel uses the first rule that matches: a later watch of the same path whose access an earlier one
-        // already covers would never get its name into an event
-        if let Some(w) = out.iter().find(|w: &&Watch| w.path == path && perms.chars().all(|c| w.perms.contains(c))) {
-            pr.add(&with(&base, "access"), format!("{}: watch {} (line {}) already records this access to {}:                                                     events would carry only its name; merge the two", label, w.name,
-                                                   w.line, path));
+        // the kernel uses the first rule that matches: a later watch of the same path whose access the earlier ones
+        // together already record would never get its name into an event
+        let earlier: Vec<&Watch> = out.iter().filter(|w| w.path == path).collect();
+        if !earlier.is_empty() && perms.chars().all(|c| earlier.iter().any(|w| w.perms.contains(c))) {
+            let first = earlier[0];
+            pr.add(&with(&base, "access"), format!("{}: watch {} (line {}) already records this access to {}: events \
+                                                    would carry only its name; merge the two", label, first.name,
+                                                   first.line, path));
             continue;
         }
         if perms.contains('r') && is_busy_dir(&path) {
@@ -1445,6 +1448,11 @@ mod tests {
         assert!(two("[\"read\"]", "[\"read\"]").is_err());
         assert_eq!(two("[\"read\"]", "[\"read\", \"write\"]").unwrap().watches.len(), 2);
         assert_eq!(two("[\"write\"]", "[\"read\"]").unwrap().watches.len(), 2);
+        // the access of several earlier watches together
+        let e = watch("name = \"w1\"\npath = \"/opt/x\"\naccess = [\"read\"]\n[[watch]]\nname = \"w2\"\npath = \"/opt/x\"\n\
+                       access = [\"write\"]\n[[watch]]\nname = \"w3\"\npath = \"/opt/x\"\naccess = [\"read\", \"write\"]")
+            .err().unwrap();
+        assert!(e.contains("w3") && e.contains("already records this access to /opt/x: events would carry"), "{}", e);
         // access
         for (a, want) in [("[\"exec\"]", "not known"), ("[]", "non-empty"), ("\"read\"", "must be a list"),
                           ("[\"read\", \"read\"]", "twice"), ("[\"reed\"]", "did you mean 'read'")] {
