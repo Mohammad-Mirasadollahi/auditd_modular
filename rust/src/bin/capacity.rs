@@ -71,6 +71,15 @@ fn read_conf(path: &str) -> Conf {
         }
     }
     c.window = c.window.max(5);
+    // a percentage of 0 would be reached by an idle host (an ALERT every window): out of range keeps the default
+    if !(1..=100).contains(&c.warn_pct) {
+        eprintln!("{}: warn_pct must be 1-100: using 80", path);
+        c.warn_pct = 80;
+    }
+    if !(1..=100).contains(&c.queue_pct) {
+        eprintln!("{}: queue_pct must be 1-100: using 10", path);
+        c.queue_pct = 10;
+    }
     c
 }
 
@@ -328,7 +337,8 @@ fn main() {
     }
     let log = arg(&args, "--log").unwrap_or_else(|| "/var/log/auditd-modular/capacity.log".into());
     let config = arg(&args, "--config").unwrap_or_else(|| CONF.into());
-    let window_override: i64 = arg(&args, "--window").and_then(|s| s.parse().ok()).unwrap_or(0);
+    // the same floor as the config file's window
+    let window_override: i64 = arg(&args, "--window").and_then(|s| s.parse().ok()).map_or(0, |w: i64| w.max(5));
     let duration: f64 = arg(&args, "--for").and_then(|s| s.parse().ok()).unwrap_or(0.0);
 
     install_signals();
@@ -377,6 +387,10 @@ fn main() {
                 backlog = s.backlog as i64;
                 limit = s.backlog_limit as i64;
                 lost = s.lost as i64;
+                // the counter was reset (auditctl --reset-lost): what it counts now is new
+                if lost < lost0 {
+                    lost0 = 0;
+                }
             }
             Err(e) => eprintln!("audit status: {}", e),
         }
@@ -543,6 +557,8 @@ fn top_report(input: &str, final_log: &str, secs: u64) {
     println!("  {:<26} {:>6.1}%  (auditd + laurel + enricher)", "pipeline", pipe);
     println!();
     let lost0 = st0.as_ref().map_or(lost1, |s| s.lost as i64);
+    // lost reset during the report (auditctl --reset-lost): what it counts now is new
+    let lost0 = if lost1 < lost0 { 0 } else { lost0 };
     println!("events (Laurel's log): {:.0}/s, busiest second {} at {}", events as f64 / wall, peak,
              if peak_t != 0 { strftime("%H:%M:%S", peak_t) } else { "-".into() });
     println!("kernel queue: max {} of {}, records lost {}", max_backlog, limit, lost1 - lost0);
@@ -629,5 +645,23 @@ mod tests {
         source_key(&mut k, OTHER, b"-");
         assert_eq!(m[&k], 10);
         assert_eq!(top(&m, 1)[0], ("(other)".to_string(), "-".to_string(), 10, 0));
+    }
+
+    #[test]
+    fn conf_limits() {
+        let d = std::env::temp_dir().join(format!("acc-cap-{}", std::process::id()));
+        let w = |t: &str| {
+            std::fs::write(&d, t).unwrap();
+            read_conf(d.to_str().unwrap())
+        };
+        let c = w("ceiling = 2500\nwarn_pct = 0\nqueue_pct = 0\nwindow = 1\n");
+        assert_eq!((c.ceiling, c.warn_pct, c.queue_pct, c.window), (2500, 80, 10, 5));
+        let c = w("ceiling=10 # c\nwarn_pct=101\nqueue_pct=50\nwindow=x\n");
+        assert_eq!((c.ceiling, c.warn_pct, c.queue_pct, c.window), (10, 80, 50, 60));
+        let c = w("ceiling = -5\nwarn_pct = 90\n");
+        assert_eq!((c.ceiling, c.warn_pct), (0, 90));
+        std::fs::remove_file(&d).unwrap();
+        let c = read_conf("/nonexistent/capacity.conf");
+        assert_eq!((c.ceiling, c.warn_pct, c.queue_pct, c.window), (0, 80, 10, 60));
     }
 }
