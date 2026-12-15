@@ -80,7 +80,10 @@ these programs as services.
 
 Never on the list (the generator refuses them, also from the host file): shells, interpreters and generic network
 tools that can connect anywhere: `sh`, `bash`, `dash`, `zsh`, `python*`, `perl`, `ruby`, `node`, `php*`, `java`,
-`curl`, `wget`, `nc`, `ncat`, `socat`, `ssh`, `scp`, `sftp`, `telnet`, `openssl`, `git`, `busybox`, `env`. This is
+`curl`, `wget`, `nc`, `ncat`, `socat`, `ssh`, `scp`, `sftp`, `telnet`, `openssl`, `git`, `gawk` (`/inet/tcp`),
+`rsync`, `ftp`, `tnftp`, `lftp`, `busybox`, `env`. The name before a `.` counts too: `/usr/bin/nc` is a link to
+`nc.openbsd` on Debian and Ubuntu, and the generator checks the link's target. A path with a space or a control
+character is skipped (an audit rule cannot hold it). This is
 why `unattended-upgrades` (Python) and `dnf` 4 (Python) are not listed: their downloads go through the APT methods
 (listed) or are logged.
 

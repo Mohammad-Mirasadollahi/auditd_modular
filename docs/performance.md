@@ -274,7 +274,8 @@ in the last seconds of the window may be counted in Laurel's log and not yet in 
 count is never below 0.
 
 `/etc/auditd-modular/capacity.conf` holds `ceiling` (events/s), and optionally `warn_pct` (80), `queue_pct` (10) and
-`window` (60 s); the monitor rereads it when it changes. Without a ceiling only `queue_filling` and `records_lost`
+`window` (60 s); the monitor rereads it when it changes. A percentage outside 1–100 is ignored with a message (0 would
+be reached by an idle host: an ALERT every window), and a window under 5 s counts as 5 s (also with `--window`). Without a ceiling only `queue_filling` and `records_lost`
 are reported. Cost on the lab host: under 1% of a core at 3 000 events/s (0.2 s CPU in 30 s, profiled), ≈ 20 MB RAM.
 Counting the sources did not change it measurably (2026-12-14, 30 s at 1 000 forks/s: 0.12% of a core before, 0.13%
 after; 300 program starts/s: 0.12% before, 0.11% after).

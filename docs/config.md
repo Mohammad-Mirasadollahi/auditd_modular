@@ -174,7 +174,7 @@ Records without a syscall have other shapes, depending on who wrote them (lab):
 
 | Record | Path of the text |
 | :--- | :--- |
-| Written by the pipeline's programs (process watcher `KILLED`, EventID 5; enricher, EventID 143) | `USER.msg`, a string: `auditd-modular-procwatch KILLED pid=... comm="sleep" cmdline="sleep 300"` |
+| Written by the pipeline's programs (process watcher `KILLED`, EventID 5; enricher, EventID 143) | `USER.msg`, a string: `auditd-modular-procwatch KILLED pid=... comm="sleep" cmdline=73...` (a command line with a space is hex) |
 | Written through `auditctl -m` (integrity check, EventID 140) | `USER.msg.text` plus fields Laurel split off (`USER.msg.lost`, `USER.msg.exe`) |
 | Service start/stop (EventID 4) | `SERVICE_START.msg.unit`, `SERVICE_STOP.msg.unit` |
 
@@ -212,8 +212,8 @@ All comparisons are case-sensitive and byte-exact on the value as defined in sec
 | `begins_with` | string | a string that starts with the value | |
 | `ends_with` | string | a string that ends with the value | |
 | `contains` | string | a string that contains the value | |
-| `regex` | string | a string the expression matches | [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax): linear time, no look-around or back-references; unanchored unless `^`/`$` are used; compiled at load |
-| `cidr` | IPv4/IPv6 network or address, or a list of them | an IP address inside one of them | an IPv4 network also matches the IPv4-mapped IPv6 form (`::ffff:a.b.c.d`, [RFC 4291 §2.5.5.2](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2)); not an address → false |
+| `regex` | string | a string the expression matches | [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), Unicode classes and `(?i)` included: linear time, no look-around or back-references; unanchored unless `^`/`$` are used; compiled at load |
+| `cidr` | IPv4/IPv6 network or address, or a list of them | an IP address inside one of them | an IPv4 network also matches the IPv4-mapped IPv6 form (`::ffff:a.b.c.d`, [RFC 4291 §2.5.5.2](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.5.2)); an IPv6 network is compared with an IPv4 address in that mapped form, so `::/0` and `::ffff:0:0/96` match every IPv4 address; not an address → false |
 | `lt`, `le`, `gt`, `ge` | number | a number (JSON number) <, ≤, >, ≥ the value | strings are never compared as numbers |
 
 The IPv4-mapped rule matters: a program using an IPv6 socket sends to `192.0.2.77` as `::ffff:192.0.2.77`, and that is
@@ -602,7 +602,8 @@ comes first).
 `tactic_`, or equal to a key of this project (`rust/tables.json`: the event would get that detection's DET); a path
 that is not absolute, not in plain form (`.` or `..` parts, `//`, a final `/`), with a space or a control character,
 or `/` (the kernel refuses a watch on the top directory, auditctl(8)); `access` empty, with an unknown value or one
-value twice; more than 256 watches.
+value twice; a path watched again with no access an earlier watch of it does not already record (the kernel uses the
+first rule that matches, so the later name would never be in an event: merge the two); more than 256 watches.
 
 **Warnings** (`--config-check`, on the host it runs on): `read` on a directory (every read below it is an event:
 check the volume with `auditd-modular-capacity --top 60`); the path does not exist (the kernel watches a name in an

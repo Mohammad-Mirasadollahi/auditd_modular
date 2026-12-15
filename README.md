@@ -109,7 +109,7 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter --laurel-log ram` with all rule modules.
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter --config --laurel-log ram` with all rule modules.
 Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`,
 `--net-filter`, `--rules 00,10,...`
 (`--rules none` = no rule module).
@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 69)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 70)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -317,6 +317,8 @@ key to its detection, MITRE technique and sources.
 | `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
 | `tests/enrich/compare.sh` | The enricher's fast path against its reference path (`--slow`) on Laurel's current log |
+| `tests/scripts/check.sh` | The shell scripts: syntax under dash and bash, option handling and exit status (changes nothing) |
+| `cd rust && cargo test --release` | Unit tests of the host programs: JSON output, caches, rotation, fast path = reference path on unusual lines, config and `[[watch]]` checks, generic tools, capacity limits, procwatch encoding |
 
 ## Documentation
 

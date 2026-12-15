@@ -331,7 +331,7 @@ A process killed by a signal does not run any more code, so no audit rule can re
 The watcher writes one `USER` record per killed process (only the main thread, `pid` = thread group ID):
 
 ```
-auditd-modular-procwatch KILLED pid=27089 ppid=27077 uid=0 signal=9 signame=SIGKILL core=no info=exec comm="sleep" cmdline="sleep 30"
+auditd-modular-procwatch KILLED pid=27089 ppid=27077 uid=0 signal=9 signame=SIGKILL core=no info=exec comm="sleep" cmdline=736C656570203330
 ```
 
 | Field | Meaning |
@@ -339,7 +339,7 @@ auditd-modular-procwatch KILLED pid=27089 ppid=27077 uid=0 signal=9 signame=SIGK
 | `pid`, `ppid` | the process and its parent (from the kernel event) |
 | `signal`, `signame` | the signal that ended it (`exit_code & 0x7f`; [wait(2)](https://man7.org/linux/man-pages/man2/wait.2.html) `WTERMSIG`) |
 | `core` | `yes` when a core dump was written (`exit_code & 0x80`, `WCOREDUMP`) |
-| `uid`, `comm`, `cmdline` | owner, name and command line (first 256 bytes), read from `/proc` when the process executed its program (`info=exec`) or when the watcher started (`info=start`); a forked child that never executed a program gets its parent's (`info=parent`); `info=none` if neither is known. These come from the process, so they are the last fields. A value of printable ASCII without `"`, `'` or `\` is quoted; any other value is hex, like audit's own untrusted strings (so a crafted name cannot add fields). |
+| `uid`, `comm`, `cmdline` | owner, name and command line (first 256 bytes), read from `/proc` when the process executed its program (`info=exec`) or when the watcher started (`info=start`); a forked child that never executed a program gets its parent's (`info=parent`); `info=none` if neither is known. These come from the process, so they are the last fields. A value of printable ASCII without a space, `"`, `'` or `\` is quoted; any other value is hex (`736C656570203330` = `sleep 30`), like audit's own untrusted strings (the kernel's rule: `"` or a byte below 0x21 or above 0x7e). A space must be hex: auparse splits a record at spaces also inside quotes, so `cmdline="sleep 30 res=failed"` would add a field `res` (lab, 2026-12-15). |
 
 Who killed it: the 112 event whose `OBJ_PID.opid` is the same `pid`, just before. No 112 event means the kernel
 ended it (or the sender is a kernel feature listed above). Process lifetime: the 1 event of the same `pid`

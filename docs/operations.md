@@ -67,7 +67,18 @@ measuring cost and noise after each (`sh scripts/measure.sh 120`) and running it
 
 ## 3. Test
 `tests/acceptance/run.sh` runs non-destructive tests (invalid arguments, dot-files that consumers ignore, the
-test's own temporary files) and saves matching events to `captures/`.
+test's own temporary files) and saves matching events to `captures/`. It exits 1 when a test failed.
+
+All the other tests, after a change (none of them changes the host; as root):
+
+```sh
+cd rust && cargo test --release && cd ..     # unit tests
+python3 -I tests/event-ids/check.py          # EventID tables = docs/event-ids.md and the registry
+python3 -I tests/config/check.py             # the config file on Laurel's current log
+sh tests/enrich/compare.sh                   # fast path = reference path on Laurel's current log
+python3 -I tests/enrich/follower.py          # following Laurel's rotations
+sh tests/scripts/check.sh                    # the shell scripts: syntax, options, exit status
+```
 
 ```sh
 sh tests/acceptance/run.sh                  # core tests 1–9
