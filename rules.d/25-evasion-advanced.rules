@@ -21,11 +21,10 @@
 -a always,exit -F arch=b64 -S unshare,setns -F auid!=unset -k tactic_privesc_namespace
 -a always,exit -F arch=b64 -S mount,umount2,move_mount -F auid!=unset -k tactic_evasion_mount
 
-# DET-013 Raw memory / disk reads (hunting telemetry, no Linux MITRE mapping).
-# Host-specific: list the real disk devices (scripts/discover.sh). /dev/kmem is absent on modern kernels.
+# DET-013 Raw memory / disk reads (hunting telemetry, no Linux MITRE mapping). Registry module: 25 and 32.
+# /dev/kmem is absent on modern kernels. The disk devices differ per host, so their watches
+# (key tactic_cred_raw_disk) are written by scripts/gen-host-rules.sh into 32-persistence-host.rules.
 -w /dev/mem -p rw -k tactic_cred_raw_mem
--w /dev/sda -p r -k tactic_cred_raw_disk
--w /dev/sdb -p r -k tactic_cred_raw_disk
 
 # DET-014 signal sent to end or stop a process (sender side; the victim side is DET-080, auditd-modular-procwatch)
 # T1685 https://attack.mitre.org/techniques/T1685/

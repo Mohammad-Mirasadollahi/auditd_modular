@@ -90,8 +90,8 @@ mv /etc/audit/rules.d/audit.rules /root/auditd-modular-backup/distro-default/ 2>
 ```
 
 Check the host-specific values before deploying:
-- `rules.d/25-evasion-advanced.rules` watches raw reads of `/dev/sda` and `/dev/sdb`; change them to your disks
-  (`lsblk -d`), for example `/dev/vda` or `/dev/nvme0n1`.
+- `rules.d/25-evasion-advanced.rules` watches `/dev/mem`; the raw-read watches of your disks are generated per host by `deploy.sh --host-rules`
+  (`sd*`, `vd*`, `nvme*`, ... from `/sys/block`).
 - `laurel/config.toml` labels known services (`label-exe`); add the ones this server runs.
 
 ### 5. Deploy
@@ -278,7 +278,7 @@ Read the release notes first: some versions also ask for `systemctl restart audi
 | `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' history |
 | `34-privesc.rules` | SUID/SGID bits, exploit primitives (userfaultfd, AF_ALG), kexec, chroot, sudo.conf, pam_cap, nsswitch.conf |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
-| `40-cred-privesc.rules` | shadow, sudoers, chmod, setuid family |
+| `40-cred-privesc.rules` | chmod, setuid family (the shadow and sudoers watches are in `34-privesc.rules`) |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
 | `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |

@@ -380,7 +380,7 @@ up ≈ 96% of opens on the lab (bpftrace, 25 s: `O_RDONLY|O_CLOEXEC` 2 174, `ope
 exactly V, in load order, restricted to it (`-S openat -F a2=V`), then `-a never,exit -S openat -F a2=V`. A rule can
 match such an open when it names `openat` and its permissions include `r` (or it has none) and its own flag tests
 hold for V; watches with `r` are copied as `-F path=` (`dir=` for a directory) with their permissions. On the lab
-that is 5 rules (`/etc/shadow`, `/etc/gshadow`, `/dev/mem`, `/dev/sda`, `/dev/sdb`). Since every rule that could
+that is 5 rules (`/etc/shadow`, `/etc/gshadow`, `/dev/mem`, `/dev/sda`; the disk watches are generated per host). Since every rule that could
 match comes first, in the same order, the first rule that matches such an open, and so its key and action, is the
 same as before; the gate only ends the walk (a record the kernel writes during such an open then comes without
 its `SYSCALL` record, as above). The copies carry no `perm=`: it holds for these opens when it has `r`, and with
