@@ -48,9 +48,11 @@ struct Info {
     src: &'static str,
 }
 
-/// Untrusted text as audit writes it: quoted when it is printable ASCII without " ' or backslash, else hex.
+/// Untrusted text as audit writes it: quoted when it is printable ASCII without space, " ' or backslash, else hex.
+/// A space is hex too, as in the kernel (audit_string_contains_control: < 0x21): auparse splits a record at spaces,
+/// also inside quotes, so cmdline="sleep 30 res=failed" would add a field res=failed.
 fn enc(raw: &[u8]) -> String {
-    let safe = |b: u8| matches!(b, 0x20 | 0x21 | 0x23..=0x26 | 0x28..=0x5b | 0x5d..=0x7e);
+    let safe = |b: u8| matches!(b, 0x21 | 0x23..=0x26 | 0x28..=0x5b | 0x5d..=0x7e);
     if !raw.is_empty() && raw.iter().all(|&b| safe(b)) {
         return format!("\"{}\"", String::from_utf8_lossy(raw));
     }
@@ -289,4 +291,35 @@ fn main() {
         }
     }
     emit(&format!("INFO stopping signal={}", stop_signal()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enc_like_audit() {
+        assert_eq!(enc(b"sleep"), "\"sleep\"");
+        assert_eq!(enc(b""), "\"\"");
+        assert_eq!(enc(b"sleep 30"), "736C656570203330");
+        assert_eq!(enc(b"a\"b"), "612262");
+        assert_eq!(enc(b"a'b"), "612762");
+        assert_eq!(enc(b"a\\b"), "615C62");
+        assert_eq!(enc(b"\xc3\xa9"), "C3A9");
+        // every byte the kernel writes in hex (" or < 0x21 or > 0x7e) is hex here too
+        for b in 0u8..=255 {
+            if b == b'"' || b < 0x21 || b > 0x7e {
+                assert!(!enc(&[b'x', b]).starts_with('"'), "{:#x}", b);
+            }
+        }
+    }
+
+    #[test]
+    fn signal_names() {
+        assert_eq!(signame(9), "SIGKILL");
+        assert_eq!(signame(31), "SIGSYS");
+        assert_eq!(signame(34), "SIGRTMIN");
+        assert_eq!(signame(0), "SIG0");
+        assert_eq!(signame(40), "SIG40");
+    }
 }
