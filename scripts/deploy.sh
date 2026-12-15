@@ -573,14 +573,14 @@ fi
 
 echo "== Load"
 if [ "$APPLY" -eq 1 ]; then
-  if ! augenrules --load; then echo "ERROR: augenrules reported a failure — read the output above" >&2; fi
+  load_quiet   # errors shown; auditctl's notes on every -w line and the status lines are not
   # 02-skip-unwatched.rules from the rules just loaded (docs/performance.md, "Skip rule for unwatched syscalls");
   # loaded again only when it changed. The installed copy is what the integrity check runs (--check).
   install -m 0700 "$REPO/scripts/gen-skip-rules.sh" /usr/local/sbin/auditd-modular-skip-rules
   [ -f /etc/audit/rules.d/02-skip-unwatched.rules ] && cp -p /etc/audit/rules.d/02-skip-unwatched.rules "$BACKUP/"
   if [ "$(/usr/local/sbin/auditd-modular-skip-rules --apply)" = changed ]; then
     echo "== Skip rule for unwatched syscalls changed: loading again"
-    augenrules --load || echo "ERROR: augenrules reported a failure — read the output above" >&2
+    load_quiet
   fi
   /usr/local/sbin/auditd-modular-skip-rules --check || true
   pkill -HUP -x auditd || true
