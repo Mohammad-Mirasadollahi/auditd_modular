@@ -35,6 +35,11 @@ fn refused(path: &str) -> bool {
     auditd_modular::config::generic_tool(path)
 }
 
+/// A path auditctl can take as one word of a rule line (it splits lines at whitespace).
+fn rule_word(path: &str) -> bool {
+    !path.is_empty() && !path.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn watch_rules(out: &mut Vec<String>, real: &str) {
     out.push(format!("-w {} -p wa -k {}", real, KEY));
     out.push(format!("-a always,exit -F arch=b64 -S link,linkat -F path={} -k {}", real, KEY));
@@ -63,6 +68,11 @@ fn from_config(file: &str, out: &mut Vec<String>, notes: &mut Vec<String>) -> us
         let real = std::fs::canonicalize(&p).map(|x| x.to_string_lossy().into_owned()).unwrap_or(p.clone());
         if !std::fs::metadata(&real).map(|m| m.is_file()).unwrap_or(false) || !seen.insert(real.clone()) {
             continue; // not installed on this host
+        }
+        if !rule_word(&real) {
+            notes.push(format!("skipped {}: a path with a space or control character cannot be written in an audit \
+                                rule; its connections are still dropped by the config file, but it gets no DET-081 watch", real));
+            continue;
         }
         out.push(format!("# {} (trusted by the config file)", real));
         watch_rules(out, &real);
@@ -145,7 +155,14 @@ fn main() {
     let lists: &[&str] = if config.is_some() { &[] } else { &[shipped.as_str(), HOST_LIST] };
     for &lst in lists {
         let text = match std::fs::metadata(lst) {
-            Ok(m) if m.is_file() => std::fs::read_to_string(lst).unwrap_or_default(),
+            Ok(m) if m.is_file() => match std::fs::read_to_string(lst) {
+                Ok(t) => t,
+                Err(e) => {
+                    // an unreadable list must not become an empty one (--apply would write a file without rules)
+                    eprintln!("{}: {}", lst, e);
+                    std::process::exit(1);
+                }
+            },
             _ => continue,
         };
         for (i, line) in text.lines().enumerate() {
@@ -185,6 +202,11 @@ fn main() {
                 }
                 let is_file = std::fs::metadata(&real).map(|m| m.is_file()).unwrap_or(false);
                 if !is_file || !executable(&real) || seen.contains(&real) {
+                    continue;
+                }
+                if !rule_word(&real) {
+                    notes.push(format!("skipped {}: {}: a path with a space or control character cannot be written \
+                                        in an audit rule", where_, real));
                     continue;
                 }
                 seen.insert(real.clone());

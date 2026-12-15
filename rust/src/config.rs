@@ -30,7 +30,7 @@ const RULE_KEYS: &[&str] = &["name", "eventid", "mode", "keep_first_per_process"
 /// shipped trusted list refuses them (docs/network.md). Also used by auditd-modular-net-filter.
 pub const GENERIC_TOOLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "env", "perl", "ruby",
     "node", "nodejs", "java", "curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "telnet", "openssl",
-    "git"];
+    "git", "gawk", "rsync", "ftp", "tnftp", "lftp"];
 pub const GENERIC_PREFIX: &[&str] = &["python", "php", "perl", "ruby", "node", "lua", "tclsh", "wish", "pwsh"];
 const NET_EVENTIDS: &[i64] = &[3, 125];
 
@@ -59,10 +59,12 @@ pub fn project_keys() -> HashSet<String> {
     out
 }
 
-/// A program that can connect anywhere for anyone (by its file name).
+/// A program that can connect anywhere for anyone (by its file name; the part before a '.' counts too:
+/// /usr/bin/nc is a link to nc.openbsd on Debian and Ubuntu).
 pub fn generic_tool(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    GENERIC_TOOLS.contains(&name) || GENERIC_PREFIX.iter().any(|p| name.starts_with(p))
+    let stem = name.split('.').next().unwrap_or(name);
+    [name, stem].iter().any(|n| GENERIC_TOOLS.contains(n) || GENERIC_PREFIX.iter().any(|p| n.starts_with(p)))
 }
 const OPS: &[&str] = &["is", "in", "begins_with", "ends_with", "contains", "regex", "cidr", "lt", "le", "gt", "ge"];
 
@@ -557,6 +559,13 @@ fn parse_watches(root: &toml::Table, pr: &mut Problems, warnings: &mut Vec<Strin
         }
         let line = pr.line(&with(&base, "path"));
         // the shape of the path cannot tell a directory; a final "/" is refused, so only the host can (warnings)
+        // the kernel uses the first rule that matches: a later watch of the same path whose access an earlier one
+        // already covers would never get its name into an event
+        if let Some(w) = out.iter().find(|w: &&Watch| w.path == path && perms.chars().all(|c| w.perms.contains(c))) {
+            pr.add(&with(&base, "access"), format!("{}: watch {} (line {}) already records this access to {}:                                                     events would carry only its name; merge the two", label, w.name,
+                                                   w.line, path));
+            continue;
+        }
         if perms.contains('r') && is_busy_dir(&path) {
             warnings.push(format!("line {}: {}: read access on {} records every read below it (many events per \
                                    second on most hosts); watch the files you need, or check the volume with \
@@ -1429,6 +1438,13 @@ mod tests {
         let e = watch("name = \"w\"\npath = \"/opt/x\"\naccess = [\"read\"]\n[[watch]]\nname = \"w\"\npath = \"/opt/y\"\n\
                        access = [\"read\"]").err().unwrap();
         assert!(e.contains("already used by watch 1"), "{}", e);
+        // the same path again: refused when the earlier watch already records that access, kept when it adds some
+        let two = |a: &str, b: &str| watch(&format!("name = \"w1\"\npath = \"/opt/x\"\naccess = {}\n[[watch]]\n\
+                                                    name = \"w2\"\npath = \"/opt/x\"\naccess = {}", a, b));
+        assert!(two("[\"read\", \"write\"]", "[\"read\"]").err().unwrap().contains("already records this access"));
+        assert!(two("[\"read\"]", "[\"read\"]").is_err());
+        assert_eq!(two("[\"read\"]", "[\"read\", \"write\"]").unwrap().watches.len(), 2);
+        assert_eq!(two("[\"write\"]", "[\"read\"]").unwrap().watches.len(), 2);
         // access
         for (a, want) in [("[\"exec\"]", "not known"), ("[]", "non-empty"), ("\"read\"", "must be a list"),
                           ("[\"read\", \"read\"]", "twice"), ("[\"reed\"]", "did you mean 'read'")] {
@@ -1442,6 +1458,17 @@ mod tests {
         // a read watch on a busy directory warns; a write watch on it does not
         assert!(watch("name = \"w\"\npath = \"/etc\"\naccess = [\"read\"]").unwrap().warnings[0].contains("every read"));
         assert!(watch("name = \"w\"\npath = \"/etc\"\naccess = [\"write\"]").unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn generic_tools() {
+        for p in ["/usr/bin/nc", "/usr/bin/nc.openbsd", "/usr/bin/nc.traditional", "/usr/bin/python3.12", "/usr/bin/gawk",
+                  "/usr/bin/curl", "/usr/bin/rsync", "bash"] {
+            assert!(generic_tool(p), "{}", p);
+        }
+        for p in ["/usr/sbin/chronyd", "/usr/lib/apt/methods/http", "/usr/sbin/sshd", "/usr/bin/snap", "/opt/ncx/agent"] {
+            assert!(!generic_tool(p), "{}", p);
+        }
     }
 
     #[test]

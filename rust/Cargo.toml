@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 libc = "0.2"
 memchr = "2"
-regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
 toml = "1"
 
