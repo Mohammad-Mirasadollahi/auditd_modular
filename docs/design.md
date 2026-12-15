@@ -200,7 +200,13 @@ follows Laurel's log and fills it in:
 0. Fast path: only exec events are parsed as JSON. For other events the parent's event ID is found with a pattern
    and the cached `,"ARGV":[...],"ARGV_STR":"..."` fragment is inserted into the original line, so the other bytes
    are unchanged. Lines of an unexpected shape take the full parse (`--slow` forces it; same fields, verified on
-   179 641 lab events).
+   179 641 lab events): `ID` not first, a line that does not end with `}` (text after the object, or a line cut
+   short), a second `"ID":` (a cut line followed by the next one, or `ID` twice) or an `EVENT` key already there.
+   These are cheap checks, not a full JSON check (that costs 25–35% more CPU; these 2–5%, lab 2026-12-15): a line
+   broken inside (a missing brace, an extra comma) still takes the fast path and keeps its broken shape. Laurel
+   writes none of these (0 of 55 530 lab lines).
+   If the saved position is inside a line (the input file is not the one it was saved for: an inode reused), the
+   rest of that line is skipped and `ALERT input_lost reason=partial` is written.
 1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 100 000, least recently used dropped first;
    the 20 000 most recent are kept across restarts).
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
