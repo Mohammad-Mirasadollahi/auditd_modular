@@ -43,6 +43,7 @@ OPTOUT=/etc/auditd-modular/no-skip-rules
 GATE_FLAGS="0x80000 0x90800 0x0 0x90000"
 
 MODE=${1:-print}
+case "$MODE" in print|--apply|--check) ;; *) echo "unknown option: $MODE (gen-skip-rules.sh [--apply|--check])" >&2; exit 2 ;; esac
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 T=$(mktemp -d)
 cleanup() {
@@ -145,9 +146,10 @@ expand() {  # $1 = arch, $2 = perm
   mkdir -p "$T/d"
   args="always,exit -F arch=$1 -F dir=$T/d -F perm=$2 -F uid=$PROBE_UID -F key=auditd_modular_probe"
   echo "$args" > "$T/probe.$1.$2"
-  auditctl -a $args >/dev/null
+  # explicit returns: called as "expand ... || ...", where set -e does not apply
+  auditctl -a $args >/dev/null || return 1
   auditctl -l | grep -- "key=auditd_modular_probe" | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n'
-  auditctl -d $args >/dev/null
+  auditctl -d $args >/dev/null || return 1
   rm -f "$T/probe.$1.$2"
 }
 
@@ -163,7 +165,8 @@ if [ "$MODE" = "--check" ]; then
   # sets against those the file was made for (the syscalls of a permission set are fixed in the kernel)
   bad=""
   for a in b64 b32; do named "$a" | sort -u > "$T/used.$a"; done
-  covered=$(sed -n 's/^## watch permission sets covered: //p' "$OUT" 2>/dev/null)
+  [ -f "$OUT" ] || { echo "skip rule hides: no $OUT (run: $0 --apply)"; exit 1; }
+  covered=$(sed -n 's/^## watch permission sets covered: //p' "$OUT" 2>/dev/null || true)
   for p in $PSETS; do
     case " $covered " in *" $p "*) ;; *) bad="$bad new-watch-permissions:$p" ;; esac
   done
@@ -184,8 +187,16 @@ if [ "$MODE" = "--check" ]; then
   exit 1
 fi
 
+# not in a pipeline: a failed probe (auditctl -a refused, for example with rules locked) must stop the script; in
+# a pipeline its status was lost, and the skip rule then held the syscalls of that permission set (too wide)
 [ -e "$OPTOUT" ] || for a in b64 b32; do
-  { named "$a"; for p in $PSETS; do expand "$a" "$p"; done; } | sort -u > "$T/used.$a"
+  named "$a" > "$T/raw.$a"
+  for p in $PSETS; do
+    expand "$a" "$p" > "$T/exp" || { echo "probe for perm=$p ($a) failed: no skip rule written" >&2; exit 1; }
+    [ -s "$T/exp" ] || { echo "probe for perm=$p ($a) found no syscall: no skip rule written" >&2; exit 1; }
+    cat "$T/exp" >> "$T/raw.$a"
+  done
+  sort -u "$T/raw.$a" > "$T/used.$a"
 done
 
 if [ -e "$OPTOUT" ]; then

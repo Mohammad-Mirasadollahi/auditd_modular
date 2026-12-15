@@ -9,7 +9,7 @@
 #                        [--procwatch] [--net-filter] [--config]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
 #     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter
-#                      --config#                      --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
+#                      --config --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
 #     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
@@ -61,7 +61,12 @@ DO_CFG=0; OTHER=0
 APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_NET=0
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
+  # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
+  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling)
+    case "${2:-}" in ''|--*) echo "$1 needs a value (sh $0 --help)" >&2; exit 2 ;; esac ;;
+  esac
   case "$1" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     --apply) APPLY=1 ;;
     --config) DO_CFG=1 ;;
     --all) ALL=1 ;;
@@ -590,5 +595,7 @@ if [ "$APPLY" -eq 1 ]; then
 else
   echo "DRY-RUN: augenrules --load && pkill -HUP -x auditd"
   echo "DRY-RUN: regenerate 02-skip-unwatched.rules (scripts/gen-skip-rules.sh --apply), load again if it changed"
-  [ -x /usr/local/sbin/auditd-modular-integrity ] || [ "$DO_INTEG" -eq 1 ] && echo "DRY-RUN: auditd-modular-integrity --baseline"
+  if [ -x /usr/local/sbin/auditd-modular-integrity ] || [ "$DO_INTEG" -eq 1 ]; then
+    echo "DRY-RUN: auditd-modular-integrity --baseline"
+  fi
 fi

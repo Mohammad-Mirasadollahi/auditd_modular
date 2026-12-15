@@ -10,6 +10,7 @@
 # Re-run after adding users, installing Python versions or packages, then load (reboot if rules are locked).
 # No "set -e": optional paths are tested with [ -d ] && ..., which returns non-zero by design.
 set -u
+case "${1:-}" in ""|--apply) ;; *) echo "unknown option: $1 (gen-host-rules.sh [--apply])" >&2; exit 2 ;; esac
 OUT=/etc/audit/rules.d/32-persistence-host.rules
 
 w() { # w <path> <key>: a directory (trailing /) only if it exists; a file if it or its parent exists

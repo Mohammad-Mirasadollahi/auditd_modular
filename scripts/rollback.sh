@@ -4,7 +4,14 @@
 # Turns auditd's raw log on again and removes Laurel's RAM log (var-log-laurel.mount).
 # Also removes the integrity timer, the command-line enricher, the capacity monitor and the process watcher services.
 # If rules are locked (enabled 2), files are changed but take effect only after a reboot.
+# Usage: sh scripts/rollback.sh          (takes no option; --help prints this)
 set -eu
+# any option stops here: "rollback.sh --help" or "--dry-run" must not roll back
+case "${1:-}" in
+  "") ;;
+  -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "rollback.sh takes no option ($1); it rolls back at once (sh $0 --help)" >&2; exit 2 ;;
+esac
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
 MODULES="00-base 01-host-backlog 02-skip-unwatched 03-kernel-filters 04-exec-privesc 05-exec-tmpdir 10-process-tree 11-fork-tracking 12-process-end 20-execution-evasion 25-evasion-advanced 26-evasion-extended 30-persistence 31-persistence-extended 32-persistence-host 34-privesc 35-file-delete-timestomp 40-cred-privesc 45-evasion-syscalls 49-network-trusted 50-network-c2 98-config-watch 99-finalize"

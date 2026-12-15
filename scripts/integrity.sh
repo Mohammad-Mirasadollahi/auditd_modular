@@ -3,7 +3,8 @@
 # auditd-modular-integrity.timer (installed by: sh scripts/deploy.sh --integrity --apply).
 #
 #   integrity.sh --baseline   record the current state as trusted (deploy.sh does this after every load)
-#   integrity.sh              compare with the baseline; report OK or ALERT
+#   integrity.sh [--check]    compare with the baseline; report OK or ALERT (records the current lost counter, as
+#                             the timer does)
 #
 # What is compared (SHA-256):
 #   - the rules loaded in the kernel (auditctl -l) and the enabled flag (auditctl -s)
@@ -23,6 +24,11 @@
 # Limitation: root can also change the baseline or stop the timer. Those actions are themselves recorded
 # (DET-001 exec, DET-007 watches, CONFIG_CHANGE), so the events must reach the SIEM before they can be removed.
 set -u
+case "${1:-}" in
+  ""|--check|--baseline) ;;
+  -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "unknown option: $1 (integrity.sh [--check|--baseline])" >&2; exit 2 ;;
+esac
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
 DIR=/var/lib/auditd-modular

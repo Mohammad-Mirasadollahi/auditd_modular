@@ -3,7 +3,8 @@
 # Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
 # Matching JSON lines are saved under captures/ for the detection registry.
 #
-# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: all)
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 70))
+# Exit status: 0 when no test failed, 1 otherwise.
 set -u
 
 LOG=/var/log/laurel/audit.log
@@ -13,7 +14,7 @@ TAG="acc$(date +%s)$$"
 PASS=0; FAIL=0
 LOST0=$(auditctl -s | awk '$1=="lost"{print $2}')
 
-[ -f "$LOG" ] || { echo "no $LOG â€” is Laurel running?" >&2; exit 1; }
+[ -f "$LOG" ] || { echo "no $LOG - is Laurel running?" >&2; exit 1; }
 # Fresh capture files for the tests in this run
 for n in ${*:-1 2 3 4 5 6 7 8 9}; do rm -f "$CAP"/DET-*-test"$n".json; done
 start_line=$(wc -l < "$LOG")
@@ -71,8 +72,11 @@ t6() { f=/tmp/$TAG-t6; mkfifo "$f"; rm -f "$f"; check 6 DET-010 tactic_execution
 # Laurel reads the environment from the live process (inferred from lab behavior): a process that exits
 # within ~1 ms can lose ENV (2/40 misses for /bin/true, 0/40 for sleep 0.2). The test uses a 0.5 s process.
 t7() { LD_PRELOAD=/nonexistent-$TAG-t7 /bin/sleep 0.5 2>/dev/null; check 7 DET-001 tactic_execution "nonexistent-$TAG-t7"; }
-t8() { pkill -HUP -x auditd; sleep 2; [ -f /var/log/laurel/state ] && echo "PASS  #8 state file present" || echo "FAIL  #8 no state file"
-       pgrep -x laurel >/dev/null && echo "PASS  #8 laurel running after HUP" || echo "FAIL  #8 laurel not running"; }
+t8() { pkill -HUP -x auditd; sleep 2
+       if [ -f /var/log/laurel/state ]; then echo "PASS  #8 state file present"; PASS=$((PASS + 1))
+       else echo "FAIL  #8 no state file"; FAIL=$((FAIL + 1)); fi
+       if pgrep -x laurel >/dev/null; then echo "PASS  #8 laurel running after HUP"; PASS=$((PASS + 1))
+       else echo "FAIL  #8 laurel not running"; FAIL=$((FAIL + 1)); fi; }
 # The kernel counter only resets at boot (and a load test can raise it on purpose): compare with the run's start
 t9() { lost=$(auditctl -s | awk '$1=="lost"{print $2}'); en=$(auditctl -s | awk '$1=="enabled"{print $2}')
        echo "INFO  #9 enabled=$en lost=$lost (at start of run: $LOST0)"
@@ -489,8 +493,15 @@ for ln in sys.stdin:
     ev = e.get("EVENT", {})
     u = e.get("USER")
     msg = u.get("msg") if isinstance(u, dict) else None
-    if isinstance(msg, str) and msg.startswith("auditd-modular-procwatch KILLED") and tag + "-t65-" in msg:
-        name = re.search(tag + r"-t65-(\w+)", msg).group(1)
+    # comm and cmdline: quoted, or hex when they hold a space or another character audit writes in hex
+    text = msg
+    if isinstance(msg, str):
+        for k in ("comm", "cmdline"):
+            m = re.search(r" " + k + r"=([0-9A-F]+)(?= |$)", msg)
+            if m:
+                text += " " + bytes.fromhex(m.group(1)).decode("utf-8", "replace")
+    if isinstance(msg, str) and msg.startswith("auditd-modular-procwatch KILLED") and tag + "-t65-" in text:
+        name = re.search(tag + r"-t65-(\w+)", text).group(1)
         killed[name] = (ev, dict(re.findall(r"(\w+)=(\S+)", msg.split(" comm=")[0])), ln)
     elif isinstance(msg, str) and msg.startswith("auditd-modular-procwatch INFO started"):
         started.append((ev, u))
@@ -804,5 +815,9 @@ sys.exit(sum(1 for ok, _ in r if not ok))' "$d" "$CAP/WATCH-test70.json"
         rm -rf "$d"; }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
-for n in $TESTS; do "t$n"; done
+for n in $TESTS; do
+  if command -v "t$n" >/dev/null 2>&1; then "t$n"
+  else echo "FAIL  #$n no such test"; FAIL=$((FAIL + 1)); fi
+done
 echo "== summary: pass=$PASS fail=$FAIL (tag $TAG, captures in $CAP)"
+[ "$FAIL" -eq 0 ]

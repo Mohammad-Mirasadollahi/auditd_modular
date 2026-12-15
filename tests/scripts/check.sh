@@ -1,0 +1,78 @@
+#!/bin/sh
+# check.sh - the shell scripts: syntax under dash and bash, option handling, exit status. Changes nothing.
+#
+# Every script is run only with options that must stop it before it acts (an unknown option, a missing value,
+# --help), and, where a script could change the host, with a PATH that holds only sed: if the option check ever
+# breaks, the script fails at its first other command (id, auditctl) instead of acting. The dry run of deploy.sh
+# (its default) runs with the normal PATH: it only reads.
+#
+# Usage: sh tests/scripts/check.sh   (as root for the deploy.sh dry run; the rest works as any user)
+# Exit 1 on any failure.
+set -u
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$REPO" || exit 1
+PASS=0; FAIL=0
+res() { if [ "$1" -eq 0 ]; then echo "PASS  $2"; PASS=$((PASS + 1)); else echo "FAIL  $2"; FAIL=$((FAIL + 1)); fi; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir "$T/bin"; ln -s "$(command -v sed)" "$T/bin/sed"
+SAFE="$T/bin"
+
+# run <expected status> <expected text in the output, or ""> <description> <command...>
+run() {
+  want=$1; text=$2; what=$3; shift 3
+  out=$("$@" 2>&1); rc=$?
+  ok=0
+  [ "$rc" -eq "$want" ] || ok=1
+  if [ -n "$text" ]; then case "$out" in *"$text"*) ;; *) ok=1 ;; esac; fi
+  res "$ok" "$what (status $rc, want $want)"
+  [ "$ok" -eq 0 ] || printf '%s\n' "$out" | head -5 | sed 's/^/      /'
+}
+
+echo "== syntax"
+for f in scripts/*.sh tests/acceptance/run.sh tests/enrich/compare.sh tests/scripts/check.sh; do
+  dash -n "$f" 2>"$T/err"; res $? "dash -n $f"
+  bash -n "$f" 2>"$T/err"; res $? "bash -n $f"
+done
+# constructs dash does not have (comments and awk/python text aside: only lines that start with code)
+bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *\(|\$\x27|<<<|echo -e |set -o pipefail)' scripts/*.sh tests/acceptance/run.sh \
+      | grep -v 'awk\|python' || true)
+[ -z "$bad" ]; res $? "no bash-only constructs in the scripts${bad:+: $bad}"
+# text that a wrong encoding broke
+bad=$(grep -lE $(printf '\303\242\342\202\254') scripts/*.sh tests/acceptance/run.sh README.md docs/*.md 2>/dev/null || true)
+[ -z "$bad" ]; res $? "no broken UTF-8 (mojibake)${bad:+: $bad}"
+
+echo "== options: unknown ones are refused before anything is done"
+run 2 "takes no option" "rollback.sh --dry-run refused"        env PATH="$SAFE" /bin/sh scripts/rollback.sh --dry-run
+run 0 "Emergency rollback" "rollback.sh --help prints help"   env PATH="$SAFE" /bin/sh scripts/rollback.sh --help
+run 2 "unknown option" "integrity.sh --bogus refused"          env PATH="$SAFE" /bin/sh scripts/integrity.sh --bogus
+run 0 "baseline" "integrity.sh --help prints help"             env PATH="$SAFE" /bin/sh scripts/integrity.sh --help
+run 2 "unknown option" "noise-install.sh --bogus refused"      env PATH="$SAFE" /bin/sh scripts/noise-install.sh --bogus
+run 2 "unknown option" "gen-skip-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-skip-rules.sh --aply
+run 2 "unknown option" "gen-host-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-host-rules.sh --aply
+run 2 "whole number" "measure.sh abc refused"                  env PATH="$SAFE" /bin/sh scripts/measure.sh abc
+run 2 "whole number" "measure.sh 0 refused"                    env PATH="$SAFE" /bin/sh scripts/measure.sh 0
+run 2 "unknown option" "deploy.sh --bogus refused"             env PATH="$SAFE" /bin/sh scripts/deploy.sh --bogus
+run 0 "Default is a dry run" "deploy.sh --help prints help"    env PATH="$SAFE" /bin/sh scripts/deploy.sh --help
+for o in --rules --backlog --raw-log --laurel-log --ceiling; do
+  run 2 "$o needs a value" "deploy.sh $o without a value"     env PATH="$SAFE" /bin/sh scripts/deploy.sh "$o"
+  run 2 "$o needs a value" "deploy.sh $o --apply: --apply is not its value" env PATH="$SAFE" /bin/sh scripts/deploy.sh "$o" --apply
+done
+run 2 "needs a number" "deploy.sh --backlog x"                 env PATH="$SAFE" /bin/sh scripts/deploy.sh --backlog x
+run 2 "yes or no" "deploy.sh --raw-log maybe"                  env PATH="$SAFE" /bin/sh scripts/deploy.sh --raw-log maybe
+run 2 "cannot be combined" "deploy.sh --all --no-enrich"       env PATH="$SAFE" /bin/sh scripts/deploy.sh --all --no-enrich
+# the help text: each line of the --all list is whole (two lines were once joined)
+sh scripts/deploy.sh --help 2>&1 | grep -q -- '--config --laurel-log ram'; res $? "deploy.sh --help: --all list intact"
+grep -q -- '--net-filter --config --laurel-log ram' README.md; res $? "README: --all list names --config"
+
+echo "== acceptance runner"
+n=$(grep -c '^t[0-9]*()' tests/acceptance/run.sh)
+grep -q "seq 1 $n)" README.md; res $? "README runs all $n acceptance tests (seq 1 $n)"
+grep -q '^\[ "$FAIL" -eq 0 \]' tests/acceptance/run.sh; res $? "run.sh exits non-zero when a test failed"
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "== deploy.sh dry run (reads only)"
+  run 0 "DRY-RUN" "deploy.sh --rules none: dry run, status 0" sh scripts/deploy.sh --rules none
+fi
+
+echo "== summary: pass=$PASS fail=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -7,6 +7,7 @@
 # Troubleshooting a slow host (CPU per process, top programs, what the config file drops): auditd-modular-capacity --top 60
 set -u
 WIN=${1:-120}
+case "$WIN" in ''|*[!0-9]*|0) echo "usage: sh scripts/measure.sh [seconds]   (a whole number, 1 or more)" >&2; exit 2 ;; esac
 L=/var/log/laurel/audit.log; F=/var/log/laurel/filtered.log
 TCK=$(getconf CLK_TCK)
 

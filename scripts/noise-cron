@@ -1,3 +1,3 @@
 # /etc/cron.d/auditd-modular-noise — hourly noise summary (installed by scripts/noise-install.sh)
 # Note: installing this file fires tactic_persistence_cron by design.
-5 * * * * root sh /opt/auditd-modular/noise-summary.sh >/dev/null 2>>/var/lib/auditd-modular/noise-errors.log
+5 * * * * root sh /usr/local/sbin/auditd-modular-noise-summary >/dev/null 2>>/var/lib/auditd-modular/noise-errors.log
