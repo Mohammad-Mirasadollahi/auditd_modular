@@ -15,6 +15,8 @@ RestartSec=1
 #                    events) and size its queue (SO_RCVBUFFORCE). It opens no other socket than netlink
 #                    (RestrictAddressFamilies) and changes nothing.
 #   CAP_AUDIT_WRITE  send its records into the audit trail as USER records
+# The inbound connection watch (DET-082) asks the kernel for its TCP sockets over NETLINK_SOCK_DIAG: AF_NETLINK, no
+# capability.
 User=_laurel
 Group=_laurel
 AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE

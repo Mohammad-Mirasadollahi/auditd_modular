@@ -70,7 +70,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 0 | Other | not classified (rule 3) | — |
 | 1 | ProcessCreate | a program was executed | 1 Process creation |
 | 2 | FileCreateTime | a process set a file's timestamps (timestomping) | 2 A process changed a file creation time; see "Differences" |
-| 3 | NetworkConnect | a process opened an outbound connection (`connect`) or sent a datagram to an address (`sendto`/`sendmsg`/`sendmmsg`); system programs on the trusted list are not recorded ([network.md](network.md)) | 3 Network connection |
+| 3 | NetworkConnect | a process opened an outbound connection (`connect`) or sent a datagram to an address (`sendto`/`sendmsg`/`sendmmsg`); system programs on the trusted list are not recorded ([network.md](network.md)). Also an inbound TCP connection that was accepted (USER record `auditd-modular-connwatch ACCEPT`, from the process watcher, with the peer address: [network.md](network.md#inbound-connections)) | 3 Network connection (`Initiated` true or false) |
 | 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
 | 5 | ProcessTerminate | a process ended: by calling `exit_group` (normal exit, exit status in the event) or by a signal (killed; reported by the process watcher, signal in the event) | 5 Process terminated; see "Differences" |
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
@@ -137,6 +137,7 @@ event also has a `SYSCALL` record:
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
 | `USER` | 5 | text starts with `auditd-modular-procwatch KILLED` |
+| `USER` | 3 | text starts with `auditd-modular-connwatch` |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
@@ -293,6 +294,7 @@ Records of step 1 add (before the key's entries):
 | `ADD_USER`, `DEL_USER`, `USER_MGMT` | DET-076 | T1136.001 (inferred: the registry lists it for DET-020, account files) |
 | `CONFIG_CHANGE`, `USER` `auditd-modular-integrity` | DET-078 | from the registry |
 | `USER` `auditd-modular-procwatch` | DET-080 | from the registry |
+| `USER` `auditd-modular-connwatch` | DET-082 | from the registry (none: hunting telemetry) |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
 left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that

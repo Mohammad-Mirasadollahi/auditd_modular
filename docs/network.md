@@ -35,11 +35,28 @@ result; a non-blocking `connect` returns `EINPROGRESS` (-115) and is still recor
 
 Listening sockets are EventID 125 (`bind`, DET-030, now also 32-bit and `socketcall` `a0` = 2).
 
+## Inbound connections
+Audit cannot see the peer of an accepted connection (below), so the process watcher (`auditd-modular-procwatch`,
+`deploy.sh --procwatch`) asks the kernel's socket diagnostics (`NETLINK_SOCK_DIAG`, [sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html))
+once a second for every TCP socket in LISTEN or ESTABLISHED, IPv4 and IPv6. An ESTABLISHED socket whose local port is
+a listening port and that was not there at the previous look is an accepted connection (DET-082, EventID 3):
+
+```
+auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2 rport=40000 uid=0 inode=123456
+```
+
+`uid` is the owner of the socket (the server), `inode` links it to `ss -p` / `/proc/net/tcp`; the pid is not given
+(finding it needs `CAP_SYS_PTRACE`; the watcher has two capabilities only). Connections that exist when the watcher
+starts are not reported. Limits: a connection that opens and closes within a second is not seen; UDP and other
+protocols are not covered; loopback connections are recorded too, so a database on the same host shows every client
+(drop them with an `[[exclude]]` on `USER.msg` with `contains = " raddr=127.0.0.1 "` if wanted). At most 200 records a second;
+the rest is counted in `auditd-modular-procwatch ALERT inbound dropped=N` (EventID 142).
+
 ## What is not recorded, and why
 
 | Gap | Reason |
 | :--- | :--- |
-| **Inbound connections** (Sysmon 3 `Initiated=false`) | `accept`/`accept4` records carry no peer address (lab: the `accept4` record has no `SOCKADDR`; the kernel records an address only when it copies one *from* the program, `move_addr_to_kernel` in [net/socket.c](https://github.com/torvalds/linux/blob/master/net/socket.c), inferred). The listening port is in EventID 125; the peer is in the firewall or conntrack logs. |
+| Peer address from the audit `accept`/`accept4` records | `accept`/`accept4` records carry no peer address (lab: the `accept4` record has no `SOCKADDR`; the kernel records an address only when it copies one *from* the program, `move_addr_to_kernel` in [net/socket.c](https://github.com/torvalds/linux/blob/master/net/socket.c), inferred). The listening port is in EventID 125; the peer comes from the socket diagnostics (section "Inbound connections"). |
 | Source port of an outbound connection | chosen by the kernel after the call; audit records only the address passed in. |
 | Whether a non-blocking connection succeeded | decided after the call returns. |
 | DNS names | audit sees the connection to the DNS server, not the question (Sysmon 22; planned separately). |
@@ -110,7 +127,8 @@ to an address: add that server to the host file, or every answer is an event.
 ## Sources
 - connect(2) https://man7.org/linux/man-pages/man2/connect.2.html, send(2) https://man7.org/linux/man-pages/man2/send.2.html,
   sendmmsg(2) https://man7.org/linux/man-pages/man2/sendmmsg.2.html, socketcall(2) https://man7.org/linux/man-pages/man2/socketcall.2.html,
-  accept(2) https://man7.org/linux/man-pages/man2/accept.2.html.
+  accept(2) https://man7.org/linux/man-pages/man2/accept.2.html, sock_diag(7) https://man7.org/linux/man-pages/man7/sock_diag.7.html,
+  linux/inet_diag.h https://github.com/torvalds/linux/blob/master/include/uapi/linux/inet_diag.h, tcp(7) https://man7.org/linux/man-pages/man7/tcp.7.html.
 - auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html: `saddr_fam`, `exe`, `auid`, `uid`, `path`, first match.
 - Hardlink protection: [proc_sys_fs(5)](https://man7.org/linux/man-pages/man5/proc_sys_fs.5.html) `protected_hardlinks`.
 - Sysmon Event ID 3: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).

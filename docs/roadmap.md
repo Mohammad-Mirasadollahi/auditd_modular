@@ -2,7 +2,7 @@
 
 What this project records compared with [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)
 for Windows, and what is left to do. EventID numbers and their meaning: [event-ids.md](event-ids.md). Known limits of
-the pipeline: [design.md](design.md#limitations). State of 1.1.0.
+the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next release.
 
 ## Covered
 
@@ -10,7 +10,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.1.0.
 | :--- | :--- | :--- |
 | 1 Process creation | 1 | command line, parent, `ProcessGuid` (Laurel's `SYSCALL.PID.EVENT_ID`), `Hashes` (SHA-256 of the executable, Laurel `exe-hash`, up to 10 MB) |
 | 2 File creation time changed | 2 | Linux cannot set a file's creation time: any change of its timestamps (timestomping) |
-| 3 Network connection | 3 | outbound only (`connect`, `sendto`/`sendmsg`/`sendmmsg`); trusted system programs not recorded ([network.md](network.md)) |
+| 3 Network connection | 3 | outbound (`connect`, `sendto`/`sendmsg`/`sendmmsg`; trusted system programs not recorded) and inbound TCP, read once a second from the kernel's socket diagnostics, with the peer address, no pid ([network.md](network.md#inbound-connections)) |
 | 4 Sysmon service state changed | 4 | the audit pipeline's own services |
 | 5 Process terminated | 5 | normal exit (`exit_group`) and killed by a signal (process watcher) |
 | 6 Driver loaded | 6 | kernel module loaded; no hash or signature fields |
@@ -35,13 +35,12 @@ the measurements, sources and lab tests every detection needs (detection-registr
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | 3 (inbound) | inbound connections are not recorded; only the listening port (`bind`, 125) | find a source with the peer address: the `accept`/`accept4` audit records carry none (lab, `rules.d/50-network-c2.rules`); candidates are `getpeername` after accept (inferred), or the connection tracking of the firewall | measure the volume on a busy server first |
-| 2 | 29 FileExecutableDetected | no event for a new executable file written to disk | in the enricher: a file closed after writing (EventID 11) that starts with the ELF magic or `#!`, in writable directories | needs the write rules to cover those directories; cost of reading the first bytes |
-| 3 | 25 ProcessTampering | only execution from memory (`memfd_create`, `O_TMPFILE`, 107) | writes to `/proc/PID/mem` of another process and replacing a running executable | `process_vm_writev` is already 10 |
-| 4 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
-| 5 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
-| 6 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
-| 7 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
+| 1 | 29 FileExecutableDetected | no event for a new executable file written to disk | in the enricher: a file closed after writing (EventID 11) that starts with the ELF magic or `#!`, in writable directories | needs the write rules to cover those directories; cost of reading the first bytes |
+| 2 | 25 ProcessTampering | only execution from memory (`memfd_create`, `O_TMPFILE`, 107) | writes to `/proc/PID/mem` of another process and replacing a running executable | `process_vm_writev` is already 10 |
+| 3 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
+| 4 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
+| 5 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
+| 6 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
 
 ## Left to other tools
 

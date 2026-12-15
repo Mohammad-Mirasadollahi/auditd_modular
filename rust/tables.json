@@ -162,6 +162,16 @@
    [
     "USER"
    ],
+   3,
+   [
+    "prefix",
+    "auditd-modular-connwatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
    142,
    [
     "prefix",
@@ -633,6 +643,13 @@
    ],
    "DET-080",
    null
+  ],
+  [
+   [
+    "USER:auditd-modular-connwatch"
+   ],
+   "DET-082",
+   null
   ]
  ],
  "det_mitre": {
@@ -871,6 +888,7 @@
   ],
   "DET-081": [
    "T1554"
-  ]
+  ],
+  "DET-082": []
  }
 }

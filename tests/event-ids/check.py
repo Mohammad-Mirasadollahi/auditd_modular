@@ -186,6 +186,9 @@ cases = [
     ("USER procwatch KILLED → 5, DET-080", E.classify_event({"ID": "1:1", "USER": {
         "msg": "auditd-modular-procwatch KILLED pid=1 ppid=1 uid=0 signal=9"}}), (5, ["DET-080"], ["T1685"])),
     ("USER enrich input_lost → 143", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-enrich ALERT input_lost files=2"}})[:2], (143, [])),
+    ("USER connwatch ACCEPT → 3, DET-082", E.classify_event({"ID": "1:1", "USER": {
+        "msg": "auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2 rport=40000 uid=0 inode=1"}})[:2],
+     (3, ["DET-082"])),
     ("USER procwatch started → 142", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-procwatch INFO started"}})[:2], (142, ["DET-080"])),
     ("pidfd_send_signal → 112", C((), "pidfd_send_signal", "tactic_evasion_kill", ["0x3", "0x9", "0x0", "0x0"]), (112, ["DET-014"], ["T1685"])),
     ("USER other → 0", E.classify_event({"ID": "1:1", "USER": {"msg": "something else"}})[0], 0),

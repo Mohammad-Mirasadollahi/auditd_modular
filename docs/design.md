@@ -67,7 +67,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | Binary (installed in `/usr/local/sbin`) | Source | Job |
 | :--- | :--- | :--- |
 | `auditd-modular-enrich` | `rust/src/bin/enrich.rs` | the enricher: command lines, EVENT, EVENT.Process/Network |
-| `auditd-modular-procwatch` | `rust/src/bin/procwatch.rs` | the process watcher (killed processes, DET-080) |
+| `auditd-modular-procwatch` | `rust/src/bin/procwatch.rs` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity.rs` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
