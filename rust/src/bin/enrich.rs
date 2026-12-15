@@ -673,6 +673,13 @@ fn event_time(eid: &str) -> f64 {
     eid.split(':').next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0)
 }
 
+/// An event is recent (its process may still be read in /proc) when it is less than max_age seconds away from now,
+/// in either direction: an event time ahead of the clock (the clock was set back, or a crafted ID) is not "always
+/// recent", and --proc-max-age 0 never reads /proc.
+fn is_recent(t: f64, now: f64, max_age: f64) -> bool {
+    (now - t).abs() < max_age
+}
+
 // ------------------------------------------------------------------ the enricher
 
 enum Res {
@@ -851,6 +858,8 @@ impl Enricher {
         let re = self.re.clone();
         let m = match re.id.captures(ln) {
             Some(m) => m,
+            // an ID the pattern does not take (empty, escaped, not a string): the reference path decides
+            None if ln.starts_with(b"{\"ID\":") => return Res::Slow,
             None => return Res::Unchanged,
         };
         let m_end = m.get(0).unwrap().end();
@@ -967,7 +976,7 @@ impl Enricher {
         let sb_pid = || sb.as_ref().and_then(|_| sb_obj().get("pid").and_then(py_int));
         let sb_comm = || if sb.is_some() { comm_check(sb_obj().get("comm")) } else { None };
         let same = matches!((g(pp, 1), g(sb, 1)), (Some(a), Some(b)) if a.as_bytes() == b.as_bytes());
-        let recent = now_s() - event_time(&eid) < self.proc_max_age;
+        let recent = is_recent(event_time(&eid), now_s(), self.proc_max_age);
         let num = |rx: &Regex| -> Option<i64> {
             rx.captures_at(ln, i).and_then(|c| std::str::from_utf8(c.get(1).unwrap().as_bytes()).ok()?.parse().ok())
         };
@@ -1051,7 +1060,7 @@ impl Enricher {
                 self.cache.put(&eid, argv, "exec");
             }
         }
-        let recent = now_s() - event_time(&eid) < self.proc_max_age;
+        let recent = is_recent(event_time(&eid), now_s(), self.proc_max_age);
         let sc = ev.get("SYSCALL").unwrap().as_object().unwrap();
         let empty = Map::new();
         let sb = sc.get("SPAWNED_BY").and_then(|v| v.as_object()).unwrap_or(&empty);
@@ -1249,7 +1258,12 @@ impl RotatingWriter {
                 std::fs::rename(&src, format!("{}.{}", self.path, i))?;
             }
         }
-        let f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        // generations 0 or 1: no older file is kept; the file starts again (it was renamed away otherwise)
+        let f = if self.gens <= 1 {
+            std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&self.path)?
+        } else {
+            std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?
+        };
         self.f = std::io::BufWriter::with_capacity(1 << 16, f);
         self.pos = 0;
         let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o640));
@@ -1487,21 +1501,40 @@ fn parse_args() -> Args {
                 std::process::exit(2)
             })
         };
+        // a number: finite and not negative (a cast would turn -1 into 0 and 1e30 into the largest value)
         let num = |s: String| -> f64 {
-            s.parse().unwrap_or_else(|_| {
-                eprintln!("{}\ninvalid value: {}", usage, s);
-                std::process::exit(2)
-            })
+            match s.trim().parse::<f64>() {
+                Ok(x) if x.is_finite() && x >= 0.0 && x <= 1e15 => x,
+                _ => {
+                    eprintln!("{}\n{}: invalid value: {} (a number, 0 or more)", usage, k, s);
+                    std::process::exit(2)
+                }
+            }
         };
+        // a whole number
+        let int = |s: String| -> u64 {
+            let x = num(s.clone());
+            if x.fract() != 0.0 {
+                eprintln!("{}\n{}: invalid value: {} (a whole number)", usage, k, s);
+                std::process::exit(2)
+            }
+            x as u64
+        };
+        // options without a value take none (--slow=false would have turned the option on)
+        if inline.is_some() && matches!(k.as_str(), "--once" | "--slow" | "--classify" | "--explain" | "--rule" | "-h" | "--help") {
+            eprintln!("{}\n{}: takes no value", usage, k);
+            std::process::exit(2)
+        }
         match k.as_str() {
             "--input" => a.input = val(),
             "--output" => a.output = val(),
             "--state" => a.state = val(),
-            "--size" => a.size = num(val()) as u64,
-            "--generations" => a.generations = num(val()) as u32,
-            "--cache-entries" => a.cache_entries = num(val()) as usize,
-            "--cache-mb" => a.cache_mb = num(val()) as usize,
-            "--state-entries" => a.state_entries = num(val()) as usize,
+            "--size" => a.size = int(val()),
+            "--generations" => a.generations = int(val()).min(1000) as u32,
+            "--cache-entries" => a.cache_entries = int(val()) as usize,
+            // MB: kept below the size where << 20 would wrap
+            "--cache-mb" => a.cache_mb = int(val()).min(1 << 30) as usize,
+            "--state-entries" => a.state_entries = int(val()) as usize,
             "--proc-max-age" => a.proc_max_age = num(val()),
             "--once" => a.once = true,
             "--slow" => a.slow = true,
@@ -1529,7 +1562,7 @@ fn parse_args() -> Args {
                 })
             }
             "--config-dry-run" => a.dry_run = Some(val()),
-            "--samples" => a.samples = num(val()) as usize,
+            "--samples" => a.samples = int(val()) as usize,
             "--explain" => a.explain = true,
             "--rule" => a.rule = true,
             "-h" | "--help" => {
@@ -2059,4 +2092,323 @@ fn main() {
         }
     }
     eprintln!("enrich: stopped; {:?}; cache: {} entries, {} bytes accounted", en.stats, en.cache.d.len(), en.cache.bytes);
+}
+
+// ------------------------------------------------------------------ tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn js(s: &str) -> String {
+        let mut o = Vec::new();
+        js_str(&mut o, s);
+        String::from_utf8(o).unwrap()
+    }
+
+    /// json.dumps(s, ensure_ascii=False) of Python 3, written out by hand.
+    #[test]
+    fn js_str_like_python() {
+        assert_eq!(js(""), r#""""#);
+        assert_eq!(js("a b"), r#""a b""#);
+        assert_eq!(js("q\"b\\"), r#""q\"b\\""#);
+        assert_eq!(js("\n\r\t\u{8}\u{c}"), r#""\n\r\t\b\f""#);
+        assert_eq!(js("\u{0}\u{1}\u{1f}"), r#""\u0000\u0001\u001f""#);
+        assert_eq!(js("\u{7f}"), "\"\u{7f}\""); // DEL is not escaped by Python
+        assert_eq!(js("خانه ✓ \u{2028}"), "\"خانه ✓ \u{2028}\"");
+        // every output parses back to the same string
+        let all: String = (0u32..0x300).filter_map(char::from_u32).collect();
+        let back: String = serde_json::from_str(&js(&all)).unwrap();
+        assert_eq!(back, all);
+    }
+
+    #[test]
+    fn js_val_round_trip() {
+        let src = r#"{"a":[1,-2,3.5,1.25e-7,null,true,false,"x"],"b":{"c":{}},"d":[],"e":"\u0000\"","n":18446744073709551616}"#;
+        let v: Value = serde_json::from_str(src).unwrap();
+        let mut o = Vec::new();
+        js_val(&mut o, &v);
+        // numbers keep their text, objects their order
+        assert_eq!(serde_json::from_slice::<Value>(&o).unwrap(), v);
+        assert_eq!(String::from_utf8(o).unwrap().replace("1.25e-7", ""), src.replace("1.25e-7", ""));
+    }
+
+    #[test]
+    fn python_helpers() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        // truthy = Python's bool()
+        for (s, t) in [("null", false), ("0", false), ("0.0", false), ("\"\"", false), ("[]", false), ("{}", false),
+                       ("false", false), ("1", true), ("-1", true), ("\"0\"", true), ("[0]", true), ("{\"a\":0}", true),
+                       ("true", true)] {
+            assert_eq!(truthy(Some(&v(s))), t, "{}", s);
+        }
+        assert!(!truthy(None));
+        // == of Python: 1 == 1.0 == True, "1" != 1
+        assert!(py_eq(Some(&v("1")), Some(&v("1.0"))));
+        assert!(py_eq(Some(&v("true")), Some(&v("1"))));
+        assert!(!py_eq(Some(&v("\"1\"")), Some(&v("1"))));
+        assert!(py_eq(None, Some(&v("null"))));
+        // int()
+        for (s, n) in [("\"12\"", Some(12)), ("\" +7 \"", Some(7)), ("\"1_000\"", Some(1000)), ("\"_1\"", None),
+                       ("\"1__0\"", None), ("\"0x10\"", None), ("3.9", Some(3)), ("-3.9", Some(-3)), ("true", Some(1)),
+                       ("\"\"", None), ("[]", None), ("\"99999999999999999999\"", None)] {
+            assert_eq!(py_int(&v(s)), n, "{}", s);
+        }
+        // int(s, 16)
+        for (s, n) in [("\"0x41\"", Some(65)), ("\"41\"", Some(65)), ("\"-0x1\"", Some(-1)), ("\"0X_ff\"", None),
+                       ("\"\"", None), ("\"0x\"", None), ("\"g\"", None), ("\"ffffffffffffffff\"", Some(u64::MAX as i128)),
+                       ("1", None)] {
+            assert_eq!(hex_arg(Some(&v(s))), n, "{}", s);
+        }
+        assert_eq!(py_str(&v("null")), "None");
+        assert_eq!(py_str(&v("true")), "True");
+        assert_eq!(trim_quotes(b"\"\"a\"\""), b"a");
+        assert_eq!(trim_quotes(b"\"\"\""), b"");
+    }
+
+    #[test]
+    fn cache_evicts_oldest_and_keeps_bytes_exact() {
+        let mut c = ArgvCache::new(3, usize::MAX);
+        for i in 0..5 {
+            c.put(&format!("e{}", i), vec![format!("arg{}", i)], "exec");
+        }
+        assert_eq!(c.d.len(), 3);
+        assert!(!c.contains("e0") && !c.contains("e1"));
+        assert!(c.contains("e2")); // touched: e3 is now the oldest
+        c.put("e5", vec!["x".into()], "proc");
+        assert!(!c.contains("e3") && c.contains("e2"));
+        // fragment replaces the list; bytes stay the sum of entry sizes
+        let f = c.fragment("e5").unwrap();
+        assert_eq!(&f[..], &b",\"ARGV\":[\"x\"],\"ARGV_STR\":\"x\",\"ARGV_SOURCE\":\"proc\""[..]);
+        assert_eq!(c.bytes, c.d.values().map(esize).sum::<usize>());
+        assert_eq!(c.fields("e5").unwrap().get("ARGV_SOURCE").unwrap(), "proc");
+        // replacing a key does not leak its old size or order slot
+        c.put("e5", vec!["y".into()], "exec");
+        assert_eq!(c.d.len(), c.order.len());
+        assert_eq!(c.bytes, c.d.values().map(esize).sum::<usize>());
+        // a byte limit smaller than one entry empties the cache instead of looping
+        let mut c = ArgvCache::new(10, 10);
+        c.put("k", vec!["long argument".into()], "exec");
+        assert_eq!(c.d.len(), 0);
+        assert_eq!(c.bytes, 0);
+        // limit 0
+        let mut c = ArgvCache::new(0, usize::MAX);
+        c.put("k", vec!["a".into()], "exec");
+        assert!(c.fragment("k").is_none());
+    }
+
+    #[test]
+    fn cache_dump_and_load_round_trip() {
+        let mut c = ArgvCache::new(100, usize::MAX);
+        c.put("1.0:1", vec!["sh".into(), "-c".into(), "echo \"],\\\"ARGV_STR\\\":\" ok".into()], "exec");
+        c.put("1.0:2", vec!["خ".into(), "\n".into()], "proc");
+        c.put("1.0:3", vec![], "exec");
+        c.fragment("1.0:1"); // one entry as fragment, the others as lists
+        let mut out = Vec::new();
+        c.dump_to(2, &mut out).unwrap(); // the last two only
+        let rows: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        let mut all = Vec::new();
+        c.dump_to(100, &mut all).unwrap();
+        let mut d = ArgvCache::new(100, usize::MAX);
+        d.load(&serde_json::from_slice(&all).unwrap());
+        for k in ["1.0:1", "1.0:2", "1.0:3"] {
+            assert_eq!(d.fields(k), c.fields(k), "{}", k);
+        }
+        // rows of the wrong shape are skipped
+        d.load(&serde_json::from_str(r#"[1, ["a"], ["b", [1], "exec"], ["c", ["x"], 5], null, ["d", ["x"], "exec"]]"#).unwrap());
+        assert!(d.fields("b").is_none() && d.fields("c").is_none() && d.fields("d").is_some());
+        d.load(&Value::Null);
+    }
+
+    #[test]
+    fn writer_rotates_and_keeps_generations() {
+        let dir = std::env::temp_dir().join(format!("acc-enrich-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("out.log");
+        let ps = p.to_str().unwrap();
+        let mut w = RotatingWriter::new(ps, 10, 3).unwrap();
+        for i in 0..7 {
+            w.write(format!("line{:05}\n", i).as_bytes()).unwrap(); // 10 bytes: one rotation per line
+        }
+        w.flush().unwrap();
+        let read = |s: &str| std::fs::read_to_string(dir.join(s)).unwrap_or_default();
+        assert_eq!(read("out.log"), "");
+        assert_eq!(read("out.log.1"), "line00006\n");
+        assert_eq!(read("out.log.2"), "line00005\n");
+        assert!(!dir.join("out.log.3").exists());
+        // appending to an existing file counts its size
+        let mut w = RotatingWriter::new(ps, 25, 3).unwrap();
+        w.write(b"0123456789\n").unwrap();
+        w.flush().unwrap();
+        assert_eq!(read("out.log"), "0123456789\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------------------------------------------------------- fast path = reference path
+
+    const PARENT: &str = r#"{"ID":"100.000:1","SYSCALL":{"arch":"0xc000003e","syscall":59,"success":"yes","exit":0,"items":2,"ppid":1,"pid":500,"auid":1000,"uid":0,"tty":"pts0","ses":3,"comm":"bash","exe":"/usr/bin/bash","key":"tactic_execution","ARGV":["0x1","0x2","0x3","0x4"],"ARCH":"x86_64","SYSCALL":"execve","PID":{"EVENT_ID":"100.000:1"},"PPID":{"START_TIME":"1.0"},"UID":"root","AUID":"u"},"EXECVE":{"argc":3,"ARGV":["bash","-c","echo \"hi\" \\ خ\t"],"ARGV_STR":"x"},"CWD":{"cwd":"/"}}"#;
+
+    /// Lines built from PARENT by text substitution: children of it, unusual values, broken lines.
+    fn corpus() -> Vec<Vec<u8>> {
+        let child = PARENT.replace("100.000:1\",\"SYSCALL", "100.000:2\",\"SYSCALL")
+            .replace("\"PID\":{\"EVENT_ID\":\"100.000:1\"},\"PPID\":{\"START_TIME\":\"1.0\"}",
+                     "\"PID\":{\"EVENT_ID\":\"100.000:2\"},\"PPID\":{\"EVENT_ID\":\"100.000:1\"}")
+            .replace("[\"bash\",\"-c\",\"echo \\\"hi\\\" \\\\ خ\\t\"]", "[\"ls\",\"-l\"]");
+        let open = r#"{"ID":"100.000:3","SYSCALL":{"arch":"0xc000003e","syscall":257,"success":"yes","exit":3,"items":1,"ppid":500,"pid":501,"auid":1000,"uid":0,"comm":"ls","exe":"/usr/bin/ls","key":null,"ARGV":["0xffffff9c","0x55","0x0","0x0"],"ARCH":"x86_64","SYSCALL":"openat","PID":{"EVENT_ID":"100.000:2"},"PPID":{"EVENT_ID":"100.000:1"},"SPAWNED_BY":{"EVENT_ID":"100.000:1","pid":500,"comm":"bash"}},"PATH":[{"name":"/etc/shadow"}]}"#;
+        let mut v: Vec<String> = vec![
+            PARENT.into(), child.clone(), open.into(),
+            open.replace("\"0x0\",\"0x0\"]", "\"0x241\",\"0x1b6\"]"), // O_WRONLY|O_CREAT|O_TRUNC
+            open.replace("\"key\":null", "\"key\":\"tactic_cred_access\""),
+            open.replace("\"key\":null", "\"key\":\"a\\\"b\""),
+            open.replace("\"SYSCALL\":\"openat\"", "\"SYSCALL\":\"connect\""),
+            open.replace("\"SYSCALL\":\"openat\"", "\"SYSCALL\":\"no_such_call\""),
+            open.replace("\"PPID\":{\"EVENT_ID\":\"100.000:1\"}", "\"PPID\":{\"EVENT_ID\":\"999.000:9\"}"),
+            open.replace("\"PPID\":{\"EVENT_ID\":\"100.000:1\"}", "\"PPID\":5"),
+            open.replace("\"PPID\":{\"EVENT_ID\":\"100.000:1\"}", "\"PPID\":{\"EVENT_ID\":\"100.000:1\",\"x\":1}"),
+            open.replace("\"SPAWNED_BY\":{\"EVENT_ID\":\"100.000:1\"", "\"SPAWNED_BY\":{\"EVENT_ID\":\"100.000:2\""),
+            open.replace(",\"SPAWNED_BY\":{\"EVENT_ID\":\"100.000:1\",\"pid\":500,\"comm\":\"bash\"}", ""),
+            open.replace("\"comm\":\"ls\"", "\"comm\":\"l\\\"s\\u00e9\""),
+            // a key twice (Laurel does this): the last one counts
+            open.replace("\"PATH\":", "\"PATH\":[],\"PATH\":"),
+            // records in another order, SYSCALL not first
+            r#"{"ID":"100.000:4","CWD":{"cwd":"/"},"SYSCALL":{"syscall":"x","key":null,"ARGV":[],"ARCH":"x","SYSCALL":"openat","PPID":{"EVENT_ID":"100.000:1"}}}"#.into(),
+            r#"{"ID":"100.000:5","SERVICE_START":{"pid":1,"msg":{"unit":"x"}}}"#.into(),
+            r#"{"ID":"100.000:6","SYSCALL":"not an object"}"#.into(),
+            r#"{"ID":"100.000:7","SYSCALL":{}}"#.into(),
+            r#"{"ID":"100.000:8","SYSCALL":{"key":null,"ARGV":[],"ARCH":"x","SYSCALL":"execve"},"EXECVE":{"ARGV":[1,null,"a"]}}"#.into(),
+            r#"{"ID":"100.000:9","SYSCALL":{"key":null,"ARGV":[],"ARCH":"x","SYSCALL":"execve"},"EXECVE":{"ARGV":"str"}}"#.into(),
+            r#"{"ID":"100.000:10","SYSCALL":{"key":null,"ARGV":[],"ARCH":"x","SYSCALL":"execve"},"PROCTITLE":{"ARGV":["p","q"]}}"#.into(),
+            r#"{"ID":"100.000:11","EVENT":{"EventID":1},"SYSCALL":{"key":null}}"#.into(),
+            r#"{"ID":5,"SYSCALL":{}}"#.into(),
+            r#"{"ID":"","SYSCALL":{"key":null,"ARGV":[],"ARCH":"x","SYSCALL":"execve"},"EXECVE":{"ARGV":["e"]}}"#.into(),
+            r#"{"ID":"100.000:12","SYSCALL":{"key":null,"ARGV":[],"ARCH":"x","SYSCALL":"openat","PPID":{"EVENT_ID":"100.000:2"}},"BPRM_FCAPS":{}}"#.into(),
+            "".into(), "   ".into(), "[1,2]".into(), "\"s\"".into(), "null".into(), "{".into(), "{\"ID\":\"1\"".into(),
+            "not json".into(), "{\"ID\":\"1.0:1\"} trailing".into(),
+            "{\"ID\":\"100.000:13\",\"SYSCALL\":{\"key\":null,\"ARGV\":[\"0x0\",".into(),
+        ];
+        // the same lines once more: the second time every reference is in the cache
+        v.extend(v.clone());
+        let mut out: Vec<Vec<u8>> = v.into_iter().map(String::into_bytes).collect();
+        out.push(b"{\"ID\":\"1.0:1\",\"S\":\"\xff\xfe\"}".to_vec()); // invalid UTF-8
+        out.push(b"\xff".to_vec());
+        out.push(vec![b'['; 10_000]); // deep nesting: serde_json's limit, no stack overflow
+        out
+    }
+
+    fn slow_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
+        match serde_json::from_slice::<Value>(ln) {
+            Ok(Value::Object(mut ev)) => {
+                if en.enrich(&mut ev) {
+                    let mut o = Vec::new();
+                    js_val(&mut o, &Value::Object(ev));
+                    o
+                } else {
+                    ln.to_vec()
+                }
+            }
+            _ => ln.to_vec(),
+        }
+    }
+
+    fn fast_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
+        match en.enrich_line(ln) {
+            Res::Unchanged => ln.to_vec(),
+            Res::New(v) => v,
+            Res::Slow => slow_line(en, ln),
+        }
+    }
+
+    #[test]
+    fn fast_path_equals_reference_path() {
+        let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
+        for ln in corpus() {
+            let (a, b) = (fast_line(&mut fast, &ln), slow_line(&mut slow, &ln));
+            if a != b {
+                // equal once parsed is accepted only where the input has a key twice (as in tests/enrich/compare.sh)
+                // or a \u escape (the fast path keeps the input's bytes, the reference path writes the character)
+                let pa: Value = serde_json::from_slice(&a).unwrap_or(Value::Null);
+                let pb: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                assert!(pa == pb && pa != Value::Null && (memfind(&ln, b"\"PATH\":[],\"PATH\":").is_some() || memfind(&ln, b"\\u00").is_some()),
+                        "fast and reference path differ on\n{}\nfast: {}\nslow: {}",
+                        String::from_utf8_lossy(&ln), String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+            }
+        }
+    }
+
+    #[test]
+    fn enrichment_adds_parent_command_line() {
+        let mut en = Enricher::new(1000, 64, 0.0);
+        let c = corpus();
+        let out: Vec<Value> = c[..3].iter().map(|ln| serde_json::from_slice(&fast_line(&mut en, ln)).unwrap()).collect();
+        // EVENT comes right after ID
+        for o in &out {
+            let keys: Vec<&String> = o.as_object().unwrap().keys().collect();
+            assert_eq!(keys[..2], ["ID", "EVENT"]);
+        }
+        assert_eq!(out[0]["EVENT"]["EventID"], 1);
+        let sc = &out[1]["SYSCALL"];
+        assert_eq!(sc["PPID"]["ARGV"], serde_json::json!(["bash", "-c", "echo \"hi\" \\ خ\t"]));
+        assert_eq!(sc["PPID"]["ARGV_STR"], "bash -c echo \"hi\" \\ خ\t");
+        assert!(sc["PPID"].get("ARGV_SOURCE").is_none());
+        // the open event: own command line (PID) and parent's; SPAWNED_BY = PPID is not repeated
+        let sc = &out[2]["SYSCALL"];
+        assert_eq!(sc["PID"]["ARGV_STR"], "ls -l");
+        assert_eq!(sc["PPID"]["ARGV_STR"], "bash -c echo \"hi\" \\ خ\t");
+        assert!(sc["SPAWNED_BY"].get("ARGV").is_none());
+        // an unknown event id adds nothing and breaks nothing
+        let ln = &c[8];
+        let o: Value = serde_json::from_slice(&fast_line(&mut en, ln)).unwrap();
+        assert!(o["SYSCALL"]["PPID"].get("ARGV").is_none());
+    }
+
+    #[test]
+    fn recent_is_symmetric() {
+        assert!(is_recent(100.0, 105.0, 10.0));
+        assert!(!is_recent(100.0, 115.0, 10.0));
+        assert!(!is_recent(9_999_999_999.0, 100.0, 10.0)); // ahead of the clock
+        assert!(!is_recent(f64::INFINITY, 100.0, 10.0));
+        assert!(!is_recent(100.0, 100.0, 0.0)); // --proc-max-age 0: never
+        assert_eq!(event_time("inf:2"), f64::INFINITY);
+        assert_eq!(event_time("x"), 0.0);
+    }
+
+    #[test]
+    fn writer_with_one_generation_stays_bounded() {
+        let dir = std::env::temp_dir().join(format!("acc-enrich-rot1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for gens in [0, 1] {
+            let p = dir.join(format!("g{}.log", gens));
+            let mut w = RotatingWriter::new(p.to_str().unwrap(), 100, gens).unwrap();
+            for _ in 0..50 {
+                w.write(b"0123456789012345678901234\n").unwrap();
+            }
+            w.flush().unwrap();
+            assert!(std::fs::metadata(&p).unwrap().len() < 100, "generations {}", gens);
+            assert!(!dir.join(format!("g{}.log.1", gens)).exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classification_is_total() {
+        // every syscall and key of the tables, and unknown ones, give an EventID without panic
+        let t = load_tables();
+        let mut names: Vec<String> = t.syscall_ids.keys().cloned().collect();
+        names.push("no_such_call".into());
+        let keys = [None, Some("tactic_execution"), Some("no_such_key"), Some("")];
+        for n in &names {
+            for k in keys {
+                for args in [None, Some(&[][..]), Some(&[Value::from("0xzz"), Value::from(1)][..])] {
+                    let c = t.classify(&["SYSCALL"], Some(n), k, args, None, None);
+                    // 0 is a valid EventID: "else 0" in docs/event-ids.md
+                    assert!(c.0 >= 0, "{} {:?}", n, k);
+                }
+            }
+        }
+        let c = t.classify(&[], None, None, None, Some("x"), Some("u"));
+        assert!(c.0 >= 0);
+    }
 }
