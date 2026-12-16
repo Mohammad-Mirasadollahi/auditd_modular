@@ -158,6 +158,8 @@ check("DETs used but not in the registry", [], sorted(used - set(reg)))
 # Behaviour described in the text of the document
 C = E.classify
 cases = [
+    ("USER exewatch DELETED → 25, DET-086", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-exewatch DELETED pid=1 uid=0"}}), (25, ["DET-086"], ["T1070.004"])),
+    ("USER exewatch MEMFD → 25, DET-087", E.classify_event({"ID": "1:1", "USER": {"msg": "auditd-modular-exewatch MEMFD pid=1 uid=0"}}), (25, ["DET-087"], ["T1027.011"])),
     ("openat read, other key → 106", C((), "openat", "tactic_cred_access", ["0x0", "0x0", "0x0", "0x0"])[0], 106),
     ("openat O_WRONLY|O_CREAT|O_TRUNC → 11", C((), "openat", "x", ["0x0", "0x0", "0x241", "0x0"])[0], 11),
     ("open O_TMPFILE → 107", C((), "open", "tactic_evasion_fileless", ["0x0", "0x410002", "0x0", "0x0"]), (107, ["DET-067"], ["T1027.011"])),

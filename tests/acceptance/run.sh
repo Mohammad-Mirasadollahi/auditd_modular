@@ -3,7 +3,7 @@
 # Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
 # Matching JSON lines are saved under captures/ for the detection registry.
 #
-# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 73))
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 74))
 # Exit status: 0 when no test failed, 1 otherwise.
 set -u
 
@@ -954,6 +954,52 @@ for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #73 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test73.json" "$d" "$V"
         r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+
+t74() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-procwatch || { echo "SKIP  #74 enricher or process watcher not installed"; return; }
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test74.json"
+        d=/var/tmp/acc74-$$; mkdir -p $d/del $d/rep; chmod 755 $d $d/del $d/rep
+        cp /usr/bin/sleep $d/del/sleep; cp /usr/bin/sleep $d/rep/sleep
+        # another user's process: reading its exe link needs CAP_SYS_PTRACE
+        su -s /bin/sh nobody -c "exec $d/del/sleep 30" & A=$!
+        $d/rep/sleep 30 & B=$!
+        python3 -I -c '
+import os
+fd = os.memfd_create("acc74payload", 0)
+os.write(fd, open("/usr/bin/bash", "rb").read())   # not coreutils: it refuses to run under another name
+os.execve(fd, ["bash", "-c", "read -t 30 x </dev/zero; sleep 30"], {"PATH": "/usr/bin:/bin"})' & C=$!
+        # su opens a PAM session first: wait until the program runs before deleting it
+        n=0; until pgrep -u nobody -f "$d/del/sleep" >/dev/null || [ $n -ge 50 ]; do sleep 0.2; n=$((n + 1)); done
+        sleep 1
+        rm $d/del/sleep                                   # deleted while it runs
+        cp /usr/bin/sleep $d/rep/new; mv $d/rep/new $d/rep/sleep   # replaced by rename
+        sleep 9
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
+import json, sys
+cap, d = sys.argv[1], sys.argv[2]
+got = []
+for ln in sys.stdin:
+    if "auditd-modular-exewatch" not in ln:
+        continue
+    e = json.loads(ln); m = (e.get("USER") or {}).get("msg") or ""
+    if isinstance(m, dict): m = m.get("text", "")
+    got.append((e["EVENT"].get("EventID"), e["EVENT"].get("DET"), m)); open(cap, "a").write(ln)
+def exe(m):  # the exe= value: "text", or hex when the text has a space or other characters
+    v = m.split(" exe=", 1)[1].split()[0]
+    return v[1:-1] if v.startswith(chr(34)) else bytes.fromhex(v).decode("latin-1")
+has = lambda kind, f: [g for g in got if g[2].split()[1:2] == [kind] and f(exe(g[2]))]
+dl, rp = has("DELETED", lambda x: x == d + "/del/sleep"), has("DELETED", lambda x: x == d + "/rep/sleep")
+mf = has("MEMFD", lambda x: x.startswith("/memfd:acc74payload"))
+r = [(bool(dl) and dl[0][0] == 25 and dl[0][1] == ["DET-086"] and " uid=65534 " in dl[0][2],
+      "program deleted while it runs (another user): EventID 25, DET-086"),
+     (bool(rp) and rp[0][0] == 25, "program replaced by rename while it runs: EventID 25, DELETED"),
+     (bool(mf) and mf[0][0] == 25 and mf[0][1] == ["DET-087"], "program run from a memfd: EventID 25, DET-087"),
+     (len(dl) <= 1 and len(rp) <= 1, "reported once per file")]
+for ok, x in r:
+    print(("PASS" if ok else "FAIL") + "  #74 " + x)
+sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test74.json" "$d"
+        r=$?; kill $A $B $C 2>/dev/null; pkill -u nobody -f "$d/del/sleep" 2>/dev/null; wait $A $B $C 2>/dev/null; rm -rf $d
+        PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do

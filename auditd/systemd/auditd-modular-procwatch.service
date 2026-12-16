@@ -19,8 +19,10 @@ RestartSec=1
 # capability.
 User=_laurel
 Group=_laurel
-AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_AUDIT_WRITE
+# CAP_SYS_PTRACE: read /proc/PID/exe of every process (EventID 25, DET-086/087: a program deleted or replaced while it
+# runs). It is not used to trace: the watcher calls no ptrace(2) and does not open /proc/PID/mem.
+AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE
 UMask=0027
 NoNewPrivileges=yes
 ProtectSystem=strict

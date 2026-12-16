@@ -46,7 +46,7 @@ auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2
 ```
 
 `uid` is the owner of the socket (the server), `inode` links it to `ss -p` / `/proc/net/tcp`; the pid is not given
-(finding it needs `CAP_SYS_PTRACE`; the watcher has two capabilities only). Connections that exist when the watcher
+(finding it means reading the descriptors of every process, `/proc/PID/fd`, at each new connection; not done). Connections that exist when the watcher
 starts are not reported. Limits: a connection that opens and closes within a second is not seen; UDP and other
 protocols are not covered; loopback connections are recorded too, so a database on the same host shows every client
 (drop them with an `[[exclude]]` on `USER.msg` with `contains = " raddr=127.0.0.1 "` if wanted). At most 200 records a second;

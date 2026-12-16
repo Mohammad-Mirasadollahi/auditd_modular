@@ -405,6 +405,12 @@ A host that builds software or unpacks archives in `/tmp` creates many more file
 `auditd-modular-capacity --top` and exclude the builder (`[[exclude]]` on `SYSCALL.exe`, EventID 11) or narrow
 the module.
 
+## Process watcher: executables deleted or replaced (EventID 25)
+Every 5 s the process watcher reads `/proc/PID/exe` of every process (one `open`, `readlinkat` and `fstatat` each).
+Lab, 2026-12-16, 229 processes: the whole watcher (killed processes, inbound connections every second, this scan)
+used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used about 0.5 s a minute
+(17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.
+
 ## Challenge suite
 [`tests/perf/challenge.py`](../tests/perf/challenge.py) loads the whole pipeline the way a production server does and
 gives each item a budget, so anything that raises a host's resource use shows up as FAIL. Items: rest (CPU, wakeups,

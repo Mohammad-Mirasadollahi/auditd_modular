@@ -79,7 +79,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
-| 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
+| 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`, or (process watcher, `USER` record `auditd-modular-exewatch DELETED|MEMFD ...`) a process that runs a program whose file was deleted or replaced, or a memfd; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
 | 29 | FileExecutableDetected | a file under `/tmp`, `/var/tmp` or `/dev/shm` was created or opened with `O_CREAT` and its first bytes are an ELF header or `#!` (the enricher reads the file when it enriches the event, so a file deleted within seconds stays EventID 11); `EVENT.File` has `Path` and `Type` (`ELF` or `script`) | 29 FileExecutableDetected |
 | 100 | FileRename | a file was renamed or moved | — |
@@ -140,6 +140,7 @@ event also has a `SYSCALL` record:
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
 | `USER` | 5 | text starts with `auditd-modular-procwatch KILLED` |
 | `USER` | 3 | text starts with `auditd-modular-connwatch` |
+| `USER` | 25 | text starts with `auditd-modular-exewatch` |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
@@ -326,6 +327,8 @@ Records of step 1 add (before the key's entries):
 | `CONFIG_CHANGE`, `USER` `auditd-modular-integrity` | DET-078 | from the registry |
 | `USER` `auditd-modular-procwatch` | DET-080 | from the registry |
 | `USER` `auditd-modular-connwatch` | DET-082 | from the registry (none: hunting telemetry) |
+| `USER` `auditd-modular-exewatch DELETED` | DET-086 | from the registry |
+| `USER` `auditd-modular-exewatch MEMFD` | DET-087 | from the registry |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
 left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that
@@ -389,6 +392,22 @@ Ways around it, and what records them:
 | stop the process instead of killing it (`SIGSTOP`) | the sender's 112 event (`SIGSTOP` is recorded); not by the watcher (the process did not end) |
 | freeze it with the cgroup freezer (`cgroup.freeze`) | not recorded (cgroup files are not watched, DET-052) |
 
+
+### Programs deleted or replaced while they run (process watcher)
+Every 5 s the watcher reads `/proc/PID/exe` of every process. A program file with link count 0 (deleted, or replaced
+by `rename`: its name now points to another file) or a `memfd_create` file gives one `USER` record, EventID 25:
+
+```
+auditd-modular-exewatch DELETED pid=4242 uid=0 dev=252:0 inode=1051590 processes=1 at=scan exe="/usr/sbin/sshd" comm="sshd" cmdline=..
+```
+
+`MEMFD` instead of `DELETED` for a memfd (DET-087; DELETED is DET-086); `processes` is the number of processes that
+run the file; `at=start` for what was there when the watcher started. Each file (`dev`, `inode`) is reported once
+while processes run it; a file run only by processes that did not run it at the previous look is reported again (an
+inode number is reused once the file is gone). A process that ends within 5 s of the change is not seen. Package
+upgrades replace the files of running services: one record per such program until it is restarted. Reading the link
+of another user's process needs `CAP_SYS_PTRACE` (proc_pid_exe(5)); without it the watcher writes `WARN exe watch
+cannot read ...` once (EventID 142). At most 100 records a scan; the rest is counted in `ALERT exe watch dropped=N`.
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
 1.5× the CPU of the version without it (2.54 s instead of 1.71 s for 129 707 events), ≈ 6 µs per event.
