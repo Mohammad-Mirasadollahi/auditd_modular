@@ -105,6 +105,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit/Laurel tampering | DET-003..007 |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill | DET-008..014 |
 | `26-evasion-extended.rules` | root CA store, sysctl config, journald config, root shell history, doas | DET-055..061 |
+| `27-process-tamper.rules` | `/proc/PID/mem` opened for writing, writes to a running executable refused (`ETXTBSY`) | DET-084, DET-085 |
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles | DET-015..021 |
 | `31-persistence-extended.rules` | user/runtime systemd units, generators, SysV init, at/anacron, MOTD, udev, module autoload config, shell/env files, boot chain, system binaries, file capabilities | DET-033..052 |
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |

@@ -79,6 +79,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
+| 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
 | 29 | FileExecutableDetected | a file under `/tmp`, `/var/tmp` or `/dev/shm` was created or opened with `O_CREAT` and its first bytes are an ELF header or `#!` (the enricher reads the file when it enriches the event, so a file deleted within seconds stays EventID 11); `EVENT.File` has `Path` and `Type` (`ELF` or `script`) | 29 FileExecutableDetected |
 | 100 | FileRename | a file was renamed or moved | — |
@@ -115,7 +116,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); config file loaded, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 
-Not produced: 7, 8, 12–15, 18–25, 27, 28 (Windows-only: images, registry, WMI,
+Not produced: 7, 8, 12–15, 18–24, 27, 28 (Windows-only: images, registry, WMI,
 DNS, clipboard, named pipe connect) and 255. Linux equivalents planned or left to other tools:
 [roadmap.md](roadmap.md).
 
@@ -198,6 +199,16 @@ Laurel translates it) decides:
    watch of the config file, docs/config.md section 22, also gets 11 here).
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
+
+**After step 2: process tampering.** An event whose rule key is `tactic_evasion_proc_mem` (module 27: a file under
+`/proc` opened for writing) becomes EventID 25 with DET-084 when its `PATH` item (decoded, joined with `CWD.cwd` when
+relative, normalized) is `/proc/N/mem`, `/proc/N/task/T/mem`, `/proc/self/mem` or `/proc/thread-self/mem`;
+`EVENT.Tamper` = `{"Type": "ProcMemoryWrite", "Path": ..., "TargetProcessId": N, "Self": ...}` (`self` and
+`thread-self` are the writer's own pid, `Self` true). Other files under `/proc` (`oom_score_adj`, `loginuid`,
+`/proc/sys`) keep their EventID (11). An event whose key is `tactic_evasion_exe_busy` (a write to a running executable
+refused with `ETXTBSY`) becomes EventID 25 with DET-085 and `EVENT.Tamper` = `{"Type": "RunningImageWrite", "Path":
+...}`, whatever step 2 gave it (11 for `open`, 102 for `truncate`). Nothing is read from disk. In the reference path
+only, like the next one; `--classify` answers what step 2 gives.
 
 **After step 2: executable files.** An event that step 2 gives EventID 11 and whose rule key is
 `tactic_exec_file_drop` (module 36: files created under `/tmp`, `/var/tmp` and `/dev/shm`; the kernel matches the

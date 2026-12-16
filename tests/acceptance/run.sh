@@ -3,7 +3,7 @@
 # Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
 # Matching JSON lines are saved under captures/ for the detection registry.
 #
-# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 72))
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 73))
 # Exit status: 0 when no test failed, 1 otherwise.
 set -u
 
@@ -907,6 +907,52 @@ r = [(b.get("EventID") == 29 and b.get("DET") == ["DET-083"] and (b.get("File") 
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #72 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test72.json" "$d"
+        r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+
+t73() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] && auditctl -l 2>/dev/null | grep -q tactic_evasion_proc_mem || { echo "SKIP  #73 enricher or 27-process-tamper rules not loaded"; return; }
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test73.json"
+        d=/var/tmp/acc73-$$; mkdir -p $d/busy.d; cp /usr/bin/sleep $d/busy.d/sleep
+        $d/busy.d/sleep 20 & B=$!
+        sleep 20 & V=$!
+        sleep 0.5
+        python3 -I -c '
+import os, sys
+v, d = int(sys.argv[1]), sys.argv[2]
+os.close(os.open("/proc/%d/mem" % v, os.O_RDWR))           # another process: opened, nothing written
+os.close(os.open("/proc/self/mem", os.O_RDWR))             # itself
+with open("/proc/self/oom_score_adj", "w") as f: f.write("0")  # another /proc file: stays 11
+try:
+    os.open(d + "/busy.d/sleep", os.O_WRONLY)                       # running executable: ETXTBSY
+except OSError:
+    pass
+print(os.getpid())' $V $d > $d/pid
+        kill $B $V 2>/dev/null; wait $B $V 2>/dev/null
+        sleep 4
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
+import json, sys
+cap, d, v, me = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(open(sys.argv[2] + "/pid").read())
+got = []
+for ln in sys.stdin:
+    if "tactic_evasion_proc_mem" not in ln and "tactic_evasion_exe_busy" not in ln:
+        continue
+    e = json.loads(ln)
+    if (e.get("SYSCALL") or {}).get("pid") != me:
+        continue
+    got.append(e); open(cap, "a").write(ln)
+tam = [(e["EVENT"].get("EventID"), e["EVENT"].get("DET"), e["EVENT"].get("Tamper") or {}) for e in got]
+oth = [e for e in got if e["EVENT"].get("EventID") != 25]
+r = [(any(i == 25 and t == ["DET-084"] and x.get("TargetProcessId") == v and x.get("Self") is False for i, t, x in tam),
+      "/proc/PID/mem of another process opened for writing: EventID 25, DET-084, TargetProcessId"),
+     (any(i == 25 and x.get("Path") == "/proc/self/mem" and x.get("Self") is True for i, t, x in tam),
+      "/proc/self/mem: EventID 25, Self true"),
+     (any(i == 25 and t == ["DET-085"] and x.get("Path") == d + "/busy.d/sleep" for i, t, x in tam),
+      "write to a running executable refused (ETXTBSY): EventID 25, DET-085"),
+     (any(e["EVENT"].get("EventID") == 11 and "oom_score_adj" in json.dumps(e.get("PATH")) for e in oth),
+      "another file under /proc written: stays EventID 11")]
+for ok, x in r:
+    print(("PASS" if ok else "FAIL") + "  #73 " + x)
+sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test73.json" "$d" "$V"
         r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}

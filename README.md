@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 72)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 73)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -273,6 +273,7 @@ Read the release notes first: some versions also ask for `systemctl restart audi
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit tampering |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill |
 | `26-evasion-extended.rules` | root CA store, sysctl and journald config, shell history, doas |
+| `27-process-tamper.rules` | `/proc/PID/mem` opened for writing, writes to a running executable (input of EventID 25) |
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles |
 | `31-persistence-extended.rules` | generators, user units, init.d, at/anacron, MOTD, udev, module autoload, boot chain, binaries, capabilities |
 | `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' history |

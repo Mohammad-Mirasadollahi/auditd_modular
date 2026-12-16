@@ -19,6 +19,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 11 FileCreate | 11 | file created or opened for writing |
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
+| 25 ProcessTampering | 25 | `/proc/PID/mem` opened for writing (another process or itself) and writes to a running executable refused with `ETXTBSY` ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
 | 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | Sysmon configuration file (filters) | `config.toml` | `[[exclude]]` rules by any field of the event; `[[watch]]` adds files to record ([config.md](config.md)) |
@@ -36,7 +37,7 @@ the measurements, sources and lab tests every detection needs (detection-registr
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | 25 ProcessTampering | only execution from memory (`memfd_create`, `O_TMPFILE`, 107) | writes to `/proc/PID/mem` of another process and replacing a running executable | `process_vm_writev` is already 10 |
+| 1 | 25 ProcessTampering (rest) | an executable replaced by `rename(2)` or deleted while it runs is not reported | the process watcher: on exec, note the executable's inode; report a running process whose executable is gone or replaced | reading `/proc/PID/exe` of other users needs `CAP_SYS_PTRACE` |
 | 2 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
 | 3 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
 | 4 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |

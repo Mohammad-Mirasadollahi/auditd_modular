@@ -13,6 +13,7 @@
   "11": "FileCreate",
   "16": "AuditConfigChange",
   "17": "PipeCreated",
+  "25": "ProcessTampering",
   "26": "FileDeleteDetected",
   "29": "FileExecutableDetected",
   "100": "FileRename",
@@ -891,6 +892,12 @@
    "T1554"
   ],
   "DET-082": [],
-  "DET-083": []
+  "DET-083": [],
+  "DET-084": [
+   "T1055.009"
+  ],
+  "DET-085": [
+   "T1554"
+  ]
  }
 }

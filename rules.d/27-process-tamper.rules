@@ -1,0 +1,19 @@
+## 27-process-tamper.rules — process tampering: another process's memory written through /proc, running
+## executables written (input of EventID 25 ProcessTampering, docs/event-ids.md)
+## Registry: DET-084, DET-085.
+## Sorts before 35/36: an ETXTBSY open in /tmp or /var/log gets this key.
+
+# DET-084 /proc/PID/mem opened for writing — T1055.009 https://attack.mitre.org/techniques/T1055/009/
+# proc_pid_mem(5) https://man7.org/linux/man-pages/man5/proc_pid_mem.5.html : access is checked with
+# PTRACE_MODE_ATTACH_FSCREDS. `dir=/proc` works on procfs (lab-tested, kernel 7.0); it matches every write open under
+# /proc (oom_score_adj, loginuid, sysctl): the enricher gives EventID 25 only to .../mem, the rest stays 11.
+# Failed opens are kept: a refused attempt on another process is worth seeing. O_WRONLY|O_RDWR = 0x3 (open(2)).
+-a always,exit -F arch=b64 -S openat -F dir=/proc -F a2&0x3 -k tactic_evasion_proc_mem
+-a always,exit -F arch=b64 -S open -F dir=/proc -F a1&0x3 -k tactic_evasion_proc_mem
+
+# DET-085 Write to the executable of a running program refused — T1554 https://attack.mitre.org/techniques/T1554/
+# open(2) https://man7.org/linux/man-pages/man2/open.2.html ETXTBSY: "pathname refers to an executable image which
+# is currently being executed and write access was requested" (also a swap file with O_TRUNC, a file the kernel reads
+# for a module or firmware). ETXTBSY = 26 (asm-generic/errno-base.h); still returned on kernel 7.0 (lab-tested).
+# Replacing the file by rename(2) or deleting it is not refused and is not seen here (roadmap).
+-a always,exit -F arch=b64 -S open,openat,creat,truncate -F exit=-26 -k tactic_evasion_exe_busy
