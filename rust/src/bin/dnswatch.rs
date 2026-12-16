@@ -4,16 +4,22 @@
 //! Audit records the address a process sends to, never the content of the packet, so it cannot see the name that was
 //! asked for. This watcher reads the DNS packets themselves from a packet socket (packet(7), AF_PACKET, SOCK_DGRAM, all
 //! interfaces, loopback included) with a classic BPF filter that lets only UDP port 53 through (IPv4 and IPv6). For
-//! each query a process sends (an outgoing packet to port 53) it finds the sending socket while it is still open:
-//!   1. the kernel's socket diagnostics (sock_diag(7), NETLINK_SOCK_DIAG, UDP) give the socket with that local address
-//!      and port: its inode and owner uid;
-//!   2. /proc/PID/fd of the processes of that uid (the most recent senders first) gives the process that holds
-//!      "socket:[inode]"; then exe, comm and cmdline of that process.
+//! each query a process sends (an outgoing packet to port 53) it finds the sending process:
+//!   1. the socket, while it is still open: one lookup in the kernel's socket table (sock_diag(7), UDP, by the
+//!      packet's addresses and ports) gives its inode and owner uid;
+//!   2. the audit trail (the audit multicast group, read as it is written; a second kernel filter passes only the
+//!      connect/send record of module 50 and its address record for port 53): pid, exe and comm of the send, and the
+//!      inode of the socket it used (descriptor a0, read while it is open): an exact match by inode;
+//!   3. else /proc/PID/fd of the recent senders, then of the processes of that uid, then of all: the process that
+//!      holds "socket:[inode]" (only while the socket exists);
+//!   4. a socket closed before any of these: the one process that sent to that server within 0.5 s (audit-near), or
+//!      the nearest of several (audit-ambiguous).
+//! Then exe, comm and cmdline of that process.
 //! The answer (an incoming packet from port 53 with the same ports, addresses and query ID) completes the record:
 //!   auditd-modular-dnswatch QUERY pid=.. ppid=.. uid=.. type=A status=NOERROR answers=2 server=127.0.0.53 sport=..
 //!     latency_ms=.. owner=found exe=".." comm=".." name=".." results=".." cmdline=..
 //! (the values a remote server or a process controls come last and are written as audit writes untrusted text).
-//! No answer within 3 s: status=TIMEOUT. A process whose socket closed before it was found: pid=-1 owner=gone.
+//! No answer within 3 s: status=TIMEOUT. A process not found: pid=-1 owner=gone.
 //! Queries of the local stub resolver itself (systemd-resolved forwarding a query it was asked) are not recorded:
 //! the process that asked it is (--keep-resolver records them too).
 //!
@@ -32,7 +38,7 @@
 //!          RFC 3596 https://www.rfc-editor.org/rfc/rfc3596 (AAAA)
 //!          Linux Socket Filtering https://www.kernel.org/doc/html/latest/networking/filter.html
 
-use auditd_modular::{audit_text, audit_user, install_signals, nlmsg, stop_signal, Netlink};
+use auditd_modular::{ack_status, audit_text, install_signals, nlmsg, stop_signal, Netlink};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -40,7 +46,6 @@ use std::time::{Duration, Instant};
 const TAG: &str = "auditd-modular-dnswatch";
 const NETLINK_SOCK_DIAG: i32 = 4;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
-const NLM_F_DUMP: u16 = 0x300;
 const ETH_P_ALL: u16 = 0x0003;
 const ETH_P_IP: u16 = 0x0800;
 const ETH_P_IPV6: u16 = 0x86dd;
@@ -52,6 +57,44 @@ const MAX_PENDING: usize = 10_000;
 const RESOLVER_EXE: &[u8] = b"/usr/lib/systemd/systemd-resolved";
 
 // ---- output ------------------------------------------------------------------------------------------------------
+
+thread_local! {
+    /// The audit socket the records are written to, kept open (a socket per record costs more than the record);
+    /// opened again after an error.
+    static AUDIT_OUT: std::cell::RefCell<(Option<Netlink>, u32)> = const { std::cell::RefCell::new((None, 0)) };
+}
+
+/// One USER record through a kept socket; the kernel's acknowledgement is read (EPERM without CAP_AUDIT_WRITE).
+fn audit_write(text: &str) -> std::io::Result<()> {
+    const NETLINK_AUDIT: i32 = 9;
+    const AUDIT_USER: u16 = 1005;
+    AUDIT_OUT.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.0.is_none() {
+            a.0 = Some(Netlink::open(NETLINK_AUDIT, libc::SOCK_RAW, 2)?);
+        }
+        a.1 = a.1.wrapping_add(1);
+        let seq = a.1;
+        let mut body = text.as_bytes().to_vec();
+        body.push(0);
+        let r = (|| {
+            let s = a.0.as_ref().unwrap();
+            s.send(&nlmsg(AUDIT_USER, 1 | 4, seq, &body))?; // NLM_F_REQUEST | NLM_F_ACK
+            let mut buf = [0u8; 1024];
+            loop {
+                let n = s.recv(&mut buf)?;
+                // the acknowledgement of this record (an older one, after a timeout, is skipped)
+                if n >= 16 && u32::from_ne_bytes(buf[8..12].try_into().unwrap()) == seq {
+                    return ack_status(&buf[..n]);
+                }
+            }
+        })();
+        if r.as_ref().is_err_and(|e| e.raw_os_error() != Some(libc::EPERM)) {
+            a.0 = None;
+        }
+        r
+    })
+}
 
 /// --print: queries to standard output too (running it by hand)
 static PRINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -65,7 +108,7 @@ fn emit(text: &str) {
         let _ = writeln!(out, "{}", line);
         let _ = out.flush();
     }
-    if let Err(e) = audit_user(&line, 3) {
+    if let Err(e) = audit_write(&line) {
         eprintln!("{}: audit write failed: {}", TAG, e);
     }
 }
@@ -82,34 +125,102 @@ struct SockFilter {
     k: u32,
 }
 
-/// Classic BPF: accept UDP to or from port 53, IPv4 (first fragment only) and IPv6 (no extension header). With
-/// SOCK_DGRAM the program sees the packet from the network header; the protocol comes from skb->protocol
-/// (SKF_AD_PROTOCOL, already in host order).
+const SKF_AD_PROTOCOL: u32 = 0xffff_f000;
+const SKF_AD_PKTTYPE: u32 = 0xffff_f004;
+
+/// Classic BPF for the packet socket: a query this host sends (UDP to port 53, packet type OUTGOING) or an answer it
+/// receives (UDP from port 53, type HOST), IPv4 (first fragment only) and IPv6 (no extension header). A packet on
+/// loopback is seen twice, sent and received: only the copy needed passes. With SOCK_DGRAM the program sees the
+/// packet from the network header; the protocol comes from skb->protocol (SKF_AD_PROTOCOL, in host order).
 fn dns_filter() -> Vec<SockFilter> {
-    const SKF_AD_PROTOCOL: u32 = 0xffff_f000;
     let f = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
     vec![
-        f(0x20, 0, 0, SKF_AD_PROTOCOL), // 0  ld proto
-        f(0x15, 1, 0, ETH_P_IP as u32), // 1  ipv4 -> 3
-        f(0x15, 9, 16, ETH_P_IPV6 as u32), // 2  ipv6 -> 12, else reject
-        f(0x30, 0, 0, 9),               // 3  ldb [9] protocol
-        f(0x15, 0, 14, 17),             // 4  udp, else reject
-        f(0x28, 0, 0, 6),               // 5  ldh [6] fragment
-        f(0x45, 12, 0, 0x1fff),         // 6  not the first fragment: reject
-        f(0xb1, 0, 0, 0),               // 7  ldxb 4*([0]&0xf)
-        f(0x48, 0, 0, 0),               // 8  ldh [x+0] source port
-        f(0x15, 8, 0, 53),              // 9  -> accept
-        f(0x48, 0, 0, 2),               // 10 ldh [x+2] destination port
-        f(0x15, 6, 7, 53),              // 11 -> accept, else reject
-        f(0x30, 0, 0, 6),               // 12 ldb [6] next header
-        f(0x15, 0, 5, 17),              // 13 udp, else reject
-        f(0x28, 0, 0, 40),              // 14 ldh [40] source port
-        f(0x15, 2, 0, 53),              // 15 -> accept
-        f(0x28, 0, 0, 42),              // 16 ldh [42] destination port
-        f(0x15, 0, 1, 53),              // 17 -> accept, else reject
-        f(0x06, 0, 0, 0x40000),         // 18 accept
-        f(0x06, 0, 0, 0),               // 19 reject
+        f(0x20, 0, 0, SKF_AD_PROTOCOL),        // 0  ld proto
+        f(0x15, 1, 0, ETH_P_IP as u32),        // 1  ipv4 -> 3
+        f(0x15, 9, 20, ETH_P_IPV6 as u32),     // 2  ipv6 -> 12, else reject
+        f(0x30, 0, 0, 9),                      // 3  ldb [9] protocol
+        f(0x15, 0, 18, 17),                    // 4  udp, else reject
+        f(0x28, 0, 0, 6),                      // 5  ldh [6] fragment
+        f(0x45, 16, 0, 0x1fff),                // 6  not the first fragment: reject
+        f(0xb1, 0, 0, 0),                      // 7  ldxb 4*([0]&0xf)
+        f(0x48, 0, 0, 0),                      // 8  ldh [x+0] source port
+        f(0x15, 8, 0, 53),                     // 9  -> 18 (answer)
+        f(0x48, 0, 0, 2),                      // 10 ldh [x+2] destination port
+        f(0x15, 8, 11, 53),                    // 11 -> 20 (query), else reject
+        f(0x30, 0, 0, 6),                      // 12 ldb [6] next header
+        f(0x15, 0, 9, 17),                     // 13 udp, else reject
+        f(0x28, 0, 0, 40),                     // 14 ldh [40] source port
+        f(0x15, 2, 0, 53),                     // 15 -> 18 (answer)
+        f(0x28, 0, 0, 42),                     // 16 ldh [42] destination port
+        f(0x15, 2, 5, 53),                     // 17 -> 20 (query), else reject
+        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 18 answer: ld pkttype
+        f(0x15, 2, 3, PACKET_HOST as u32),     // 19 received -> accept, else reject
+        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 20 query: ld pkttype
+        f(0x15, 0, 1, PACKET_OUTGOING as u32), // 21 sent -> accept, else reject
+        f(0x06, 0, 0, 0x40000),                // 22 accept
+        f(0x06, 0, 0, 0),                      // 23 reject
     ]
+}
+
+/// Four bytes of text as a classic BPF word (loads are big-endian).
+const fn word(b: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*b)
+}
+
+/// Classic BPF for the audit multicast socket (the program sees the netlink message: 16-byte header, then the record
+/// text, which ends at the message length): a SYSCALL record whose text ends with key="tactic_c2_network_out" (the key
+/// is its last field), or a SOCKADDR record whose saddr (hex, the last field) is AF_INET or AF_INET6 port 53.
+/// nlmsg_type is in host order (little-endian on x86): SYSCALL 1300 reads as 0x1405, SOCKADDR 1306 as 0x1a05.
+fn audit_filter() -> Vec<SockFilter> {
+    let f = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
+    let t = |v: u16| u16::from_be_bytes(v.to_ne_bytes()) as u32;
+    vec![
+        f(0x28, 0, 0, 4),                    // 0  ldh [4] nlmsg_type
+        f(0x15, 1, 0, t(AUDIT_SYSCALL)),     // 1  SYSCALL -> 3
+        f(0x15, 11, 26, t(AUDIT_SOCKADDR)),  // 2  SOCKADDR -> 14, else reject
+        f(0x80, 0, 0, 0),                    // 3  ld len
+        f(0x14, 0, 0, 16),                   // 4  A -= 16: the last 16 bytes
+        f(0x07, 0, 0, 0),                    // 5  tax
+        f(0x40, 0, 0, 0),                    // 6  ld [x+0]
+        f(0x15, 0, 21, word(b"_c2_")),       // 7
+        f(0x40, 0, 0, 4),                    // 8  ld [x+4]
+        f(0x15, 0, 19, word(b"netw")),       // 9
+        f(0x40, 0, 0, 8),                    // 10 ld [x+8]
+        f(0x15, 0, 17, word(b"ork_")),       // 11
+        f(0x40, 0, 0, 12),                   // 12 ld [x+12]
+        f(0x15, 14, 15, word(b"out\"")),     // 13 -> accept, else reject
+        f(0x80, 0, 0, 0),                    // 14 ld len
+        f(0x14, 0, 0, 32),                   // 15 A -= 32: sockaddr_in is 16 bytes, 32 hex digits
+        f(0x07, 0, 0, 0),                    // 16 tax
+        f(0x40, 0, 0, 0),                    // 17 ld [x+0]
+        f(0x15, 0, 2, word(b"0200")),        // 18 AF_INET, else -> 21
+        f(0x40, 0, 0, 4),                    // 19 ld [x+4]
+        f(0x15, 7, 8, word(b"0035")),        // 20 port 53 -> accept, else reject
+        f(0x80, 0, 0, 0),                    // 21 ld len
+        f(0x14, 0, 0, 56),                   // 22 A -= 56: sockaddr_in6 is 28 bytes
+        f(0x07, 0, 0, 0),                    // 23 tax
+        f(0x40, 0, 0, 0),                    // 24 ld [x+0]
+        f(0x15, 0, 3, word(b"0A00")),        // 25 AF_INET6, else reject
+        f(0x40, 0, 0, 4),                    // 26 ld [x+4]
+        f(0x15, 0, 1, word(b"0035")),        // 27 port 53 -> accept, else reject
+        f(0x06, 0, 0, 0x40000),              // 28 accept
+        f(0x06, 0, 0, 0),                    // 29 reject
+    ]
+}
+
+#[repr(C)]
+struct SockFprog {
+    len: u16,
+    filter: *const SockFilter,
+}
+
+fn attach_filter(fd: i32, prog: &[SockFilter]) -> std::io::Result<()> {
+    let fp = SockFprog { len: prog.len() as u16, filter: prog.as_ptr() };
+    let r = unsafe {
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &fp as *const _ as *const libc::c_void,
+                         std::mem::size_of::<SockFprog>() as u32)
+    };
+    if r != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
 struct PacketSocket(i32);
@@ -126,32 +237,16 @@ fn packet_socket() -> std::io::Result<PacketSocket> {
         return Err(std::io::Error::last_os_error());
     }
     let s = PacketSocket(fd);
-    let prog = dns_filter();
-    #[repr(C)]
-    struct SockFprog {
-        len: u16,
-        filter: *const SockFilter,
-    }
-    let fp = SockFprog { len: prog.len() as u16, filter: prog.as_ptr() };
-    let set = |lvl: i32, opt: i32, p: *const libc::c_void, n: usize| unsafe {
-        libc::setsockopt(fd, lvl, opt, p, n as u32)
-    };
-    if set(libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &fp as *const _ as *const libc::c_void, std::mem::size_of::<SockFprog>()) != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    attach_filter(fd, &dns_filter())?;
     let rcv: i32 = 8 << 20;
-    set(libc::SOL_SOCKET, libc::SO_RCVBUF, &rcv as *const _ as *const libc::c_void, 4);
-    set_wait(&s, false);
+    unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &rcv as *const _ as *const libc::c_void, 4) };
     Ok(s)
 }
 
-/// How long a receive waits: 10 ms while queries wait to be settled (the main loop settles them), else 200 ms.
-fn set_wait(s: &PacketSocket, short: bool) {
-    let tv = libc::timeval { tv_sec: 0, tv_usec: if short { 10_000 } else { 200_000 } };
-    unsafe {
-        libc::setsockopt(s.0, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void,
-                         std::mem::size_of::<libc::timeval>() as u32)
-    };
+/// Waits up to `ms` for a packet; true when one is there.
+fn readable(s: &PacketSocket, ms: i32) -> bool {
+    let mut p = libc::pollfd { fd: s.0, events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
 /// Packets the kernel dropped for this socket since the last call (PACKET_STATISTICS).
@@ -331,8 +426,19 @@ thread_local! {
     static DIAG: std::cell::RefCell<(Option<Netlink>, u32)> = const { std::cell::RefCell::new((None, 0)) };
 }
 
-/// Every UDP socket of one family: (local address, local port, inode, owner uid).
-fn udp_dump(v6: bool) -> Vec<(Vec<u8>, u16, u32, u32)> {
+/// (inode, uid) of the UDP socket that sends from `local`:`lport` to `server` port 53: one lookup in the kernel's
+/// socket table (sock_diag without NLM_F_DUMP: udp_dump_one, the same lookup as for a received packet, so it finds
+/// a connected socket and one bound to the any-address alike), not a walk over every UDP socket of the host.
+fn udp_lookup(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
+    udp_lookup1(local, lport, server).or_else(|| {
+        // an IPv6 socket that sends to an IPv4 server (dual-stack: the addresses are ::ffff:a.b.c.d)
+        (local.len() == 4).then_some(())?;
+        let mapped = |a: &[u8]| [&[0u8; 10][..], &[0xff, 0xff], a].concat();
+        udp_lookup1(&mapped(local), lport, &mapped(server))
+    })
+}
+
+fn udp_lookup1(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
     DIAG.with(|d| {
         let mut d = d.borrow_mut();
         if d.0.is_none() {
@@ -340,67 +446,45 @@ fn udp_dump(v6: bool) -> Vec<(Vec<u8>, u16, u32, u32)> {
         }
         d.1 = d.1.wrapping_add(1);
         let seq = d.1;
-        let out = d.0.as_ref().and_then(|s| udp_dump_on(s, v6, seq));
-        if out.is_none() {
-            d.0 = None;
+        let r = d.0.as_ref().map_or(Err(()), |s| udp_lookup_on(s, local, lport, server, seq));
+        if r.is_err() {
+            d.0 = None; // a failed exchange may leave a reply behind: a fresh socket
         }
-        out.unwrap_or_default()
+        r.unwrap_or(None)
     })
 }
 
-fn udp_dump_on(s: &Netlink, v6: bool, seq: u32) -> Option<Vec<(Vec<u8>, u16, u32, u32)>> {
-    let mut out = Vec::new();
-    let family = if v6 { libc::AF_INET6 } else { libc::AF_INET } as u8;
-    // struct inet_diag_req_v2: family, protocol UDP, ext, pad, states (all), 48 bytes of socket id (any)
+/// Ok(None): no such socket (the kernel's answer is an error message); Err: the exchange failed.
+fn udp_lookup_on(s: &Netlink, local: &[u8], lport: u16, server: &[u8], seq: u32) -> Result<Option<(u32, u32)>, ()> {
+    let family = if local.len() == 16 { libc::AF_INET6 } else { libc::AF_INET } as u8;
+    // struct inet_diag_req_v2 with struct inet_diag_sockid, seen from the packet that would arrive: source = the
+    // server (port 53), destination = this socket; interface 0; cookie INET_DIAG_NOCOOKIE
     let mut req = vec![family, 17, 0, 0];
     req.extend_from_slice(&u32::MAX.to_ne_bytes());
-    req.extend_from_slice(&[0u8; 48]);
-    s.send(&nlmsg(SOCK_DIAG_BY_FAMILY, 1 | NLM_F_DUMP, seq, &req)).ok()?;
-    let alen = if v6 { 16 } else { 4 };
-    let mut buf = vec![0u8; 65536];
+    req.extend_from_slice(&53u16.to_be_bytes());
+    req.extend_from_slice(&lport.to_be_bytes());
+    let mut a = [0u8; 16];
+    a[..server.len()].copy_from_slice(server);
+    req.extend_from_slice(&a);
+    let mut a = [0u8; 16];
+    a[..local.len()].copy_from_slice(local);
+    req.extend_from_slice(&a);
+    req.extend_from_slice(&0u32.to_ne_bytes());
+    req.extend_from_slice(&u32::MAX.to_ne_bytes());
+    req.extend_from_slice(&u32::MAX.to_ne_bytes());
+    s.send(&nlmsg(SOCK_DIAG_BY_FAMILY, 1, seq, &req)).map_err(|_| ())?;
+    let mut buf = [0u8; 4096];
     loop {
-        let n = s.recv(&mut buf).ok()?;
-        let mut off = 0;
-        while off + 16 <= n {
-            let len = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
-            let typ = u16::from_ne_bytes([buf[off + 4], buf[off + 5]]);
-            let mseq = u32::from_ne_bytes(buf[off + 8..off + 12].try_into().unwrap());
-            if len < 16 || off + len > n {
-                return None;
-            }
-            if mseq == seq {
-                match typ {
-                    3 => return Some(out), // NLMSG_DONE
-                    2 => return None,      // NLMSG_ERROR
-                    SOCK_DIAG_BY_FAMILY if len >= 16 + 72 => {
-                        let m = &buf[off + 16..off + len];
-                        out.push((m[8..8 + alen].to_vec(), u16::from_be_bytes([m[4], m[5]]),
-                                  u32::from_ne_bytes(m[68..72].try_into().unwrap()),
-                                  u32::from_ne_bytes(m[64..68].try_into().unwrap())));
-                    }
-                    _ => {}
-                }
-            }
-            off += (len + 3) & !3;
+        let n = s.recv(&mut buf).map_err(|_| ())?;
+        if n < 16 || u32::from_ne_bytes(buf[8..12].try_into().unwrap()) != seq {
+            continue; // the reply of an earlier request
         }
+        if u16::from_ne_bytes([buf[4], buf[5]]) != SOCK_DIAG_BY_FAMILY || n < 16 + 72 {
+            return Ok(None); // NLMSG_ERROR (ENOENT): no such socket
+        }
+        let m = &buf[16..n];
+        return Ok(Some((u32::from_ne_bytes(m[68..72].try_into().unwrap()), u32::from_ne_bytes(m[64..68].try_into().unwrap()))));
     }
-}
-
-/// (inode, uid) of the UDP socket bound to `addr`:`port` (or to the any-address on that port).
-fn udp_socket(addr: &[u8], port: u16) -> Option<(u32, u32)> {
-    let mut any = None;
-    for (la, lp, ino, uid) in udp_dump(addr.len() == 16) {
-        if lp != port {
-            continue;
-        }
-        if la == addr {
-            return Some((ino, uid));
-        }
-        if la.iter().all(|&b| b == 0) || (la.len() == 16 && la[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]) {
-            any = Some((ino, uid));
-        }
-    }
-    any
 }
 
 /// Does process `pid` hold a descriptor for "socket:[ino]"?
@@ -491,7 +575,6 @@ fn owner_of(pid: i32, uid: u32) -> Owner {
 
 const AUDIT_SYSCALL: u16 = 1300;
 const AUDIT_SOCKADDR: u16 = 1306;
-const AUDIT_EOE: u16 = 1320;
 const AUDIT_NLGRP_READLOG: u32 = 1;
 const SENDER_KEEP: Duration = Duration::from_secs(2);
 
@@ -500,9 +583,8 @@ const SENDER_KEEP: Duration = Duration::from_secs(2);
 struct Sender {
     at: Instant,
     server: Vec<u8>,
-    /// the sending socket and its local port, read while the socket is open (None: it closed first)
+    /// the sending socket, read while it is open (None: it closed first)
     inode: Option<u32>,
-    cport: Option<u16>,
     owner: Owner,
 }
 
@@ -568,8 +650,12 @@ fn audit_senders(senders: Senders) {
     }
     let rcv: i32 = 8 << 20;
     unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &rcv as *const _ as *const libc::c_void, 4) };
-    // serial -> (SYSCALL text if it is a network send, server)
-    let mut part: HashMap<u64, (Option<Vec<u8>>, Option<(Vec<u8>, u16)>)> = HashMap::new();
+    // only the two records needed pass the kernel; every other record of the host is not copied to this process
+    if let Err(e) = attach_filter(fd, &audit_filter()) {
+        emit(&format!("WARN audit trail filter not attached ({}): every audit record is read", e));
+    }
+    // the network-send SYSCALL records of the last events (the SOCKADDR record of an event comes after its SYSCALL)
+    let mut part: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
     let mut buf = vec![0u8; 65536];
     while stop_signal() == 0 {
         let n = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
@@ -581,39 +667,34 @@ fn audit_senders(senders: Senders) {
         let Some(serial) = audit_serial(text) else { continue };
         match typ {
             AUDIT_SYSCALL if memchr::memmem::find(text, b"key=\"tactic_c2_network_out\"").is_some() => {
-                part.entry(serial).or_default().0 = Some(text.to_vec());
+                part.push_back((serial, text.to_vec()));
+                if part.len() > 256 {
+                    part.pop_front();
+                }
             }
             AUDIT_SOCKADDR => {
-                if let Some(srv) = sockaddr_server(text).filter(|s| s.1 == 53) {
-                    part.entry(serial).or_default().1 = Some(srv);
+                let Some((server, _)) = sockaddr_server(text).filter(|s| s.1 == 53) else { continue };
+                let Some(i) = part.iter().rposition(|x| x.0 == serial) else { continue };
+                let (_, sc) = part.remove(i).unwrap();
+                let at = Instant::now();
+                let pid = audit_num(&sc, "pid", 10).unwrap_or(-1) as i32;
+                let uid = audit_num(&sc, "uid", 10).unwrap_or(-1);
+                // the socket (a0 is the descriptor of connect/sendto/sendmsg/sendmmsg) and its local port
+                let inode = audit_num(&sc, "a0", 16).and_then(|fd| socket_inode(pid, fd));
+                let mut owner = if pid > 0 && inode.is_some() { owner_of(pid, uid.max(0) as u32) } else { Owner::default() };
+                if owner.exe.is_empty() {
+                    owner = Owner {
+                        pid, ppid: audit_num(&sc, "ppid", 10).unwrap_or(-1) as i32, uid,
+                        exe: audit_str(&sc, "exe").unwrap_or_default(), comm: audit_str(&sc, "comm").unwrap_or_default(),
+                        cmd: Vec::new(), how: "audit",
+                    };
                 }
-            }
-            AUDIT_EOE => {
-                if let Some((Some(sc), Some((server, _)))) = part.remove(&serial) {
-                    let at = Instant::now();
-                    let pid = audit_num(&sc, "pid", 10).unwrap_or(-1) as i32;
-                    let uid = audit_num(&sc, "uid", 10).unwrap_or(-1);
-                    // the socket (a0 is the descriptor of connect/sendto/sendmsg/sendmmsg) and its local port
-                    let inode = audit_num(&sc, "a0", 16).and_then(|fd| socket_inode(pid, fd));
-                    let cport = inode.and_then(|i| udp_dump(server.len() == 16).into_iter().find(|x| x.2 == i).map(|x| x.1));
-                    let mut owner = if pid > 0 && inode.is_some() { owner_of(pid, uid.max(0) as u32) } else { Owner::default() };
-                    if owner.exe.is_empty() {
-                        owner = Owner {
-                            pid, ppid: audit_num(&sc, "ppid", 10).unwrap_or(-1) as i32, uid,
-                            exe: audit_str(&sc, "exe").unwrap_or_default(), comm: audit_str(&sc, "comm").unwrap_or_default(),
-                            cmd: Vec::new(), how: "audit",
-                        };
-                    }
-                    owner.uid = uid;
-                    owner.how = "audit";
-                    let mut q = senders.lock().unwrap();
-                    q.push_back(Sender { at, server, inode, cport, owner });
-                    while q.front().map_or(false, |x| x.at.elapsed() > SENDER_KEEP) || q.len() > 10_000 {
-                        q.pop_front();
-                    }
-                }
-                if part.len() > 1000 {
-                    part.clear();
+                owner.uid = uid;
+                owner.how = "audit";
+                let mut q = senders.lock().unwrap();
+                q.push_back(Sender { at, server, inode, owner });
+                while q.front().map_or(false, |x| x.at.elapsed() > SENDER_KEEP) || q.len() > 10_000 {
+                    q.pop_front();
                 }
             }
             _ => {}
@@ -631,14 +712,6 @@ fn socket_inode(pid: i32, fd: i64) -> Option<u32> {
 /// The sender of the socket with this inode, from the audit trail.
 fn sender_by_inode(senders: &Senders, inode: u32) -> Option<Owner> {
     senders.lock().unwrap().iter().rev().find(|s| s.inode == Some(inode)).map(|s| s.owner.clone())
-}
-
-/// The sender that used local port `cport` to send to `server` (exact: read from its socket).
-fn sender_by_port(senders: &Senders, server: &[u8], cport: u16, at: Instant) -> Option<Owner> {
-    let q = senders.lock().unwrap();
-    let dist = |s: &Sender| if s.at > at { s.at - at } else { at - s.at };
-    q.iter().filter(|s| s.server == server && s.cport == Some(cport) && dist(s) < SENDER_KEEP)
-        .min_by_key(|s| dist(s)).map(|s| s.owner.clone())
 }
 
 /// The process that sent to `server` closest to `at` (the audit record comes after the syscall, the packet a little
@@ -683,9 +756,10 @@ fn is_resolver(o: &Owner, uids: &[u32]) -> bool {
 
 struct Pending {
     at: Instant,
-    /// the sending socket (inode, uid) whose process is still to be found, and its family
+    /// the sending socket (inode, uid) whose process is still to be found
     wait: Option<(u32, u32)>,
-    server_v6: bool,
+    /// the sending socket's inode, when it was found
+    ino: Option<u32>,
     name: Vec<u8>,
     qtype: u16,
     sport: u16,
@@ -698,15 +772,14 @@ const AUDIT_WAIT: Duration = Duration::from_millis(20);
 
 /// The process of a query found by neither the audit trail nor the recent senders when it was sent: the audit trail
 /// again, then every process's descriptors (the socket may still be open). Returns true when found.
-fn settle(p: &mut Pending, senders: &Senders, recent: &mut VecDeque<i32>) -> bool {
+fn settle(p: &mut Pending, f: &Flow, senders: &Senders, recent: &mut VecDeque<i32>) -> bool {
     let Some((ino, uid)) = p.wait.take() else { return p.owner.pid >= 0 };
     if let Some(o) = sender_by_inode(senders, ino) {
         p.owner = o;
         return true;
     }
     // a socket that is already closed is in no process: no need to read every process's descriptors
-    let v6 = p.server_v6;
-    if !udp_dump(v6).iter().any(|x| x.2 == ino) {
+    if udp_lookup(&f.client, f.cport, &f.server).map(|x| x.0) != Some(ino) {
         p.owner = Owner { pid: -1, ppid: -1, uid: uid as i64, how: "gone", ..Default::default() };
         return false;
     }
@@ -726,7 +799,7 @@ fn resolve(p: &mut Pending, f: &Flow, senders: &Senders, _keep: bool) {
     // no process, or one that ended before its exe could be read
     if p.owner.pid < 0 || p.owner.exe.is_empty() {
         let known = p.owner.pid;
-        if let Some(o) = sender_by_port(senders, &f.server, f.cport, p.at)
+        if let Some(o) = p.ino.and_then(|i| sender_by_inode(senders, i))
             .or_else(|| sender_near(senders, &f.server, p.at, p.owner.uid))
         {
             // a pid from the socket scan wins over a guess by time
@@ -805,16 +878,17 @@ fn main() {
     let mut last_sweep = Instant::now();
     let mut resolvers = resolver_uids();
     let mut last_resolvers = Instant::now();
-    let mut short_wait = false;
     let mut buf = vec![0u8; 65536];
-    let (mut lookups, mut found, mut skipped) = (0u64, 0u64, 0u64);
+    let (mut lookups, mut found, mut skipped, mut socket_seen) = (0u64, 0u64, 0u64, 0u64);
     while stop_signal() == 0 {
         let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         let mut sl = std::mem::size_of::<libc::sockaddr_ll>() as u32;
-        let n = unsafe {
-            libc::recvfrom(sock.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0,
+        // 10 ms while queries wait to be settled (this loop settles them), else 200 ms
+        let ready = readable(&sock, if pending.values().any(|p| p.wait.is_some()) { 10 } else { 200 });
+        let n = if !ready { -1 } else { unsafe {
+            libc::recvfrom(sock.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT,
                            &mut sll as *mut _ as *mut libc::sockaddr, &mut sl)
-        };
+        } };
         if n > 0 {
             let t0 = Instant::now();
             let proto = u16::from_be(sll.sll_protocol);
@@ -825,7 +899,9 @@ fn main() {
                         // trail or the recent senders, else a little later (settle)
                         lookups += 1;
                         let mut wait = None;
-                        let owner = match udp_socket(&src, sport) {
+                        let sk = udp_lookup(&src, sport, &dst);
+                        socket_seen += sk.is_some() as u64;
+                        let owner = match sk {
                             Some((ino, uid)) => match sender_by_inode(&senders, ino) {
                                 Some(o) => Some(o),
                                 None => match pid_of_socket(ino, uid, &recent, false) {
@@ -848,15 +924,14 @@ fn main() {
                             skipped += 1;
                         } else if pending.len() < MAX_PENDING {
                             let f = Flow { client: src, cport: sport, server: dst, id: m.id };
-                            let server_v6 = f.client.len() == 16;
-                            pending.insert(f, Pending { at: t0, wait, server_v6, name: m.name, qtype: m.qtype, sport, owner });
+                            pending.insert(f, Pending { at: t0, wait, ino: sk.map(|x| x.0), name: m.name, qtype: m.qtype, sport, owner });
                         } else {
                             lim.dropped += 1;
                         }
                     } else if m.response && sport == 53 && sll.sll_pkttype == PACKET_HOST {
                         let f = Flow { client: dst, cport: dport, server: src, id: m.id };
                         if let Some(mut p) = pending.remove(&f) {
-                            if p.wait.is_some() && settle(&mut p, &senders, &mut recent) {
+                            if p.wait.is_some() && settle(&mut p, &f, &senders, &mut recent) {
                                 found += 1;
                             }
                             resolve(&mut p, &f, &senders, keep_resolver);
@@ -869,7 +944,7 @@ fn main() {
                     }
                 }
             }
-        } else if n < 0 {
+        } else if n < 0 && ready {
             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             if e != libc::EAGAIN && e != libc::EINTR {
                 eprintln!("{}: recv: {}", TAG, std::io::Error::from_raw_os_error(e));
@@ -877,17 +952,12 @@ fn main() {
             }
         }
         // queries whose process is still to be found, once their audit record had time to arrive
-        let waiting = pending.values().any(|p| p.wait.is_some());
-        if waiting != short_wait {
-            short_wait = waiting;
-            set_wait(&sock, waiting);
-        }
-        if waiting {
+        if pending.values().any(|p| p.wait.is_some()) {
             let due: Vec<Flow> = pending.iter().filter(|(_, p)| p.wait.is_some() && p.at.elapsed() >= AUDIT_WAIT)
                 .map(|(f, _)| f.clone()).collect();
             for f in due {
                 let p = pending.get_mut(&f).unwrap();
-                if settle(p, &senders, &mut recent) {
+                if settle(p, &f, &senders, &mut recent) {
                     found += 1;
                 }
                 if !keep_resolver && is_resolver(&p.owner, &resolvers) {
@@ -901,7 +971,7 @@ fn main() {
             let old: Vec<Flow> = pending.iter().filter(|(_, p)| p.at.elapsed() >= ANSWER_WAIT).map(|(f, _)| f.clone()).collect();
             for f in old {
                 if let Some(mut p) = pending.remove(&f) {
-                    if p.wait.is_some() && settle(&mut p, &senders, &mut recent) {
+                    if p.wait.is_some() && settle(&mut p, &f, &senders, &mut recent) {
                         found += 1;
                     }
                     resolve(&mut p, &f, &senders, keep_resolver);
@@ -919,7 +989,8 @@ fn main() {
             }
         }
     }
-    emit(&format!("INFO stopping signal={} queries={} found={} resolver_skipped={}", stop_signal(), lookups, found, skipped));
+    emit(&format!("INFO stopping signal={} queries={} socket_open={} found={} resolver_skipped={}",
+                  stop_signal(), lookups, socket_seen, found, skipped));
 }
 
 #[cfg(test)]
@@ -995,14 +1066,100 @@ mod tests {
         assert_eq!(addr_text(&[127, 0, 0, 53]), "127.0.0.53");
     }
 
-    #[test]
-    fn filter_jumps_stay_inside() {
-        let f = dns_filter();
-        for (i, x) in f.iter().enumerate() {
-            if x.code & 0x07 == 0x05 {
-                assert!(i + 1 + (x.jt as usize) < f.len() && i + 1 + (x.jf as usize) < f.len(), "{}", i);
+    /// The classic BPF instructions these filters use, as the kernel runs them (a load past the end rejects).
+    fn run(prog: &[SockFilter], pkt: &[u8], proto: u16, pkttype: u8) -> u32 {
+        let (mut a, mut x, mut pc) = (0u32, 0u32, 0usize);
+        let ld = |off: u32, n: usize| -> Option<u32> {
+            let o = off as usize;
+            let b = pkt.get(o..o.checked_add(n)?)?;
+            Some(b.iter().fold(0u32, |v, &c| (v << 8) | c as u32))
+        };
+        loop {
+            let i = prog[pc];
+            pc += 1;
+            match i.code {
+                0x20 if i.k == SKF_AD_PROTOCOL => a = proto as u32,
+                0x20 if i.k == SKF_AD_PKTTYPE => a = pkttype as u32,
+                0x20 => match ld(i.k, 4) { Some(v) => a = v, None => return 0 },
+                0x28 => match ld(i.k, 2) { Some(v) => a = v, None => return 0 },
+                0x30 => match ld(i.k, 1) { Some(v) => a = v, None => return 0 },
+                0x40 => match ld(x.wrapping_add(i.k), 4) { Some(v) => a = v, None => return 0 },
+                0x48 => match ld(x.wrapping_add(i.k), 2) { Some(v) => a = v, None => return 0 },
+                0xb1 => match ld(i.k, 1) { Some(v) => x = (v & 0xf) * 4, None => return 0 },
+                0x80 => a = pkt.len() as u32,
+                0x14 => a = a.wrapping_sub(i.k),
+                0x07 => x = a,
+                0x15 => pc += if a == i.k { i.jt } else { i.jf } as usize,
+                0x45 => pc += if a & i.k != 0 { i.jt } else { i.jf } as usize,
+                0x06 => return i.k,
+                c => panic!("opcode {:#x}", c),
             }
         }
-        assert_eq!(f.last().unwrap().code, 0x06);
+    }
+
+    #[test]
+    fn filters() {
+        for f in [dns_filter(), audit_filter()] {
+            for (i, x) in f.iter().enumerate() {
+                if x.code & 0x07 == 0x05 {
+                    assert!(i + 1 + (x.jt as usize) < f.len() && i + 1 + (x.jf as usize) < f.len(), "{}", i);
+                }
+            }
+        }
+        // packets: IPv4 and IPv6 UDP with these ports, sent or received
+        let v4 = |sp: u16, dp: u16| {
+            let mut p = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2];
+            p.extend_from_slice(&sp.to_be_bytes());
+            p.extend_from_slice(&dp.to_be_bytes());
+            p.extend_from_slice(&[0, 20, 0, 0, 1, 2, 3, 4]);
+            p
+        };
+        let v6 = |sp: u16, dp: u16| {
+            let mut p = vec![0x60, 0, 0, 0, 0, 20, 17, 64];
+            p.extend_from_slice(&[0u8; 32]);
+            p.extend_from_slice(&sp.to_be_bytes());
+            p.extend_from_slice(&dp.to_be_bytes());
+            p.extend_from_slice(&[0, 20, 0, 0]);
+            p
+        };
+        let d = dns_filter();
+        let pass = |p: &[u8], proto: u16, t: u8| run(&d, p, proto, t) != 0;
+        assert!(pass(&v4(40000, 53), ETH_P_IP, PACKET_OUTGOING));
+        assert!(!pass(&v4(40000, 53), ETH_P_IP, PACKET_HOST)); // loopback copy of a query
+        assert!(pass(&v4(53, 40000), ETH_P_IP, PACKET_HOST));
+        assert!(!pass(&v4(53, 40000), ETH_P_IP, PACKET_OUTGOING)); // loopback copy of an answer
+        assert!(!pass(&v4(40000, 443), ETH_P_IP, PACKET_OUTGOING));
+        assert!(pass(&v6(40000, 53), ETH_P_IPV6, PACKET_OUTGOING));
+        assert!(pass(&v6(53, 40000), ETH_P_IPV6, PACKET_HOST));
+        assert!(!pass(&v6(40000, 853), ETH_P_IPV6, PACKET_OUTGOING));
+        let mut frag = v4(40000, 53);
+        frag[6] = 0x00;
+        frag[7] = 0x10; // a later fragment
+        assert!(!pass(&frag, ETH_P_IP, PACKET_OUTGOING));
+        let mut tcp = v4(40000, 53);
+        tcp[9] = 6;
+        assert!(!pass(&tcp, ETH_P_IP, PACKET_OUTGOING));
+        assert!(!pass(&v4(40000, 53)[..10], ETH_P_IP, PACKET_OUTGOING));
+        assert!(!pass(&v4(40000, 53), 0x0806, PACKET_OUTGOING));
+        // audit records: netlink header (type in host order), then the text
+        let rec = |typ: u16, text: &str| {
+            let mut m = ((16 + text.len()) as u32).to_ne_bytes().to_vec();
+            m.extend_from_slice(&typ.to_ne_bytes());
+            m.extend_from_slice(&[0u8; 10]);
+            m.extend_from_slice(text.as_bytes());
+            m
+        };
+        let a = audit_filter();
+        let ok = |m: &[u8]| run(&a, m, 0, 0) != 0;
+        assert!(ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=44 success=yes exit=29 a0=3 pid=7 subj=unconfined key=\"tactic_c2_network_out\"")));
+        assert!(!ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=59 key=\"tactic_exec\"")));
+        assert!(!ok(&rec(AUDIT_SYSCALL, "x")));
+        assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1797454666.712:532703): saddr=02000035010101010000000000000000")));
+        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1797454666.712:532703): saddr=020001BB010101010000000000000000")));
+        assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=0A000035000000000000000000000000000000000000000100000000")));
+        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=0A0001BB000000000000000000000000000000000000000100000000")));
+        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=01002F746D70")));
+        assert!(!ok(&rec(1320, "audit(1.2:3): ")));
+        assert!(!ok(&rec(1302, "audit(1.2:3): item=0 name=\"x\" saddr=02000035010101010000000000000000")));
     }
 }

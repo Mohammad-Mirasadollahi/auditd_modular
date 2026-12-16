@@ -412,11 +412,20 @@ used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used abo
 (17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.
 
 ## DNS watcher (EventID 22)
-The DNS watcher receives only UDP port 53 packets (a kernel filter drops every other packet before it is copied) and
-reads the audit trail for the sends to port 53. Lab, 2026-12-16, 2 vCPU: 0 CPU ticks in 30 s without queries;
-5.8 % of one core while a test program sent 94 queries a second to the local resolver (a new socket for each:
-the costliest case, the sender is looked up for every query), ≈ 0.6 ms per query. A host making a few queries a
-second spends well under 1 %. Each query adds the audit record of its send (module 50) and its `USER` record to
+The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
+when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:
+the module 50 send record and its port 53 address record). It finds a socket with one lookup in the kernel's socket
+table, not a walk over every UDP socket, and keeps its netlink sockets open. Lab, 2026-12-16, 2 vCPU, 20 s each:
+
+| Load | Before (first version) | Now |
+| :--- | ---: | ---: |
+| 85 program starts a second, no DNS | 1.25 % | 0 % |
+| 91 DNS queries a second to the local resolver (a new socket for each) | 7.7 % | 3.65 % (≈ 0.4 ms per query) |
+
+Before the audit filter it received every audit record of the host (≈ 230 000 `recvfrom` in 10 s); now ≈ 17 system
+calls a query. Most of the rest is in the kernel: the audit rules are checked for the watcher's own system calls too
+(about a fifth of its CPU), as for every program; the project does not exclude its own daemons from audit. A host
+making a few queries a second spends well under 1 %. Each query adds the audit record of its send (module 50) and its `USER` record to
 the log; the watcher writes at most 200 records a second.
 
 ## Challenge suite

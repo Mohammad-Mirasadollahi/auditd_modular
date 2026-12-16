@@ -443,15 +443,16 @@ in hex when they hold a space, a quote or a non-printable byte, as audit writes 
 
 | `owner` | How | Exact |
 | :--- | :--- | :--- |
-| `audit` | the `connect`/`sendto`/`sendmsg`/`sendmmsg` record of module 50 (key `tactic_c2_network_out`) for the same socket: the watcher reads the audit trail as it is written (the audit multicast group, `CAP_AUDIT_READ`) and, for a send to port 53, reads the socket of descriptor `a0` of that process and its local port while it is open | yes (socket inode or local port) |
-| `found` | the socket that sent the packet (its source address and port) in the kernel's socket list ([sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)), then the process that holds `socket:[inode]` in `/proc/PID/fd` ([proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)) | yes |
+| `audit` | the `connect`/`sendto`/`sendmsg`/`sendmmsg` record of module 50 (key `tactic_c2_network_out`) for the same socket: the watcher reads the audit trail as it is written (the audit multicast group, `CAP_AUDIT_READ`) and, for a send to port 53, reads the socket of descriptor `a0` of that process while it is open; the socket that sent the packet is looked up by its addresses and ports in the kernel's socket table ([sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)); the two have the same inode | yes (socket inode) |
+| `found` | as `audit`, but without its audit record: the process that holds `socket:[inode]` in `/proc/PID/fd` ([proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)) | yes |
 | `audit-near` | the socket closed before either way could read it; the one process that sent to that server within 0.5 s (audit record) | inferred |
 | `audit-ambiguous` | as `audit-near`, but more than one process sent to that server then: the nearest in time | no: a guess |
 | `gone` | not found (module 50 not loaded, or its record lost) | — |
 
-Lab (installed service; `getent`, `python3`, `curl` and `dig` started 5 at a time, 147 queries to the network
-server and to the local resolver): 146 named the right program, 141 of them exactly (`audit` or `found`), 4
-`audit-ambiguous` were right by time; one `gone`. A program that sends a query and closes the socket within a few
+Lab (installed service; `getent`, `python3`, `curl` and `dig` started 5 at a time, to the network server and to
+the local resolver): 147 queries, 146 named the right program, 141 of them exactly (`audit` or `found`), 4
+`audit-ambiguous` were right by time, one `gone`; after the changes of the next paragraph (cost), 80 of 80 right,
+66 exactly. An IPv6 socket that sends to an IPv4 server (`::ffff:a.b.c.d`) is found the same way. A program that sends a query and closes the socket within a few
 milliseconds (a cached answer of a local resolver) is found through module 50 only; without module 50 those
 have `owner=gone`, and a trusted program of the network filter ([network.md](network.md)) has no audit record.
 
@@ -465,13 +466,17 @@ treated the same way. A name the resolver answers from its cache is still record
 DNS on a port other than 53, names resolved without a packet (`/etc/hosts`, `nscd`, systemd-resolved asked over
 D-Bus or Varlink: `resolvectl query`). A query on IPv6 with extension headers, or an IPv4 fragment, is not seen.
 
-**Cost** (lab, 2 vCPU): no measurable CPU when there are no queries; ≈ 0.6 ms of CPU per query (≈ 6 % of one core at
-94 queries a second, a test program that opens a socket per query). Each query also gives the audit record of its
-send (module 50) and the `USER` record.
+**Cost** (lab, 2 vCPU): two kernel filters keep the watcher away from what it does not need: the packet filter passes
+only the copy of a query that is sent and of an answer that is received (on loopback each packet is seen twice), and
+the audit-trail filter passes only the module 50 send record and the port 53 address record, so the host's other
+audit records are not copied to it. No measurable CPU without queries, also while the host runs 85 programs a
+second (before the filter: 1.25 % of one core); ≈ 0.4 ms of CPU per query (3.65 % of one core at 91 queries a second,
+a test program that opens a socket per query; 7.7 % before these changes). Each query also gives the audit record
+of its send (module 50) and the `USER` record.
 
 **Volume and limits.** At most 200 records a second; the rest, and packets the kernel dropped (queue 8 MiB), are
 counted in `ALERT dropped=N` (EventID 142) at most every 10 s. At most 10 000 queries wait for an answer. The
-watcher writes `INFO started` and `INFO stopping ... queries=N found=N resolver_skipped=N` (142); only these go
+watcher writes `INFO started` and `INFO stopping ... queries=N socket_open=N found=N resolver_skipped=N` (142); only these go
 to the journal too, queries go to the audit trail only (`--print` also prints them, when it is run by hand). Its rights:
 `CAP_NET_RAW` (packet socket), `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` (`/proc/PID/fd` and `exe` of other users'
 processes; the `fd` directory is mode 0500 of its owner), `CAP_AUDIT_READ`
