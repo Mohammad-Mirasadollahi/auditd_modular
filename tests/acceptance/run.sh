@@ -790,7 +790,8 @@ t70() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
         /usr/local/sbin/auditd-modular-enrich --help 2>&1 | grep -q -- --config-watch-rules ||
           { echo "SKIP  #70 the installed enricher has no [[watch]] (deploy.sh --enrich)"; return; }
         [ -f "$wf" ] && { echo "SKIP  #70 this host has its own watches ($wf)"; return; }
-        rm -f "$CAP/WATCH-test70.json"; bak=$(mktemp); cp -p "$tf" "$bak"; d="/var/tmp/$TAG-t70"; mkdir -p "$d"; echo x > "$d/f"
+        # the file is under /srv, not /tmp or /var/tmp: module 36 records creating opens there with its own key
+        rm -f "$CAP/WATCH-test70.json"; bak=$(mktemp); cp -p "$tf" "$bak"; d="/srv/$TAG-t70"; mkdir -p "$d"; echo x > "$d/f"
         printf '\n[[watch]]\nname = "acc-t70"\npath = "%s/f"\naccess = ["read", "write"]\n\n[[watch]]\nname = "acc-t70-shadow"\npath = "/etc/shadow"\naccess = ["read"]\n' "$d" >> "$tf"
         sh "$REPO/scripts/deploy.sh" --config --apply > "$CAP/WATCH-test70-deploy.txt" 2>&1
         if grep -q -- "-k acc-t70$" "$wf" 2>/dev/null && auditctl -l | grep -q "key=acc-t70$"; then

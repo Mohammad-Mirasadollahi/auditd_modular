@@ -589,7 +589,9 @@ enricher too (`--no-enrich`): they are kernel rules.
 **Order.** The file sorts after every module of this project, and audit uses the first rule that matches
 (auditctl(8)): an event a project rule matches first keeps that rule's key, EventID and DET. A watch never hides or
 renames a detection; it adds events no project rule records. `--config-check` warns when a project watch already
-covers the path or lies below it (then those events keep the project's key).
+covers the path or lies below it, and when a project rule with `-F dir=` covers its directory (module 36: files
+opened with `O_CREAT` under `/tmp`, `/var/tmp` and `/dev/shm`, so `echo x >> file` there keeps the key
+`tactic_exec_file_drop`); then those events keep the project's key.
 
 **The events.** EventID from the syscall, like any event ([event-ids.md](event-ids.md)): read-only open 106, open for
 writing or creating 11, deletion 26, rename 100, attribute changes by their syscall; `SYSCALL.key` is the name;

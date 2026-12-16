@@ -626,7 +626,8 @@ impl Config {
     /// project watch already covers. `rules_dir`: /etc/audit/rules.d. Each starts with "line N: ".
     pub fn watch_host_warnings(&self, rules_dir: &str) -> Vec<String> {
         let mut out = Vec::new();
-        let mut project: Vec<(String, String)> = Vec::new(); // (path, file)
+        let mut project: Vec<(String, String)> = Vec::new(); // (path, file) of a -w watch
+        let mut dirs: Vec<(String, String)> = Vec::new(); // (directory, file) of a -a rule with -F dir=
         if let Ok(rd) = std::fs::read_dir(rules_dir) {
             let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
             files.sort();
@@ -638,10 +639,21 @@ impl Config {
                 if let Ok(text) = std::fs::read_to_string(&f) {
                     for l in text.lines() {
                         let mut it = l.split_whitespace();
-                        if it.next() == Some("-w") {
-                            if let Some(p) = it.next() {
-                                project.push((p.trim_end_matches('/').to_string(), fname.clone()));
+                        match it.next() {
+                            Some("-w") => {
+                                if let Some(p) = it.next() {
+                                    project.push((p.trim_end_matches('/').to_string(), fname.clone()));
+                                }
                             }
+                            Some("-a") if !l.contains("never") => {
+                                if let Some(p) = l.split_whitespace().find_map(|t| t.strip_prefix("dir=")) {
+                                    let p = (p.trim_end_matches('/').to_string(), fname.clone());
+                                    if !dirs.contains(&p) {
+                                        dirs.push(p);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -668,6 +680,13 @@ impl Config {
                                      w.path, f, p));
                 } else if p.starts_with(&format!("{}/", w.path)) {
                     out.push(format!("{}: {} below it is watched by {}: its events keep that rule's key", at, p, f));
+                }
+            }
+            // a rule with -F dir= records some system calls below a directory (module 36: files created in /tmp)
+            for (p, f) in &dirs {
+                if *p == w.path || w.path.starts_with(&format!("{}/", p)) {
+                    out.push(format!("{}: {} is below {}, which {} records for some system calls (-F dir=): \
+                                      those events keep that rule's key", at, w.path, p, f));
                 }
             }
         }
@@ -1485,6 +1504,8 @@ mod tests {
         let rd = d.join("rules.d");
         std::fs::create_dir_all(&rd).unwrap();
         std::fs::write(rd.join("40-x.rules"), "-w /etc/shadow -p rwa -k tactic_cred_access\n-w /opt/app/keys/ -p wa -k k\n").unwrap();
+        std::fs::write(rd.join("36-y.rules"), "-a always,exit -F arch=b64 -S openat -F dir=/var/tmp -F a2&0x40 -k drop\n\
+                                                -a never,exit -F arch=b64 -S openat -F dir=/srv\n").unwrap();
         std::fs::write(rd.join("98-config-watch.rules"), "-w /opt/app/s.yml -p r -k mine\n").unwrap();
         let f = d.join("exists");
         std::fs::write(&f, "x").unwrap();
@@ -1492,7 +1513,9 @@ mod tests {
                                 [[watch]]\nname = \"b\"\npath = \"/etc/shadow\"\naccess = [\"read\"]\n\
                                 [[watch]]\nname = \"c\"\npath = \"/opt/app\"\naccess = [\"write\"]\n\
                                 [[watch]]\nname = \"d\"\npath = \"{}/no/such/file\"\naccess = [\"write\"]\n\
-                                [[watch]]\nname = \"e\"\npath = \"{}/new-file\"\naccess = [\"write\"]\n",
+                                [[watch]]\nname = \"e\"\npath = \"{}/new-file\"\naccess = [\"write\"]\n\
+                                [[watch]]\nname = \"f\"\npath = \"/var/tmp/app.log\"\naccess = [\"write\"]\n\
+                                [[watch]]\nname = \"g\"\npath = \"/srv/app.log\"\naccess = [\"write\"]\n",
                                f.display(), d.display(), d.display()), &known()).unwrap();
         let w = t.watch_host_warnings(rd.to_str().unwrap());
         let all = w.join("\n");
@@ -1501,6 +1524,8 @@ mod tests {
         assert!(all.contains("watch 'c': /opt/app/keys below it is watched by 40-x.rules"), "{}", all);
         assert!(all.contains("watch 'd': the directory of"), "{}", all);
         assert!(all.contains("watch 'e':") && all.contains("does not exist on this host: the kernel records it once"), "{}", all);
+        assert!(all.contains("watch 'f': /var/tmp/app.log is below /var/tmp, which 36-y.rules records"), "{}", all);
+        assert!(!all.contains("watch 'g': /srv/app.log is below"), "{}", all); // a never rule records nothing
         // the generated file itself is not a project watch
         assert!(!all.contains("98-config-watch"), "{}", all);
         std::fs::remove_dir_all(&d).unwrap();
