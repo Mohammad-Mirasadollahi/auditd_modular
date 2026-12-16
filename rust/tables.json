@@ -14,6 +14,7 @@
   "16": "AuditConfigChange",
   "17": "PipeCreated",
   "26": "FileDeleteDetected",
+  "29": "FileExecutableDetected",
   "100": "FileRename",
   "101": "FileLink",
   "102": "FileTruncate",
@@ -889,6 +890,7 @@
   "DET-081": [
    "T1554"
   ],
-  "DET-082": []
+  "DET-082": [],
+  "DET-083": []
  }
 }

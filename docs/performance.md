@@ -390,6 +390,21 @@ without a syscall list (it could match any open) turns the gate off. Only b64: 3
 The integrity check also regenerates the gate from the loaded rules and reports `skip rule hides: open-gate-stale`
 when it differs from the loaded one (a rule added since that could match a read-only open would be hidden).
 
+## Executable files dropped (EventID 29)
+Module 36 audits successful file creations under `/tmp`, `/var/tmp` and `/dev/shm`, and the enricher reads the
+first 4 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):
+
+| Measure | Result |
+| :--- | ---: |
+| module 36 events while building the Rust binaries and running tests | 305 in 4.6 min (≈ 66/min) |
+| enricher CPU for 5,001 module 36 events, files present (`--once`, 3 runs) | 0.32-0.49 s |
+| the same events with the path moved out of the drop directories (no file read) | 0.22-0.24 s |
+| extra cost per event in a drop directory | ≈ 20 µs (a full parse and one `open`/`fstat`/`pread`) |
+
+A host that builds software or unpacks archives in `/tmp` creates many more files: measure with
+`auditd-modular-capacity --top` and exclude the builder (`[[exclude]]` on `SYSCALL.exe`, EventID 11) or narrow
+the module.
+
 ## Challenge suite
 [`tests/perf/challenge.py`](../tests/perf/challenge.py) loads the whole pipeline the way a production server does and
 gives each item a budget, so anything that raises a host's resource use shows up as FAIL. Items: rest (CPU, wakeups,

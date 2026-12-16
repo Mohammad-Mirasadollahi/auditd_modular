@@ -439,6 +439,82 @@ impl Tables {
     }
 }
 
+// ------------------------------------------------------------------ executable files dropped (EventID 29)
+
+/// Directories where a new executable file is worth an event (docs/event-ids.md, EventID 29). The kernel rules
+/// (rules.d/36-file-drop.rules) decide which writes are audited; this list decides which of them are read.
+const DROP_DIRS: &[&str] = &["/tmp/", "/var/tmp/", "/dev/shm/"];
+
+/// Absolute path without "." and ".." parts (no symlink resolution).
+fn normalize_path(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            x => parts.push(x),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Laurel's "dev" of a PATH item ("fc:00", major:minor in hex) as a kernel dev_t.
+fn parse_dev(s: &str) -> Option<u64> {
+    let (a, b) = s.split_once(':')?;
+    Some(libc::makedev(u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?) as u64)
+}
+
+/// What the first bytes of a file say: Some("ELF") or Some("script"). Reads at most 4 bytes of a regular file and
+/// never blocks (a FIFO or a device is not opened for reading). The file must be the one the event names (same
+/// inode and device): a program in another mount namespace (systemd PrivateTmp, a container) writes "/tmp/x" in
+/// its own /tmp, and the host's "/tmp/x" is another file or none.
+fn executable_kind(path: &str, ino: u64, dev: u64) -> Option<&'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.file_type().is_file() || m.ino() != ino || m.dev() != dev {
+        return None;
+    }
+    let mut b = [0u8; 4];
+    let n = f.read_at(&mut b, 0).ok()?;
+    if n >= 4 && b == [0x7f, b'E', b'L', b'F'] {
+        Some("ELF")
+    } else if n >= 2 && &b[..2] == b"#!" {
+        Some("script")
+    } else {
+        None
+    }
+}
+
+/// The file an EventID 11 event wrote, when it is under DROP_DIRS and starts with an ELF header or "#!":
+/// (path, kind). The target is the last PATH item that is a created or existing file, not a parent directory.
+fn dropped_executable(ev: &Map<String, Value>) -> Option<(String, &'static str)> {
+    let items = ev.get("PATH")?.as_array()?;
+    let item = items.iter().rev().filter_map(|i| i.as_object()).find(|o| {
+        matches!(o.get("nametype").and_then(|v| v.as_str()), Some("CREATE") | Some("NORMAL"))
+    })?;
+    let name = item.get("name")?.as_str()?;
+    let ino = item.get("inode")?.as_u64()?;
+    let dev = parse_dev(item.get("dev")?.as_str()?)?;
+    let full = if name.starts_with('/') {
+        normalize_path(name)
+    } else {
+        let cwd = ev.get("CWD")?.as_object()?.get("cwd")?.as_str()?;
+        normalize_path(&format!("{}/{}", cwd, name))
+    };
+    if !DROP_DIRS.iter().any(|d| full.starts_with(d)) {
+        return None;
+    }
+    let kind = executable_kind(&full, ino, dev)?;
+    Some((full, kind))
+}
+
 // ------------------------------------------------------------------ command-line cache
 
 /// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first.
@@ -1123,6 +1199,12 @@ impl Enricher {
                 fr
             }
         };
+        // a file written under a drop directory: its first bytes decide between EventID 11 and 29 (the parsed path)
+        if ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,")
+            && DROP_DIRS.iter().any(|d| memfind(ln, d.trim_end_matches('/').as_bytes()).is_some())
+        {
+            return Res::Slow;
+        }
         let eid = String::from_utf8_lossy(m.get(1).unwrap().as_bytes()).into_owned();
         let is_exec = memfind(ln, b"\"EXECVE\":{").is_some();
         if is_exec {
@@ -1242,8 +1324,21 @@ impl Enricher {
             _ => return false,
         };
         if !ev.contains_key("EVENT") {
-            let c = self.t.classify_event(ev);
-            let evo = self.t.event_object(c.0, &c.1, &c.2);
+            let mut c = self.t.classify_event(ev);
+            let mut file = None;
+            if c.0 == 11 {
+                if let Some((path, kind)) = dropped_executable(ev) {
+                    c = (29, vec!["DET-083".to_string()], Vec::new());
+                    file = Some((path, kind));
+                }
+            }
+            let mut evo = self.t.event_object(c.0, &c.1, &c.2);
+            if let (Some((path, kind)), Some(o)) = (file, evo.as_object_mut()) {
+                let mut f = Map::new();
+                f.insert("Path".into(), Value::from(path));
+                f.insert("Type".into(), Value::from(kind));
+                o.insert("File".into(), Value::Object(f));
+            }
             let rest: Vec<(String, Value)> = std::mem::take(ev).into_iter().filter(|(k, _)| k != "ID").collect();
             ev.insert("ID".into(), Value::from(eid.clone()));
             ev.insert("EVENT".into(), evo);
@@ -2722,6 +2817,44 @@ mod tests {
                 assert!(clearly_valid_json(&l), "no for valid: {}", String::from_utf8_lossy(&l));
             }
         }
+    }
+
+    #[test]
+    fn dropped_executable_is_read_from_the_file() {
+        let dir = format!("/tmp/amod-drop-{}", std::process::id());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (elf, sh, txt) = (format!("{}/a.bin", dir), format!("{}/b.sh", dir), format!("{}/c.txt", dir));
+        std::fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        std::fs::write(&sh, b"#!/bin/sh\necho\n").unwrap();
+        std::fs::write(&txt, b"hello").unwrap();
+        // inode and device as Laurel writes them; a name that is not there gets the inode of the ELF file
+        let ev = |name: &str, cwd: &str| -> Map<String, Value> {
+            let full = if name.starts_with('/') { name.to_string() } else { format!("{}/{}", cwd, name) };
+            let m = std::fs::symlink_metadata(&full).or_else(|_| std::fs::metadata(&elf)).unwrap();
+            let dev = format!("{:02x}:{:02x}", libc::major(m.dev() as libc::dev_t), libc::minor(m.dev() as libc::dev_t));
+            let j = format!(r#"{{"PATH":[{{"item":0,"name":"{}","nametype":"PARENT"}},{{"item":1,"name":"{}","inode":{},"dev":"{}","nametype":"CREATE"}}],"CWD":{{"cwd":"{}"}}}}"#,
+                            dir, name, m.ino(), dev, cwd);
+            serde_json::from_str::<Value>(&j).unwrap().as_object().unwrap().clone()
+        };
+        assert_eq!(dropped_executable(&ev(&elf, "/")), Some((elf.clone(), "ELF")));
+        assert_eq!(dropped_executable(&ev(&sh, "/")), Some((sh.clone(), "script")));
+        assert_eq!(dropped_executable(&ev(&txt, "/")), None);
+        // a relative name is joined with the working directory, "." and ".." are folded
+        assert_eq!(dropped_executable(&ev("./x/../a.bin", &dir)), Some((elf.clone(), "ELF")));
+        // outside the drop directories, missing, a directory, a symlink: nothing
+        assert_eq!(dropped_executable(&ev("/usr/bin/env", "/")), None);
+        assert_eq!(dropped_executable(&ev(&format!("{}/none", dir), "/")), None);
+        assert_eq!(dropped_executable(&ev(&dir, "/")), None);
+        let link = format!("{}/l", dir);
+        std::os::unix::fs::symlink(&elf, &link).unwrap();
+        assert_eq!(dropped_executable(&ev(&link, "/")), None);
+        // the same name with another inode (a file of another mount namespace): nothing
+        let mut other = ev(&elf, "/");
+        other["PATH"][1]["inode"] = Value::from(1u64);
+        assert_eq!(dropped_executable(&other), None);
+        // no PATH, parent only
+        assert_eq!(dropped_executable(&Map::new()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -110,6 +110,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |
 | `34-privesc.rules` | shadow and sudoers watches (before 35: an edit by rename keeps their key), SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-025, DET-026, DET-069..075 |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
+| `36-file-drop.rules` | files created in `/tmp`, `/var/tmp`, `/dev/shm` | DET-083 |
 | `40-cred-privesc.rules` | chmod/SUID, setuid family | DET-027..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |

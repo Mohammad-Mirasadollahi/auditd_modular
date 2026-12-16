@@ -26,15 +26,17 @@ StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
+# not private: EventID 29 reads the first 4 bytes of files that programs created in /tmp, /var/tmp, /dev/shm
+PrivateTmp=no
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 # AF_NETLINK and CAP_AUDIT_WRITE: the "ALERT input_lost" audit record (EventID 143)
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-AmbientCapabilities=CAP_AUDIT_WRITE
-CapabilityBoundingSet=CAP_AUDIT_WRITE
+# CAP_DAC_READ_SEARCH: read (never write) a dropped file whatever its owner and mode (EventID 29 reads 4 bytes)
+AmbientCapabilities=CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
 RestrictNamespaces=yes
 LockPersonality=yes
 # a compiled binary (rust/): no code generated at run time, native system calls only

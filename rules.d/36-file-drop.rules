@@ -1,0 +1,20 @@
+## 36-file-drop.rules — files created in world-writable directories (input of EventID 29)
+## Registry: DET-083.
+## The enricher reads the first bytes of each file these rules report (EventID 11) and turns it into
+## EventID 29 FileExecutableDetected when it starts with an ELF header or "#!" (docs/event-ids.md).
+
+# DET-083 Executable dropped in /tmp, /var/tmp or /dev/shm — hunting telemetry, no MITRE technique assigned (inferred)
+# O_CREAT = 0100 octal = 0x40 (asm-generic/fcntl.h); flags are a2 for openat, a1 for open; creat() always creates.
+# open(2) https://man7.org/linux/man-pages/man2/open.2.html ; `dir` is exit-list only:
+# auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
+# Only successful creations are audited. Known gaps: a file moved in with rename() and a file written through
+# an existing descriptor are not seen; 32-bit programs (roadmap item 6).
+-a always,exit -F arch=b64 -S openat -F dir=/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S open -F dir=/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S creat -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S openat -F dir=/var/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S open -F dir=/var/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S creat -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S openat -F dir=/dev/shm -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S open -F dir=/dev/shm -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop

@@ -3,7 +3,7 @@
 # Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
 # Matching JSON lines are saved under captures/ for the detection registry.
 #
-# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 71))
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 72))
 # Exit status: 0 when no test failed, 1 otherwise.
 set -u
 
@@ -865,6 +865,37 @@ for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #71 " + t)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test71.json"
         r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
+
+t72() { elog=/var/log/auditd-modular/audit.log
+        [ -f "$elog" ] && auditctl -l 2>/dev/null | grep -q tactic_exec_file_drop || { echo "SKIP  #72 enricher or 36-file-drop rules not loaded"; return; }
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test72.json"
+        d=/tmp/acc72-$$; mkdir -p $d
+        printf '\177ELF\002\001\001\000' > $d/dropped.bin
+        printf '#!/bin/sh\necho x\n' > $d/dropped.sh
+        printf 'plain text\n' > $d/plain.txt
+        sleep 4
+        newlines "$elog" "$ei" "$es" | python3 -I -c '
+import json, sys
+cap = sys.argv[1]; d = sys.argv[2]; got = {}
+for ln in sys.stdin:
+    if d not in ln:
+        continue
+    e = json.loads(ln); ev = e.get("EVENT") or {}
+    if ev.get("EventID") not in (11, 29):
+        continue
+    for p in e.get("PATH") or []:
+        if p.get("name", "").startswith(d) and p.get("nametype") == "CREATE":
+            got[p["name"].rsplit("/", 1)[1]] = ev
+            open(cap, "a").write(ln)
+b, s, t = got.get("dropped.bin") or {}, got.get("dropped.sh") or {}, got.get("plain.txt") or {}
+r = [(b.get("EventID") == 29 and b.get("DET") == ["DET-083"] and (b.get("File") or {}).get("Type") == "ELF",
+      "ELF file created in /tmp: EventID 29, DET-083, File.Type ELF"),
+     (s.get("EventID") == 29 and (s.get("File") or {}).get("Type") == "script", "script with #! created in /tmp: EventID 29, File.Type script"),
+     (t.get("EventID") == 11 and "File" not in t, "plain text file created in /tmp: stays EventID 11")]
+for ok, x in r:
+    print(("PASS" if ok else "FAIL") + "  #72 " + x)
+sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test72.json" "$d"
+        r=$?; rm -rf $d; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do

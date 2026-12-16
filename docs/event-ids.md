@@ -80,6 +80,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
+| 29 | FileExecutableDetected | a file under `/tmp`, `/var/tmp` or `/dev/shm` was created or opened with `O_CREAT` and its first bytes are an ELF header or `#!` (the enricher reads the file when it enriches the event, so a file deleted within seconds stays EventID 11); `EVENT.File` has `Path` and `Type` (`ELF` or `script`) | 29 FileExecutableDetected |
 | 100 | FileRename | a file was renamed or moved | — |
 | 101 | FileLink | a hard or symbolic link was created | — |
 | 102 | FileTruncate | a file was truncated (`truncate`, `ftruncate`) | — |
@@ -114,8 +115,8 @@ connection. The original records stay unchanged next to `EVENT`.
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); config file loaded, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 
-Not produced: 7, 8, 12–15, 18–25, 27–29 (Windows-only: images, registry, WMI,
-DNS, clipboard, named pipe connect, PE files) and 255. Linux equivalents planned or left to other tools:
+Not produced: 7, 8, 12–15, 18–25, 27, 28 (Windows-only: images, registry, WMI,
+DNS, clipboard, named pipe connect) and 255. Linux equivalents planned or left to other tools:
 [roadmap.md](roadmap.md).
 
 ## How the EventID is chosen
@@ -197,6 +198,17 @@ Laurel translates it) decides:
    watch of the config file, docs/config.md section 22, also gets 11 here).
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
+
+**After step 2: executable files.** An event that step 2 gives EventID 11 is looked at once more by the enricher when
+its `PATH` item (the created or opened file, joined with `CWD.cwd` when the name is relative) is under `/tmp/`,
+`/var/tmp/` or `/dev/shm/`: it opens the file without following a symlink, never blocking, checks that it is the file
+of the event (the `inode` and `dev` of the `PATH` item), reads the first 4 bytes, and when they are an ELF header
+(`7f 45 4c 46`) or `#!` the event becomes EventID 29 with DET-083 and `EVENT.File = {"Path": ...,
+"Type": "ELF" | "script"}`. A file that cannot be read (deleted, not a regular file) stays 11, and so does a file of a program in
+another mount namespace (systemd `PrivateTmp=yes`, a container: its `/tmp/x` is not the host's `/tmp/x`, lab-tested
+with `systemd-run -p PrivateTmp=yes`) and a file whose first bytes are written more than about a second after it was
+created (lab: a file written 1.5 s after `open` stayed 11; `cp` writes at once). The check is in the reference path
+only: the fast path sends such lines there. `--classify` does not read files, so it answers 11.
 
 **Step 3.** Anything else → 0.
 

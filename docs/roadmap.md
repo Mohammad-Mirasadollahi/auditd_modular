@@ -20,6 +20,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
+| 29 FileExecutableDetected | 29 | a file created in `/tmp`, `/var/tmp` or `/dev/shm` that starts with an ELF header or `#!`; the enricher reads the first 4 bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | Sysmon configuration file (filters) | `config.toml` | `[[exclude]]` rules by any field of the event; `[[watch]]` adds files to record ([config.md](config.md)) |
 
 Linux events Sysmon has no number for (100-199): rename, link, truncate, permission, owner and attribute changes,
@@ -35,12 +36,11 @@ the measurements, sources and lab tests every detection needs (detection-registr
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | 29 FileExecutableDetected | no event for a new executable file written to disk | in the enricher: a file closed after writing (EventID 11) that starts with the ELF magic or `#!`, in writable directories | needs the write rules to cover those directories; cost of reading the first bytes |
-| 2 | 25 ProcessTampering | only execution from memory (`memfd_create`, `O_TMPFILE`, 107) | writes to `/proc/PID/mem` of another process and replacing a running executable | `process_vm_writev` is already 10 |
-| 3 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
-| 4 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
-| 5 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
-| 6 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
+| 1 | 25 ProcessTampering | only execution from memory (`memfd_create`, `O_TMPFILE`, 107) | writes to `/proc/PID/mem` of another process and replacing a running executable | `process_vm_writev` is already 10 |
+| 2 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
+| 3 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
+| 4 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
+| 5 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
 
 ## Left to other tools
 
