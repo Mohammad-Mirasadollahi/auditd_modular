@@ -464,7 +464,8 @@ fn main() {
 
 const FINAL_LOG: &str = "/var/log/auditd-modular/audit.log";
 /// The processes of the pipeline, by the file name of their executable.
-const DAEMONS: &[&str] = &["auditd", "laurel", "auditd-modular-enrich", "auditd-modular-procwatch", "auditd-modular-capacity"];
+const DAEMONS: &[&str] = &["auditd", "laurel", "auditd-modular-enrich", "auditd-modular-procwatch", "auditd-modular-dnswatch",
+                             "auditd-modular-capacity"];
 
 /// CPU ticks (utime + stime) of every process whose executable is one of DAEMONS, by name; this process excluded.
 fn daemon_ticks() -> HashMap<&'static str, u64> {

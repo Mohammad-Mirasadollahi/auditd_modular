@@ -109,8 +109,8 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter --config --laurel-log ram` with all rule modules.
-Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`,
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter --config --laurel-log ram` with all rule modules.
+Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`,
 `--net-filter`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 
@@ -186,10 +186,10 @@ modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the nois
 
 ```sh
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
-systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-capacity   # expect: active ×3
+systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 74)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 75)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -306,6 +306,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
 | `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
+| `rust/src/bin/dnswatch.rs` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |

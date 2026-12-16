@@ -22,6 +22,10 @@ name = "auditd-modular-procwatch"
 path = "src/bin/procwatch.rs"
 
 [[bin]]
+name = "auditd-modular-dnswatch"
+path = "src/bin/dnswatch.rs"
+
+[[bin]]
 name = "auditd-modular-capacity"
 path = "src/bin/capacity.rs"
 

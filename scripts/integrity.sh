@@ -44,6 +44,7 @@ files() {
            /usr/local/sbin/auditd-modular-enrich /etc/systemd/system/auditd-modular-enrich.service \
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
            /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
+           /usr/local/sbin/auditd-modular-dnswatch /etc/systemd/system/auditd-modular-dnswatch.service \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
            /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml \
            /usr/local/sbin/auditd-modular-integrity /etc/systemd/system/auditd-modular-integrity.service \
@@ -111,6 +112,9 @@ if [ -f /etc/systemd/system/auditd-modular-capacity.service ] && systemctl is-en
 fi
 if [ -f /etc/systemd/system/auditd-modular-procwatch.service ] && systemctl is-enabled --quiet auditd-modular-procwatch.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-procwatch.service || add "procwatch not running"
+fi
+if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ] && systemctl is-enabled --quiet auditd-modular-dnswatch.service 2>/dev/null; then
+  systemctl is-active --quiet auditd-modular-dnswatch.service || add "dnswatch not running"
 fi
 # The skip rule (02-skip-unwatched.rules) must not hold a syscall that another loaded rule names: that rule would
 # never fire (docs/performance.md, "Skip rule for unwatched syscalls")

@@ -62,6 +62,12 @@ if [ -f /etc/systemd/system/auditd-modular-procwatch.service ]; then
   systemctl daemon-reload
   echo "process watcher removed"
 fi
+if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ]; then
+  systemctl disable --now auditd-modular-dnswatch.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-dnswatch.service /usr/local/sbin/auditd-modular-dnswatch "$BACKUP/" 2>/dev/null || true
+  systemctl daemon-reload
+  echo "DNS watcher removed"
+fi
 if [ -f /etc/auditd-modular/config.toml ]; then
   # kept in place (and copied): the operator's work; nothing reads it once the enricher is gone
   cp -p /etc/auditd-modular/config.toml "$BACKUP/"

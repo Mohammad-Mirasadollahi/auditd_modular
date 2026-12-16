@@ -61,7 +61,7 @@ not `::ffff:a.b.c.d`), so the same `[[exclude]]` matches both.
 | Peer address from the audit `accept`/`accept4` records | `accept`/`accept4` records carry no peer address (lab: the `accept4` record has no `SOCKADDR`; the kernel records an address only when it copies one *from* the program, `move_addr_to_kernel` in [net/socket.c](https://github.com/torvalds/linux/blob/master/net/socket.c), inferred). The listening port is in EventID 125; the peer comes from the socket diagnostics (section "Inbound connections"). |
 | Source port of an outbound connection | chosen by the kernel after the call; audit records only the address passed in. |
 | Whether a non-blocking connection succeeded | decided after the call returns. |
-| DNS names | audit sees the connection to the DNS server, not the question (Sysmon 22; planned separately). |
+| DNS names | audit sees the connection to the DNS server, not the question: the DNS watcher reads the packets (EventID 22, [event-ids.md](event-ids.md#dns-queries-dns-watcher)). A trusted program (below) has no audit record, so the DNS watcher finds its process only from the socket. |
 | I/O submitted through io_uring | not a system call; only `io_uring_setup` is recorded (EventID 124, DET-009). |
 | Loopback `127.0.0.1` and `::1` are left out | audit cannot filter by destination address: the config file does it (`builtin-loopback-connect`, `builtin-loopback-bind`, also for `::ffff:127.0.0.1`), or Laurel's `filter-sockaddr` without the enricher. The first event of each process is kept. The rest of `127.0.0.0/8` is kept; local tunnels and proxies (SSH `-L`, chisel) use loopback, so remove those rules where that matters. |
 

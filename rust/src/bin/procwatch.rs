@@ -40,7 +40,7 @@
 //! Sources: linux/cn_proc.h, linux/connector.h https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h
 //!          proc(5) https://man7.org/linux/man-pages/man5/proc.5.html
 
-use auditd_modular::{audit_user, install_signals, nlmsg, stop_signal, Netlink};
+use auditd_modular::{audit_text, audit_user, install_signals, nlmsg, stop_signal, Netlink};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
@@ -64,18 +64,9 @@ struct Info {
     src: &'static str,
 }
 
-/// Untrusted text as audit writes it: quoted when it is printable ASCII without space, " ' or backslash, else hex.
-/// A space is hex too, as in the kernel (audit_string_contains_control: < 0x21): auparse splits a record at spaces,
-/// also inside quotes, so cmdline="sleep 30 res=failed" would add a field res=failed.
+/// Untrusted text as audit writes it (lib: audit_text).
 fn enc(raw: &[u8]) -> String {
-    let safe = |b: u8| matches!(b, 0x21 | 0x23..=0x26 | 0x28..=0x5b | 0x5d..=0x7e);
-    if !raw.is_empty() && raw.iter().all(|&b| safe(b)) {
-        return format!("\"{}\"", String::from_utf8_lossy(raw));
-    }
-    if raw.is_empty() {
-        return "\"\"".into();
-    }
-    raw.iter().map(|b| format!("{:02X}", b)).collect()
+    audit_text(raw)
 }
 
 fn emit(text: &str) {

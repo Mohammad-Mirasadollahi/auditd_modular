@@ -79,6 +79,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
+| 22 | DnsQuery | a process sent a DNS query over UDP (DNS watcher, `USER` record `auditd-modular-dnswatch QUERY`): the name, type, answer and the process that sent it | 22 DNSEvent (DNS query) |
 | 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`, or (process watcher, `USER` record `auditd-modular-exewatch DELETED|MEMFD ...`) a process that runs a program whose file was deleted or replaced, or a memfd; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
 | 29 | FileExecutableDetected | a file under `/tmp`, `/var/tmp` or `/dev/shm` was created or opened with `O_CREAT` and its first bytes are an ELF header or `#!` (the enricher reads the file when it enriches the event, so a file deleted within seconds stays EventID 11); `EVENT.File` has `Path` and `Type` (`ELF` or `script`) | 29 FileExecutableDetected |
@@ -134,13 +135,15 @@ event also has a `SYSCALL` record:
 | `ANOM_ABEND` | 131 | — |
 | `ADD_USER`, `DEL_USER`, `USER_MGMT`, `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | 130 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity` or `auditd-modular-procwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch` or `auditd-modular-dnswatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
 | `USER` | 5 | text starts with `auditd-modular-procwatch KILLED` |
 | `USER` | 3 | text starts with `auditd-modular-connwatch` |
 | `USER` | 25 | text starts with `auditd-modular-exewatch` |
+| `USER` | 22 | text starts with `auditd-modular-dnswatch QUERY` |
+| `USER` | 142 | text starts with `auditd-modular-dnswatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
@@ -329,6 +332,7 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-connwatch` | DET-082 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-exewatch DELETED` | DET-086 | from the registry |
 | `USER` `auditd-modular-exewatch MEMFD` | DET-087 | from the registry |
+| `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
 left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that
@@ -352,6 +356,9 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   A crash with a core dump also gives 131 (`ANOM_ABEND`). Sysmon's ProcessGuid is replaced by Laurel's `SYSCALL.PID.EVENT_ID`: the `ID` of the
   event in which the process was executed (lab-observed: the 5 event of `sh -c 'exit 7'` names the `ID` of its 1
   event). The exit status is `SYSCALL.ARGV[0]` (hex); the parent sees `status & 0xFF` (_exit(2)).
+- **22** is written when the answer arrives (or 3 s pass without one), one record per query: a lookup of a name
+  usually sends two (`A` and `AAAA`). Sysmon 22 comes from the Windows DNS client; Linux has no system resolver
+  service that every program uses, so the watcher reads the packets (below). DNS over TCP, TLS or HTTPS is not seen.
 - **6:** a Linux kernel module plays the role of a Windows driver; Sysmon's hash/signature fields are not present.
 - **11** includes writes to existing files and new directories, because file watches (`-p wa`) fire on any write
   open. Sysmon 11 is "created or overwritten".
@@ -408,6 +415,68 @@ inode number is reused once the file is gone). A process that ends within 5 s of
 upgrades replace the files of running services: one record per such program until it is restarted. Reading the link
 of another user's process needs `CAP_SYS_PTRACE` (proc_pid_exe(5)); without it the watcher writes `WARN exe watch
 cannot read ...` once (EventID 142). At most 100 records a scan; the rest is counted in `ALERT exe watch dropped=N`.
+
+## DNS queries (DNS watcher)
+Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any
+audit record. `auditd-modular-dnswatch` (its own service) reads the DNS packets of every interface, loopback
+included, from a packet socket ([packet(7)](https://man7.org/linux/man-pages/man7/packet.7.html)) with a kernel
+filter that passes only UDP port 53 ([Linux Socket Filtering](https://www.kernel.org/doc/html/latest/networking/filter.html)),
+and writes one `USER` record per query when the answer arrives, EventID 22:
+
+```
+auditd-modular-dnswatch QUERY pid=4242 ppid=4100 uid=1000 type=A status=NOERROR answers=2 server=127.0.0.53 sport=40312 latency_ms=12 owner=found exe="/usr/bin/curl" comm="curl" name="example.com" results="192.0.2.7;192.0.2.8;" cmdline=..
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `pid`, `ppid`, `uid`, `exe`, `comm`, `cmdline` | the process that sent the query (see `owner`); `pid=-1` when it was not found |
+| `type` | the question type (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `PTR`, `SRV`, `HTTPS`, ... or `TYPEn`) |
+| `status` | the answer code (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, ...; [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 4.1.1), or `TIMEOUT` when no answer came within 3 s |
+| `answers`, `results` | the number of answer records; the `A` and `AAAA` addresses and `CNAME` targets among them, each followed by `;` |
+| `server`, `sport`, `latency_ms` | the server the query went to, the source port of the query, the time to the answer |
+| `name` | the name asked for (first question) |
+
+Values a remote server or a process controls (`exe`, `comm`, `name`, `results`, `cmdline`) are quoted, or written
+in hex when they hold a space, a quote or a non-printable byte, as audit writes untrusted text.
+
+**The sending process.** `owner` says how it was found:
+
+| `owner` | How | Exact |
+| :--- | :--- | :--- |
+| `audit` | the `connect`/`sendto`/`sendmsg`/`sendmmsg` record of module 50 (key `tactic_c2_network_out`) for the same socket: the watcher reads the audit trail as it is written (the audit multicast group, `CAP_AUDIT_READ`) and, for a send to port 53, reads the socket of descriptor `a0` of that process and its local port while it is open | yes (socket inode or local port) |
+| `found` | the socket that sent the packet (its source address and port) in the kernel's socket list ([sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)), then the process that holds `socket:[inode]` in `/proc/PID/fd` ([proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)) | yes |
+| `audit-near` | the socket closed before either way could read it; the one process that sent to that server within 0.5 s (audit record) | inferred |
+| `audit-ambiguous` | as `audit-near`, but more than one process sent to that server then: the nearest in time | no: a guess |
+| `gone` | not found (module 50 not loaded, or its record lost) | — |
+
+Lab (installed service; `getent`, `python3`, `curl` and `dig` started 5 at a time, 147 queries to the network
+server and to the local resolver): 146 named the right program, 141 of them exactly (`audit` or `found`), 4
+`audit-ambiguous` were right by time; one `gone`. A program that sends a query and closes the socket within a few
+milliseconds (a cached answer of a local resolver) is found through module 50 only; without module 50 those
+have `owner=gone`, and a trusted program of the network filter ([network.md](network.md)) has no audit record.
+
+**Local resolver.** A query sent to a local caching resolver (systemd-resolved at `127.0.0.53`) is recorded with
+the program that asked. The resolver's own queries to the upstream server (it forwarding a query it was asked, or
+refreshing its cache) are not recorded: their process would always be the resolver (`--keep-resolver` records
+them too); a query whose process was not read but whose socket belongs to the resolver's user (not root) is
+treated the same way. A name the resolver answers from its cache is still recorded, as it sends an answer packet.
+
+**Not seen:** DNS over TCP (large answers, zone transfers), DNS over TLS (853) or HTTPS (DoH: encrypted, port 443),
+DNS on a port other than 53, names resolved without a packet (`/etc/hosts`, `nscd`, systemd-resolved asked over
+D-Bus or Varlink: `resolvectl query`). A query on IPv6 with extension headers, or an IPv4 fragment, is not seen.
+
+**Cost** (lab, 2 vCPU): no measurable CPU when there are no queries; ≈ 0.6 ms of CPU per query (≈ 6 % of one core at
+94 queries a second, a test program that opens a socket per query). Each query also gives the audit record of its
+send (module 50) and the `USER` record.
+
+**Volume and limits.** At most 200 records a second; the rest, and packets the kernel dropped (queue 8 MiB), are
+counted in `ALERT dropped=N` (EventID 142) at most every 10 s. At most 10 000 queries wait for an answer. The
+watcher writes `INFO started` and `INFO stopping ... queries=N found=N resolver_skipped=N` (142); only these go
+to the journal too, queries go to the audit trail only (`--print` also prints them, when it is run by hand). Its rights:
+`CAP_NET_RAW` (packet socket), `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` (`/proc/PID/fd` and `exe` of other users'
+processes; the `fd` directory is mode 0500 of its owner), `CAP_AUDIT_READ`
+(audit trail) and `CAP_AUDIT_WRITE` (its records); it runs as the Laurel user. Install: `deploy.sh --dnswatch`
+(part of `--all`).
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
 1.5× the CPU of the version without it (2.54 s instead of 1.71 s for 129 707 events), ≈ 6 µs per event.
@@ -441,6 +510,7 @@ Change this file first, then `rust/tables.json`, then rebuild (`sh scripts/build
 ## Sources
 - Sysmon event IDs and names: [Sysmon (Microsoft Learn)](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon).
 - Audit record types (`CONFIG_CHANGE`, `NETFILTER_CFG`, `ANOM_ABEND`, `BPF`, ...): [linux/audit.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h).
+- DNS: [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) (message format, name compression), [RFC 3596](https://www.rfc-editor.org/rfc/rfc3596) (`AAAA`), [packet(7)](https://man7.org/linux/man-pages/man7/packet.7.html), [sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html), [proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html), [netlink(7)](https://man7.org/linux/man-pages/man7/netlink.7.html) (audit multicast group), [capabilities(7)](https://man7.org/linux/man-pages/man7/capabilities.7.html) (`CAP_AUDIT_READ`, `CAP_NET_RAW`).
 - Process events connector: [linux/cn_proc.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h), [kernel/cn_proc.c](https://github.com/torvalds/linux/blob/master/drivers/connector/cn_proc.c); exit status: [wait(2)](https://man7.org/linux/man-pages/man2/wait.2.html).
 - Process end: [exit_group(2)](https://man7.org/linux/man-pages/man2/exit_group.2.html), [_exit(2)](https://man7.org/linux/man-pages/man2/_exit.2.html), [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html).
 - Open flags: [open(2)](https://man7.org/linux/man-pages/man2/open.2.html), values in [asm-generic/fcntl.h](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/fcntl.h).

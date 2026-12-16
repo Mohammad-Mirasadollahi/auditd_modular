@@ -6,9 +6,9 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--net-filter] [--config]
+#                        [--procwatch] [--dnswatch] [--net-filter] [--config]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --net-filter
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter
 #                      --config --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
@@ -47,6 +47,8 @@
 #                    DET-081 watches) and records the integrity baseline: no rule module is installed.
 #   --procwatch      install the process watcher (auditd-modular-procwatch, service of the same name): writes
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
+#   --dnswatch       install the DNS watcher (auditd-modular-dnswatch, service of the same name): a USER record
+#                    (EventID 22, DET-088) for every DNS query a process sends, with that process (docs/event-ids.md)
 #     --apply          actually change the system (otherwise dry run)
 # The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
 # (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
@@ -58,7 +60,7 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DO_CFG=0; OTHER=0
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_NET=0
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
@@ -85,6 +87,7 @@ while [ $# -gt 0 ]; do
     --no-enrich) NO_ENRICH=1 ;;
     --capacity) DO_CAP=1 ;;
     --procwatch) DO_PW=1 ;;
+    --dnswatch) DO_DNS=1 ;;
     --net-filter) DO_NET=1 ;;
     --ceiling) shift; CEILING="$1"
       case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
@@ -95,7 +98,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_NET=1; DO_CFG=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_NET=1; DO_CFG=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
@@ -133,7 +136,7 @@ bins_ready() {  # the Rust binaries exist and match their sources; builds them i
   echo "ERROR: no binaries in rust/target/release and no cargo: build them on a build host (sh scripts/build.sh)" >&2
   return 1
 }
-if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_CFG" -eq 1 ]; then bins_ready; fi
+if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_DNS" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_CFG" -eq 1 ]; then bins_ready; fi
 
 # ---- where the shipped filters live (docs/config.md section 15)
 # With the enricher (installed, or installed now) they are rules of the config file: Laurel's filter-keys and
@@ -429,6 +432,21 @@ if [ "$DO_PW" -eq 1 ]; then
   run systemctl daemon-reload
   run systemctl enable auditd-modular-procwatch.service
   run systemctl restart auditd-modular-procwatch.service
+fi
+
+if [ "$DO_DNS" -eq 1 ]; then
+  echo "== DNS watcher (auditd-modular-dnswatch)"
+  for pair in "rust/target/release/auditd-modular-dnswatch:/usr/local/sbin/auditd-modular-dnswatch:0755" \
+              "auditd/systemd/auditd-modular-dnswatch.service:/etc/systemd/system/auditd-modular-dnswatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-dnswatch.service
+  run systemctl restart auditd-modular-dnswatch.service
 fi
 
 if [ -n "$BACKLOG" ]; then

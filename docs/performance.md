@@ -411,6 +411,14 @@ Lab, 2026-12-16, 229 processes: the whole watcher (killed processes, inbound con
 used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used about 0.5 s a minute
 (17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.
 
+## DNS watcher (EventID 22)
+The DNS watcher receives only UDP port 53 packets (a kernel filter drops every other packet before it is copied) and
+reads the audit trail for the sends to port 53. Lab, 2026-12-16, 2 vCPU: 0 CPU ticks in 30 s without queries;
+5.8 % of one core while a test program sent 94 queries a second to the local resolver (a new socket for each:
+the costliest case, the sender is looked up for every query), ≈ 0.6 ms per query. A host making a few queries a
+second spends well under 1 %. Each query adds the audit record of its send (module 50) and its `USER` record to
+the log; the watcher writes at most 200 records a second.
+
 ## Challenge suite
 [`tests/perf/challenge.py`](../tests/perf/challenge.py) loads the whole pipeline the way a production server does and
 gives each item a budget, so anything that raises a host's resource use shows up as FAIL. Items: rest (CPU, wakeups,

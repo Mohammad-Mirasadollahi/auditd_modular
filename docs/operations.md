@@ -214,6 +214,8 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
 - `capacity monitor not running`: the service `auditd-modular-capacity` is installed but stopped (see below).
 - `procwatch not running`: the service `auditd-modular-procwatch` is installed but stopped: killed processes are
   not recorded on the victim side (see below).
+- `dnswatch not running`: the service `auditd-modular-dnswatch` is installed but stopped: DNS queries are not
+  recorded (see below).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -252,10 +254,20 @@ lost`, EventID 142). SIEM: alert on `ALERT`, on a `SERVICE_STOP` of the unit (Ev
 deploy or a reboot. Who killed a process: the EventID 112 event whose `OBJ_PID.opid` is its `pid`. Details and the
 ways around it: [event-ids.md](event-ids.md#killed-processes-process-watcher).
 
+### DNS watcher
+`sh scripts/deploy.sh --dnswatch --apply` (part of `--all`) installs `auditd-modular-dnswatch`. It writes a `USER`
+record `auditd-modular-dnswatch QUERY pid=... type=... status=... server=... owner=... exe=... name=... results=...`
+(EventID 22, DET-088) for every DNS query a process sends over UDP, with the process that sent it, and its own state
+(`INFO started`, `INFO stopping`, `WARN`, `ALERT dropped=N`, EventID 142). It finds the process exactly for most
+queries from the socket itself; for a program that closes its socket within milliseconds it uses the
+`connect`/`sendto` record of module 50, so keep module 50 loaded. SIEM: alert on `ALERT`, on a `SERVICE_STOP` of the
+unit (EventID 4); hunt on names (`name`), `NXDOMAIN` bursts, `TXT` queries and unusual programs (`exe`). Fields,
+`owner` values and what it cannot see: [event-ids.md](event-ids.md#dns-queries-dns-watcher).
+
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the
-command-line enricher, the capacity monitor, the process watcher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+command-line enricher, the capacity monitor, the process watcher, the DNS watcher (its log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
 The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
 `augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 

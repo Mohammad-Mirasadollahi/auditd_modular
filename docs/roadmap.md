@@ -19,6 +19,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 11 FileCreate | 11 | file created or opened for writing |
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
+| 22 DNS query | 22 | DNS watcher: every query sent over UDP port 53 with the name, type, answer and the process that sent it; not DNS over TCP, TLS or HTTPS ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) |
 | 25 ProcessTampering | 25 | `/proc/PID/mem` opened for writing (another process or itself), writes to a running executable refused with `ETXTBSY`, and (process watcher, every 5 s) a process whose program file was deleted or replaced by `rename`, or that runs from a memfd ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
 | 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
@@ -47,7 +48,6 @@ the measurements, sources and lab tests every detection needs (detection-registr
 | Sysmon | Why not here | Use instead |
 | :--- | :--- | :--- |
 | 7 Image loaded | every shared library load is an `openat`/`mmap`: the volume and cost of auditing all of them are too high ([config.md section 21](config.md#21-left-out-on-purpose)); `/etc/ld.so.preload` and `LD_PRELOAD` are covered | an eBPF sensor (Falco, Tetragon) |
-| 22 DNS query | audit does not see the content of DNS packets | resolver logging (systemd-resolved, dnsmasq) or an eBPF sensor |
 | 23 File delete archived | audit records, it does not copy files | backups, snapshots |
 | 27 / 28 File block | audit detects, it cannot block | fapolicyd, Tetragon enforcement, `noexec` mounts |
 
