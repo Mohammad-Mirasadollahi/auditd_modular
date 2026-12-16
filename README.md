@@ -316,7 +316,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |
 | `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
 | `tests/acceptance/run.sh` | Non-destructive acceptance tests (helpers in `lib.sh`, the tests by topic in `cases/`) |
-| `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)) |
+| `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)); its parts are in `tests/perf/stresslib/` |
 | `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
 | `tests/enrich/compare.sh` | The enricher's fast path against its reference path (`--slow`) on Laurel's current log |
