@@ -15,19 +15,19 @@ toml = "1"
 
 [[bin]]
 name = "auditd-modular-enrich"
-path = "src/bin/enrich.rs"
+path = "src/bin/enrich/main.rs"
 
 [[bin]]
 name = "auditd-modular-procwatch"
-path = "src/bin/procwatch.rs"
+path = "src/bin/procwatch/main.rs"
 
 [[bin]]
 name = "auditd-modular-dnswatch"
-path = "src/bin/dnswatch.rs"
+path = "src/bin/dnswatch/main.rs"
 
 [[bin]]
 name = "auditd-modular-capacity"
-path = "src/bin/capacity.rs"
+path = "src/bin/capacity/main.rs"
 
 [[bin]]
 name = "auditd-modular-net-filter"

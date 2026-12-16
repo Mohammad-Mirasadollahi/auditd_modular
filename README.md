@@ -302,11 +302,11 @@ key to its detection, MITRE technique and sources.
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
-| `rust/src/bin/enrich.rs` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
-| `rust/src/bin/capacity.rs` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
+| `rust/src/bin/enrich/` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
+| `rust/src/bin/capacity/` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
 | `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
-| `rust/src/bin/procwatch.rs` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
-| `rust/src/bin/dnswatch.rs` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
+| `rust/src/bin/procwatch/` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
+| `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |

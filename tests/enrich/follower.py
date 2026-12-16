@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Offline test of the enricher's input follower (auditd-modular-enrich, rust/src/bin/enrich.rs) against
+"""Offline test of the enricher's input follower (auditd-modular-enrich, rust/src/bin/enrich/follower.rs) against
 Laurel-style rotation (file -> file.1 -> ... -> file.G, the oldest deleted), as in Laurel's RAM log
 (docs/design.md, "Log storage: one copy on disk").
 

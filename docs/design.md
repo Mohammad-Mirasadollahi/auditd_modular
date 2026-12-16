@@ -67,10 +67,10 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 
 | Binary (installed in `/usr/local/sbin`) | Source | Job |
 | :--- | :--- | :--- |
-| `auditd-modular-enrich` | `rust/src/bin/enrich.rs` | the enricher: command lines, EVENT, EVENT.Process/Network |
-| `auditd-modular-procwatch` | `rust/src/bin/procwatch.rs` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087) |
-| `auditd-modular-dnswatch` | `rust/src/bin/dnswatch.rs` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
-| `auditd-modular-capacity` | `rust/src/bin/capacity.rs` | the capacity monitor |
+| `auditd-modular-enrich` | `rust/src/bin/enrich/` | the enricher: command lines, EVENT, EVENT.Process/Network |
+| `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087) |
+| `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
+| `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
 - **The EventID tables** (docs/event-ids.md) are one JSON file, [`rust/tables.json`](../rust/tables.json), built into
@@ -198,7 +198,7 @@ SIEM notes:
 ## Command-line enricher (optional)
 Laurel v0.8.2 has no option that adds the parent's command line: its `PPID` and `SPAWNED_BY` enrichments give the
 parent's event ID, pid, comm and exe only ([laurel(8) v0.8.2](https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md),
-`[enrich] pid`, `ppid-verbose`, `spawned-by`). `auditd-modular-enrich` (`rust/src/bin/enrich.rs`, service of the same name, user `_laurel`)
+`[enrich] pid`, `ppid-verbose`, `spawned-by`). `auditd-modular-enrich` (`rust/src/bin/enrich/`, service of the same name, user `_laurel`)
 follows Laurel's log and fills it in:
 
 0. Fast path: only exec events are parsed as JSON. For other events the parent's event ID is found with a pattern

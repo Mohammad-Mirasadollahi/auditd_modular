@@ -1,0 +1,195 @@
+//! Reference path: the event is parsed, changed and written again (--slow, and every line the fast path leaves).
+
+use auditd_modular::now_s;
+use serde_json::{Map, Value};
+use crate::file_drop::dropped_executable;
+use crate::inject::inject_event;
+use crate::json::{not_none, py_eq, py_int, py_str, truthy};
+use crate::procfs::{comm_check, event_time, is_recent};
+use crate::tamper::tamper_event;
+use super::{Enricher, Lazy};
+
+impl Enricher {
+    /// Reference path on a parsed event; changes it, returns true when it changed.
+    pub(crate) fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+        let eid = match ev.get("ID") {
+            Some(Value::String(s)) => s.clone(),
+            _ => return false,
+        };
+        if !ev.contains_key("EVENT") {
+            let mut c = self.t.classify_event(ev);
+            // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29)
+            let mut extra: Option<(&str, Map<String, Value>)> = None;
+            if let Some(o) = inject_event(ev) {
+                extra = Some(("Injection", o)); // EventID 8 and DET-089 come from the tables (step 2, by key)
+            } else if let Some((det, o)) = tamper_event(ev) {
+                c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
+                extra = Some(("Tamper", o));
+            } else if c.0 == 11 {
+                if let Some((path, kind)) = dropped_executable(ev, &mut self.drop) {
+                    c = (29, vec!["DET-083".to_string()], Vec::new());
+                    let mut f = Map::new();
+                    f.insert("Path".into(), Value::from(path));
+                    f.insert("Type".into(), Value::from(kind));
+                    extra = Some(("File", f));
+                }
+            }
+            let mut evo = self.t.event_object(c.0, &c.1, &c.2);
+            if let (Some((name, x)), Some(o)) = (extra, evo.as_object_mut()) {
+                o.insert(name.into(), Value::Object(x));
+            }
+            let rest: Vec<(String, Value)> = std::mem::take(ev).into_iter().filter(|(k, _)| k != "ID").collect();
+            ev.insert("ID".into(), Value::from(eid.clone()));
+            ev.insert("EVENT".into(), evo);
+            for (k, v) in rest {
+                ev.insert(k, v);
+            }
+        }
+        if !ev.get("SYSCALL").map_or(false, |s| s.is_object()) {
+            return true;
+        }
+        let is_exec = ev.get("EXECVE").map_or(false, |e| e.is_object());
+        if is_exec && !eid.is_empty() {
+            if let Some(argv) = Self::own_argv(ev) {
+                self.cache.put(&eid, argv, "exec");
+            }
+        }
+        let recent = is_recent(event_time(&eid), now_s(), self.proc_max_age);
+        let sc = ev.get("SYSCALL").unwrap().as_object().unwrap();
+        let empty = Map::new();
+        let sb = sc.get("SPAWNED_BY").and_then(|v| v.as_object()).unwrap_or(&empty);
+        let pp = sc.get("PPID");
+        let same = pp.and_then(|p| p.as_object()).map_or(false, |p| not_none(p.get("EVENT_ID")) && py_eq(p.get("EVENT_ID"), sb.get("EVENT_ID")));
+        let fields: [(&str, Option<Value>, Option<Value>); 3] = [
+            // PPID first: when SPAWNED_BY is the same process, its pid and comm guard the /proc read
+            ("PPID", if same { sb.get("pid").cloned() } else { sc.get("ppid").cloned() },
+             if same { sb.get("comm").cloned() } else { None }),
+            ("SPAWNED_BY", sb.get("pid").cloned(), sb.get("comm").cloned()),
+            ("PID", sc.get("pid").cloned(), sc.get("comm").cloned()),
+        ];
+        let mut updates: Vec<(&str, Map<String, Value>)> = Vec::new();
+        for (field, pid, comm) in fields {
+            let o = match sc.get(field).and_then(|v| v.as_object()) {
+                Some(o) if !o.contains_key("ARGV") => o,
+                _ => continue,
+            };
+            let rf = if let Some(e) = o.get("EVENT_ID") {
+                match e {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }
+            } else if o.contains_key("START_TIME") && not_none(pid.as_ref()) {
+                // started before Laurel: no event to point to
+                format!("start:{}:{}", py_str(&o["START_TIME"]), py_str(pid.as_ref().unwrap()))
+            } else {
+                continue;
+            };
+            if field == "SPAWNED_BY" && same {
+                continue; // already in PPID.ARGV
+            }
+            if field == "PID" && is_exec {
+                continue; // an exec event's own command line is EXECVE.ARGV
+            }
+            let pid_i = pid.as_ref().filter(|v| !v.is_null()).and_then(py_int);
+            // a pid that int() refuses: no /proc read, like a TypeError/ValueError in the Python version
+            let hit = self.lookup(&rf, &Lazy::Val(pid_i), &Lazy::Val(comm_check(comm.as_ref())), recent);
+            self.stat(&format!("{}_{}", if hit { "hit" } else { "miss" }, field));
+            if hit {
+                if let Some(f) = self.cache.fields(&rf) {
+                    updates.push((field, f));
+                }
+            }
+        }
+        let scm = ev.get_mut("SYSCALL").unwrap().as_object_mut().unwrap();
+        for (field, f) in updates {
+            if let Some(o) = scm.get_mut(field).and_then(|v| v.as_object_mut()) {
+                for (k, v) in f {
+                    o.insert(k, v);
+                }
+            }
+        }
+        let net = ev.get("EVENT").and_then(|e| e.as_object()).and_then(|e| e.get("EventID")).and_then(|n| n.as_f64())
+            .and_then(|n| if n == 3.0 { Some(3) } else if n == 125.0 { Some(125) } else { None });
+        if let Some(n) = net {
+            let sc = ev["SYSCALL"].as_object().unwrap();
+            let p = process_fields(ev, sc);
+            let nf = network_fields(ev, sc, n);
+            if let Some(evo) = ev.get_mut("EVENT").and_then(|e| e.as_object_mut()) {
+                evo.insert("Process".into(), Value::Object(p));
+                evo.insert("Network".into(), Value::Object(nf));
+            }
+        }
+        true
+    }
+}
+
+/// EVENT.Process of a network event (docs/event-ids.md, "Process and network fields").
+fn process_fields(ev: &Map<String, Value>, sc: &Map<String, Value>) -> Map<String, Value> {
+    let empty = Map::new();
+    let d = |v: Option<&Value>| v.and_then(|x| x.as_object()).cloned().unwrap_or_else(|| empty.clone());
+    let (pid, ppid, sb) = (d(sc.get("PID")), d(sc.get("PPID")), d(sc.get("SPAWNED_BY")));
+    let mut p = Map::new();
+    p.insert("ProcessId".into(), sc.get("pid").cloned().unwrap_or(Value::Null));
+    if truthy(pid.get("EVENT_ID")) {
+        p.insert("ProcessGuid".into(), pid["EVENT_ID"].clone());
+    } else if truthy(pid.get("START_TIME")) {
+        p.insert("ProcessStartTime".into(), pid["START_TIME"].clone());
+    }
+    if not_none(sc.get("exe")) {
+        p.insert("Image".into(), sc["exe"].clone());
+    }
+    let join = |a: &Vec<Value>| a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| py_str(x))).collect::<Vec<_>>().join(" ");
+    let pt = d(ev.get("PROCTITLE")).get("ARGV").cloned();
+    if let Some(Value::Array(a)) = pid.get("ARGV") {
+        p.insert("CommandLine".into(), Value::from(join(a)));
+        p.insert("CommandLineSource".into(), pid.get("ARGV_SOURCE").cloned().unwrap_or_else(|| Value::from("exec")));
+    } else if let Some(Value::Array(a)) = &pt {
+        p.insert("CommandLine".into(), Value::from(join(a)));
+        p.insert("CommandLineSource".into(), Value::from("proctitle"));
+    }
+    if let Some(Value::String(h)) = sc.get("EXE_HASH") {
+        p.insert("Hashes".into(), Value::from(format!("SHA256={}", h)));
+    }
+    for (k, f) in [("User", "UID"), ("LoginUser", "AUID")] {
+        if let Some(Value::String(s)) = sc.get(f) {
+            p.insert(k.into(), Value::from(s.clone()));
+        }
+    }
+    if truthy(pid.get("systemd_service")) {
+        p.insert("Service".into(), pid["systemd_service"].clone());
+    }
+    p.insert("ParentProcessId".into(), sc.get("ppid").cloned().unwrap_or(Value::Null));
+    if truthy(ppid.get("EVENT_ID")) {
+        p.insert("ParentProcessGuid".into(), ppid["EVENT_ID"].clone());
+    }
+    if not_none(sb.get("pid")) && py_eq(sb.get("pid"), sc.get("ppid")) && not_none(sb.get("exe")) {
+        p.insert("ParentImage".into(), sb["exe"].clone());
+    }
+    if let Some(Value::String(s)) = ppid.get("ARGV_STR") {
+        p.insert("ParentCommandLine".into(), Value::from(s.clone()));
+    }
+    p
+}
+
+fn network_fields(ev: &Map<String, Value>, sc: &Map<String, Value>, eid: i64) -> Map<String, Value> {
+    let (direction, side) = if eid == 3 { ("outbound", "Destination") } else { ("listen", "Local") };
+    let mut n = Map::new();
+    n.insert("Direction".into(), Value::from(direction));
+    n.insert("Syscall".into(), sc.get("SYSCALL").cloned().unwrap_or(Value::Null));
+    if let Some(Value::Array(list)) = ev.get("SOCKADDR") {
+        for s in list {
+            let sa = s.as_object().and_then(|s| s.get("SADDR")).and_then(|v| v.as_object());
+            if let Some(sa) = sa {
+                if let Some(addr) = sa.get("addr") {
+                    n.insert("Family".into(), sa.get("saddr_fam").cloned().unwrap_or(Value::Null));
+                    n.insert(format!("{}Ip", side), addr.clone());
+                    if let Some(port) = sa.get("port") {
+                        n.insert(format!("{}Port", side), port.clone());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    n
+}

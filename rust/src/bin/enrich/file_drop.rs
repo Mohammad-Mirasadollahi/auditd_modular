@@ -1,0 +1,279 @@
+//! Executable files dropped in /tmp, /var/tmp, /dev/shm (EventID 29, DET-083).
+
+use std::os::unix::fs::{FileExt, MetadataExt};
+use auditd_modular::{laurel_decode, laurel_encode};
+use serde_json::{Map, Value};
+use crate::output::alert;
+
+/// The key of rules.d/36-file-drop.rules: the kernel rules decide which created files are read (docs/event-ids.md,
+/// EventID 29), so a path reached through a symlink or a relative name counts as well.
+pub(crate) const DROP_KEY: &str = "tactic_exec_file_drop";
+/// How long one file read may take before the check is paused (a FUSE or network file system that does not answer).
+const DROP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Absolute path without "." and ".." parts (no symlink resolution), as bytes: Laurel's names are decoded first.
+pub(crate) fn normalize_path(p: &[u8]) -> Vec<u8> {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for c in p.split(|&b| b == b'/') {
+        match c {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            x => parts.push(x),
+        }
+    }
+    let mut out = Vec::with_capacity(p.len() + 1);
+    for x in &parts {
+        out.push(b'/');
+        out.extend_from_slice(x);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    out
+}
+
+/// Laurel's "dev" of a PATH item ("fc:00", major:minor in hex) as a kernel dev_t.
+fn parse_dev(s: &str) -> Option<u64> {
+    let (a, b) = s.split_once(':')?;
+    Some(libc::makedev(u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?) as u64)
+}
+
+/// What the first bytes of a file say: Some("ELF") for an ELF program or shared object (e_type ET_EXEC or ET_DYN:
+/// not the object files a compiler writes, not core dumps), Some("script") for "#!". Reads at most 18 bytes of a
+/// regular file. A FIFO or a device is never read; the file must be the one the event names (same inode and
+/// device): a program in another mount namespace (systemd PrivateTmp, a container) writes "/tmp/x" in its own
+/// /tmp, and the host's "/tmp/x" is another file or none.
+fn executable_kind(path: &[u8], ino: u64, dev: u64) -> Option<&'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(std::ffi::OsStr::from_bytes(path))
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.file_type().is_file() || m.ino() != ino || m.dev() != dev {
+        return None;
+    }
+    let mut b = [0u8; 18];
+    let mut n = 0;
+    while n < b.len() {
+        match f.read_at(&mut b[n..], n as u64) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return None,
+        }
+    }
+    // elf(5): e_ident[EI_DATA] (byte 5) gives the byte order of e_type (bytes 16-17)
+    if n >= 18 && b[..4] == [0x7f, b'E', b'L', b'F'] {
+        let t = match b[5] {
+            1 => u16::from_le_bytes([b[16], b[17]]),
+            2 => u16::from_be_bytes([b[16], b[17]]),
+            _ => return None,
+        };
+        if t == 2 || t == 3 { Some("ELF") } else { None }
+    } else if n >= 2 && &b[..2] == b"#!" {
+        Some("script")
+    } else {
+        None
+    }
+}
+
+/// The file an EventID 11 event of module 36 created: (path, inode, dev). The target is the last PATH item that is a
+/// created or existing file, not a parent directory; a relative name is joined with CWD (a name relative to another
+/// directory descriptor then names another file, which the inode check refuses).
+fn drop_target(ev: &Map<String, Value>) -> Option<(Vec<u8>, u64, u64)> {
+    let sc = ev.get("SYSCALL")?.as_object()?;
+    if sc.get("key").and_then(|k| k.as_str()) != Some(DROP_KEY) {
+        return None;
+    }
+    let items = ev.get("PATH")?.as_array()?;
+    let item = items.iter().rev().filter_map(|i| i.as_object()).find(|o| {
+        matches!(o.get("nametype").and_then(|v| v.as_str()), Some("CREATE") | Some("NORMAL"))
+    })?;
+    let name = laurel_decode(item.get("name")?.as_str()?);
+    let ino = item.get("inode")?.as_u64()?;
+    let dev = parse_dev(item.get("dev")?.as_str()?)?;
+    let full = if name.starts_with(b"/") {
+        normalize_path(&name)
+    } else {
+        let mut p = laurel_decode(ev.get("CWD")?.as_object()?.get("cwd")?.as_str()?);
+        p.push(b'/');
+        p.extend_from_slice(&name);
+        normalize_path(&p)
+    };
+    Some((full, ino, dev))
+}
+
+/// Reads files in a thread of its own, so that a file system that does not answer (FUSE, NFS) never stops the
+/// enricher: after DROP_TIMEOUT the event stays EventID 11 and further checks are skipped until that read returns.
+pub(crate) struct DropReader {
+    tx: Option<std::sync::mpsc::Sender<(u64, Vec<u8>, u64, u64)>>,
+    rx: Option<std::sync::mpsc::Receiver<(u64, Option<&'static str>)>>,
+    seq: u64,
+    busy: bool,
+    skipped: u64,
+    read: fn(&[u8], u64, u64) -> Option<&'static str>,
+    report: fn(&str),
+}
+
+impl DropReader {
+    pub(crate) fn new() -> DropReader {
+        DropReader { tx: None, rx: None, seq: 0, busy: false, skipped: 0, read: executable_kind, report: alert }
+    }
+
+    fn check(&mut self, path: Vec<u8>, ino: u64, dev: u64) -> Option<&'static str> {
+        if self.tx.is_none() {
+            let (tq, rq) = std::sync::mpsc::channel::<(u64, Vec<u8>, u64, u64)>();
+            let (ta, ra) = std::sync::mpsc::channel();
+            let read = self.read;
+            std::thread::Builder::new().name("drop-reader".into()).spawn(move || {
+                for (n, p, i, d) in rq {
+                    if ta.send((n, read(&p, i, d))).is_err() {
+                        break;
+                    }
+                }
+            }).ok()?;
+            self.tx = Some(tq);
+            self.rx = Some(ra);
+        }
+        let rx = self.rx.as_ref()?;
+        if self.busy {
+            // the stalled read may have returned: its answer is the last one sent
+            match rx.try_recv() {
+                Ok((n, _)) if n == self.seq => {
+                    (self.report)(&format!("INFO executable_check_resumed: {} files not checked (EventID 11)", self.skipped));
+                    self.busy = false;
+                    self.skipped = 0;
+                }
+                _ => {
+                    self.skipped += 1;
+                    return None;
+                }
+            }
+        }
+        self.seq += 1;
+        self.tx.as_ref()?.send((self.seq, path.clone(), ino, dev)).ok()?;
+        loop {
+            match rx.recv_timeout(DROP_TIMEOUT) {
+                Ok((n, r)) if n == self.seq => return r,
+                Ok(_) => continue,
+                Err(_) => {
+                    self.busy = true;
+                    (self.report)(&format!("WARN executable_check_stalled: reading {} took more than {} ms (FUSE or network \
+                                    file system?); EventID 29 is paused until it returns",
+                                   laurel_encode(&path), DROP_TIMEOUT.as_millis()));
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// (path as Laurel writes it, kind) of an executable file the event created (EventID 29), or None.
+pub(crate) fn dropped_executable(ev: &Map<String, Value>, rd: &mut DropReader) -> Option<(String, &'static str)> {
+    let (p, ino, dev) = drop_target(ev)?;
+    let kind = rd.check(p.clone(), ino, dev)?;
+    Some((laurel_encode(&p), kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn dropped_executable_is_read_from_the_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = format!("/tmp/amod-drop-{}", std::process::id());
+        std::fs::create_dir_all(&dir).unwrap();
+        // ELF header up to e_type: 64-bit, little endian (EI_DATA 1) or big endian (2)
+        let elf_hdr = |data: u8, t: u16| {
+            let mut h = vec![0x7f, b'E', b'L', b'F', 2, data, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            h.extend_from_slice(&if data == 1 { t.to_le_bytes() } else { t.to_be_bytes() });
+            h.extend_from_slice(&[0u8; 46]);
+            h
+        };
+        let p = |n: &str| format!("{}/{}", dir, n);
+        let files: Vec<(String, Vec<u8>)> = vec![
+            (p("exec.bin"), elf_hdr(1, 2)), (p("lib.so"), elf_hdr(1, 3)), (p("be.bin"), elf_hdr(2, 2)),
+            (p("obj.o"), elf_hdr(1, 1)), (p("core"), elf_hdr(1, 4)), (p("short.bin"), b"\x7fELF\x02\x01\x01\x00".to_vec()),
+            (p("b.sh"), b"#!/bin/sh\necho\n".to_vec()), (p("c.txt"), b"hello".to_vec()),
+            (p("x+y%z.bin"), elf_hdr(1, 2)),
+        ];
+        for (f, b) in &files {
+            std::fs::write(f, b).unwrap();
+        }
+        let raw = { let mut v = p("r").into_bytes(); v.extend_from_slice(b"\xff\xfe.bin"); v };
+        std::fs::write(std::ffi::OsStr::from_bytes(&raw), elf_hdr(1, 2)).unwrap();
+        // a PATH item as Laurel writes it (name encoded); a name that is not there gets the inode of exec.bin
+        let ev_k = |name: &[u8], cwd: &str, key: &str| -> Map<String, Value> {
+            let full = if name.starts_with(b"/") { name.to_vec() } else { format!("{}/", cwd).into_bytes().into_iter().chain(name.iter().copied()).collect() };
+            let m = std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&full)).or_else(|_| std::fs::metadata(p("exec.bin"))).unwrap();
+            let dev = format!("{:02x}:{:02x}", libc::major(m.dev() as libc::dev_t), libc::minor(m.dev() as libc::dev_t));
+            let item = serde_json::json!({"item": 1, "name": laurel_encode(name), "inode": m.ino(), "dev": dev, "nametype": "CREATE"});
+            let v = serde_json::json!({"SYSCALL": {"key": key}, "PATH": [{"item": 0, "name": dir, "nametype": "PARENT"}, item],
+                                       "CWD": {"cwd": cwd}});
+            v.as_object().unwrap().clone()
+        };
+        let ev = |name: &str, cwd: &str| ev_k(name.as_bytes(), cwd, DROP_KEY);
+        let mut rd = DropReader::new();
+        let mut de = |e: &Map<String, Value>| dropped_executable(e, &mut rd);
+        assert_eq!(de(&ev(&p("exec.bin"), "/")), Some((p("exec.bin"), "ELF")));
+        assert_eq!(de(&ev(&p("lib.so"), "/")), Some((p("lib.so"), "ELF")));
+        assert_eq!(de(&ev(&p("be.bin"), "/")), Some((p("be.bin"), "ELF")));
+        assert_eq!(de(&ev(&p("b.sh"), "/")), Some((p("b.sh"), "script")));
+        // object files, core dumps, a header cut short, text: not programs
+        for n in ["obj.o", "core", "short.bin", "c.txt"] {
+            assert_eq!(de(&ev(&p(n), "/")), None, "{}", n);
+        }
+        // names Laurel encodes ('+', '%', bytes that are not UTF-8) are decoded to open the file
+        assert_eq!(de(&ev(&p("x+y%z.bin"), "/")), Some((laurel_encode(p("x+y%z.bin").as_bytes()), "ELF")));
+        assert_eq!(de(&ev_k(&raw, "/", DROP_KEY)), Some((laurel_encode(&raw), "ELF")));
+        // a relative name is joined with the working directory, "." and ".." are folded
+        assert_eq!(de(&ev("./x/../exec.bin", &dir)), Some((p("exec.bin"), "ELF")));
+        // another key (a [[watch]] or a log rule), missing, a directory, a symlink, a FIFO (never blocks): nothing
+        assert_eq!(de(&ev_k(p("exec.bin").as_bytes(), "/", "tactic_evasion_log_wipe")), None);
+        assert_eq!(de(&ev(&p("none"), "/")), None);
+        assert_eq!(de(&ev(&dir, "/")), None);
+        std::os::unix::fs::symlink(p("exec.bin"), p("l")).unwrap();
+        assert_eq!(de(&ev(&p("l"), "/")), None);
+        let fifo = std::ffi::CString::new(p("fifo")).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(de(&ev(&p("fifo"), "/")), None);
+        // the same name with another inode (a file of another mount namespace): nothing
+        let mut other = ev(&p("exec.bin"), "/");
+        other["PATH"][1]["inode"] = Value::from(1u64);
+        assert_eq!(de(&other), None);
+        assert_eq!(de(&Map::new()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drop_reader_does_not_wait_for_a_stalled_read() {
+        fn slow(p: &[u8], _: u64, _: u64) -> Option<&'static str> {
+            if p == b"/stall" {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            Some("ELF")
+        }
+        let mut rd = DropReader::new();
+        rd.read = slow;
+        rd.report = |_| {};
+        assert_eq!(rd.check(b"/a".to_vec(), 0, 0), Some("ELF"));
+        let t = Instant::now();
+        assert_eq!(rd.check(b"/stall".to_vec(), 0, 0), None);
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
+        // while the read is stalled, checks return at once
+        let t = Instant::now();
+        assert_eq!(rd.check(b"/b".to_vec(), 0, 0), None);
+        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+        assert!(rd.busy && rd.skipped == 1);
+        // once it returns, checks go on
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(rd.check(b"/c".to_vec(), 0, 0), Some("ELF"));
+        assert!(!rd.busy);
+    }
+}

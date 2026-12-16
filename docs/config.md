@@ -1,7 +1,7 @@
 # Config file (design)
 
 **Status: implemented** (not in a release yet; design accepted 2026-12-14). The code follows this document
-(rust/src/config.rs, rust/src/bin/enrich.rs); a change of behaviour changes this document first. Tests:
+(rust/src/config/, rust/src/bin/enrich/); a change of behaviour changes this document first. Tests:
 tests/config/check.py and acceptance tests #67 and #68. Facts measured on the lab (Ubuntu 26.04, Laurel v0.8.2) are marked "lab"; facts
 no source states are marked "inferred".
 
@@ -60,7 +60,7 @@ kernel rules ──▶ auditd ──▶ Laurel (filter-keys, filter-labels, filt
 ```
 
 The enricher applies the file to each event **after** enriching it, just before writing it
-(rust/src/bin/enrich.rs, output loop):
+(rust/src/bin/enrich/main.rs, output loop):
 
 - It sees the final event, so every field the operator sees in the log or the SIEM can be used, with one meaning.
 - The command-line cache is filled before the decision (`cache.put` runs while the event is enriched), so dropping an
@@ -263,7 +263,7 @@ again before dropping (both, so a future code path cannot skip the check):
 | Reload, invalid file | **old rules stay**; `ALERT config_invalid` |
 | File deleted, then reload | no rules (as a missing file at start) |
 
-`SIGHUP` sets a reload flag next to the stop flag (`install_reload_signal`, rust/src/lib.rs); the output loop checks
+`SIGHUP` sets a reload flag next to the stop flag (`install_reload_signal`, rust/src/signals.rs); the output loop checks
 it between lines, writes the counters of the old rules and loads the file again.
 
 New options of `auditd-modular-enrich`:
@@ -462,7 +462,7 @@ then match some of its events and miss others. Both are fixed (lab, 2026-12-14; 
 | `read_proc` checks that the pid was not reused by comparing the event's `comm` (encoded) with `/proc/PID/comm` (raw) | a live process named `g++`: with the event's real `comm` `g%2b%2b` no command line; with `g++` it was found | processes whose name holds `+`, `%`, control or non-UTF-8 bytes never get a command line from `/proc` |
 
 Fix: `read_proc` writes the bytes of `/proc/PID/cmdline` with Laurel's rule of section 6 (`laurel_encode` in
-rust/src/lib.rs, checked against Laurel's output for the same bytes), and compares `/proc/PID/comm` with the bytes
+rust/src/encoding.rs, checked against Laurel's output for the same bytes), and compares `/proc/PID/comm` with the bytes
 behind the logged `comm` (`laurel_decode`). The log now shows `proc` command lines in Laurel's form; the release notes
 say so. Command lines cached before the update keep their old form until they leave the cache.
 
@@ -470,10 +470,10 @@ say so. Command lines cached before the update keep their old form until they le
 
 | Step | Where |
 | :--- | :--- |
-| 1. Command lines from /proc in Laurel's form (section 17) | rust/src/lib.rs (`laurel_encode`, `laurel_decode`), rust/src/bin/enrich.rs (`read_proc`) |
-| 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/config.rs (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
-| 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich.rs, rust/src/lib.rs (`install_reload_signal`) |
-| 4. `--config-check`, `--config-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich.rs, auditd/config.example.toml |
+| 1. Command lines from /proc in Laurel's form (section 17) | rust/src/encoding.rs (`laurel_encode`, `laurel_decode`), rust/src/bin/enrich/procfs.rs (`read_proc`) |
+| 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/config/ (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
+| 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich/main.rs and filter.rs, rust/src/signals.rs (`install_reload_signal`) |
+| 4. `--config-check`, `--config-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich/modes.rs, auditd/config.example.toml |
 | 5. Unit `ExecReload`, `deploy.sh --config`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
 | 6. Watch on `/etc/auditd-modular/` (DET-007) | rules.d/20-execution-evasion.rules, docs/detection-registry.md |
 | 7. Tests | tests/config/check.py (no rules: byte-identical; rules built from real events, decision checked line by line by an independent implementation on both paths; counters and dry run; `--config-check`; reload valid → invalid; /proc), acceptance #67 (watch) and #68 (mark, drop and keep in the running service); `[[watch]]`: unit tests `watches` and `watch_host` (rust/src/config.rs), acceptance #70 |
