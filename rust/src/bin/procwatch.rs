@@ -241,7 +241,12 @@ fn addr_text(family: u8, a: &[u8]) -> String {
     } else {
         let mut b = [0u8; 16];
         b.copy_from_slice(&a[..16]);
-        std::net::Ipv6Addr::from(b).to_string()
+        let v6 = std::net::Ipv6Addr::from(b);
+        // an IPv4 client of a dual-stack listener ([::]:port): ::ffff:a.b.c.d, written as a.b.c.d
+        match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => v6.to_string(),
+        }
     }
 }
 
@@ -317,6 +322,8 @@ fn conn_watch() {
     let mut before: Option<std::collections::HashSet<(String, u16, String, u16)>> = None;
     let mut warned = false;
     let mut last_alert: Option<Instant> = None;
+    // connections over the cap not yet reported (the ALERT is sent at most once in 10 s, with the sum)
+    let mut dropped = 0usize;
     while stop_signal() == 0 {
         match diag_dump() {
             Ok(now) => {
@@ -327,9 +334,11 @@ fn conn_watch() {
                         emit_as(CONN_TAG, &format!("ACCEPT proto=tcp laddr={} lport={} raddr={} rport={} uid={} inode={}",
                                                    s.laddr, s.lport, s.raddr, s.rport, s.uid, s.inode));
                     }
-                    if new.len() > MAX_PER_TICK && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
-                        emit(&format!("ALERT inbound dropped={}", new.len() - MAX_PER_TICK));
+                    dropped += new.len().saturating_sub(MAX_PER_TICK);
+                    if dropped > 0 && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
+                        emit(&format!("ALERT inbound dropped={}", dropped));
                         last_alert = Some(Instant::now());
+                        dropped = 0;
                     }
                 }
                 // the first look only records what is there: connections from before the start are not "new"
@@ -486,6 +495,12 @@ mod tests {
         assert_eq!(parse_diag(&buf, &mut v), Ok(true));
         assert_eq!(v.len(), 3);
         assert_eq!((v[1].lport, v[1].rport, v[1].raddr.as_str()), (22, 40000, "10.0.0.2"));
+        // IPv6 text; an IPv4-mapped address as IPv4
+        let mut a6 = [0u8; 16];
+        a6[15] = 1;
+        assert_eq!(addr_text(libc::AF_INET6 as u8, &a6), "::1");
+        a6[10] = 0xff; a6[11] = 0xff; a6[12] = 192; a6[13] = 0; a6[14] = 2; a6[15] = 7;
+        assert_eq!(addr_text(libc::AF_INET6 as u8, &a6), "192.0.2.7");
         let none = std::collections::HashSet::new();
         let a = accepted(&none, &v);
         assert_eq!(a.len(), 1);

@@ -835,11 +835,15 @@ t71() { elog=/var/log/auditd-modular/audit.log
         python3 -I -c '
 import socket, time
 srv = []
-for fam, addr, port in ((socket.AF_INET, "127.0.0.1", 48731), (socket.AF_INET6, "::1", 48732)):
-    s = socket.socket(fam); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((addr, port)); s.listen(5); srv.append((s, addr, port))
+# 48733: a dual-stack listener ([::], IPV6_V6ONLY off) with an IPv4 client
+for fam, addr, port, to in ((socket.AF_INET, "127.0.0.1", 48731, "127.0.0.1"), (socket.AF_INET6, "::1", 48732, "::1"),
+                            (socket.AF_INET6, "::", 48733, "127.0.0.1")):
+    s = socket.socket(fam); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if fam == socket.AF_INET6: s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, addr != "::")
+    s.bind((addr, port)); s.listen(5); srv.append((s, to, port))
 keep = []
-for s, addr, port in srv:
-    c = socket.create_connection((addr, port)); a, _ = s.accept(); keep += [c, a]
+for s, to, port in srv:
+    c = socket.create_connection((to, port)); a, _ = s.accept(); keep += [c, a]
 time.sleep(3.5)   # the watcher looks once a second
 ' &
         wait $!
@@ -853,25 +857,30 @@ for ln in sys.stdin:
     e = json.loads(ln); m = (e.get("USER") or {}).get("msg") or ""
     if isinstance(m, dict): m = m.get("text", "")
     kv = dict(x.split("=", 1) for x in m.split()[2:] if "=" in x)
-    if kv.get("lport") in ("48731", "48732"):
+    if kv.get("lport") in ("48731", "48732", "48733"):
         got[kv["lport"]] = (e["EVENT"]["EventID"], e["EVENT"].get("DET"), kv)
         open(cap, "a").write(ln)
 r = [("48731" in got and got["48731"][0] == 3 and got["48731"][1] == ["DET-082"] and got["48731"][2]["raddr"] == "127.0.0.1",
       "IPv4 connection to a listening port: EventID 3, DET-082, peer address"),
      ("48732" in got and got["48732"][0] == 3 and got["48732"][2]["raddr"] == "::1", "IPv6 connection: EventID 3, peer ::1"),
-     (all(v[2]["rport"] not in ("48731", "48732") for v in got.values()),
+     ("48733" in got and got["48733"][2]["raddr"] == "127.0.0.1",
+      "IPv4 client of a dual-stack listener: peer written as IPv4 (not ::ffff:127.0.0.1)"),
+     (all(v[2]["rport"] not in ("48731", "48732", "48733") for v in got.values()),
       "only the accepted side is recorded (the client socket is on an ephemeral port)")]
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #71 " + t)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test71.json"
-        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
+        r=$?; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
 
 t72() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] && auditctl -l 2>/dev/null | grep -q tactic_exec_file_drop || { echo "SKIP  #72 enricher or 36-file-drop rules not loaded"; return; }
         es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test72.json"
         d=/tmp/acc72-$$; mkdir -p $d
-        printf '\177ELF\002\001\001\000' > $d/dropped.bin
+        cat /usr/bin/true > $d/dropped.bin
+        cat /usr/bin/true > "$d/a+b%c.bin"
         printf '#!/bin/sh\necho x\n' > $d/dropped.sh
+        # ELF relocatable (e_type 1, what a compiler writes) and plain text: not programs
+        printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\001\000' > $d/object.o
         printf 'plain text\n' > $d/plain.txt
         sleep 4
         newlines "$elog" "$ei" "$es" | python3 -I -c '
@@ -887,15 +896,18 @@ for ln in sys.stdin:
         if p.get("name", "").startswith(d) and p.get("nametype") == "CREATE":
             got[p["name"].rsplit("/", 1)[1]] = ev
             open(cap, "a").write(ln)
-b, s, t = got.get("dropped.bin") or {}, got.get("dropped.sh") or {}, got.get("plain.txt") or {}
+g = lambda n: got.get(n) or {}
+b, s = g("dropped.bin"), g("dropped.sh")
 r = [(b.get("EventID") == 29 and b.get("DET") == ["DET-083"] and (b.get("File") or {}).get("Type") == "ELF",
-      "ELF file created in /tmp: EventID 29, DET-083, File.Type ELF"),
+      "program (ELF) created in /tmp: EventID 29, DET-083, File.Type ELF"),
      (s.get("EventID") == 29 and (s.get("File") or {}).get("Type") == "script", "script with #! created in /tmp: EventID 29, File.Type script"),
-     (t.get("EventID") == 11 and "File" not in t, "plain text file created in /tmp: stays EventID 11")]
+     (g("a%2bb%25c.bin").get("EventID") == 29, "program whose name Laurel encodes (+ and %): EventID 29"),
+     (g("object.o").get("EventID") == 11 and g("plain.txt").get("EventID") == 11,
+      "object file and plain text created in /tmp: stay EventID 11")]
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #72 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test72.json" "$d"
-        r=$?; rm -rf $d; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
+        r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do

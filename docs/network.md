@@ -50,7 +50,9 @@ auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2
 starts are not reported. Limits: a connection that opens and closes within a second is not seen; UDP and other
 protocols are not covered; loopback connections are recorded too, so a database on the same host shows every client
 (drop them with an `[[exclude]]` on `USER.msg` with `contains = " raddr=127.0.0.1 "` if wanted). At most 200 records a second;
-the rest is counted in `auditd-modular-procwatch ALERT inbound dropped=N` (EventID 142).
+the rest is counted in `auditd-modular-procwatch ALERT inbound dropped=N` (EventID 142), sent at most once in 10 s
+with the sum since the last one. An IPv4 client of a dual-stack listener (`[::]:port`) is written as IPv4 (`raddr=a.b.c.d`,
+not `::ffff:a.b.c.d`), so the same `[[exclude]]` matches both.
 
 ## What is not recorded, and why
 

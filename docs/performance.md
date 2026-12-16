@@ -392,7 +392,7 @@ when it differs from the loaded one (a rule added since that could match a read-
 
 ## Executable files dropped (EventID 29)
 Module 36 audits successful file creations under `/tmp`, `/var/tmp` and `/dev/shm`, and the enricher reads the
-first 4 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):
+first 18 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):
 
 | Measure | Result |
 | :--- | ---: |

@@ -20,7 +20,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
-| 29 FileExecutableDetected | 29 | a file created in `/tmp`, `/var/tmp` or `/dev/shm` that starts with an ELF header or `#!`; the enricher reads the first 4 bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
+| 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | Sysmon configuration file (filters) | `config.toml` | `[[exclude]]` rules by any field of the event; `[[watch]]` adds files to record ([config.md](config.md)) |
 
 Linux events Sysmon has no number for (100-199): rename, link, truncate, permission, owner and attribute changes,

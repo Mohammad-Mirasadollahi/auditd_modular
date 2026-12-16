@@ -199,16 +199,24 @@ Laurel translates it) decides:
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
 
-**After step 2: executable files.** An event that step 2 gives EventID 11 is looked at once more by the enricher when
-its `PATH` item (the created or opened file, joined with `CWD.cwd` when the name is relative) is under `/tmp/`,
-`/var/tmp/` or `/dev/shm/`: it opens the file without following a symlink, never blocking, checks that it is the file
-of the event (the `inode` and `dev` of the `PATH` item), reads the first 4 bytes, and when they are an ELF header
-(`7f 45 4c 46`) or `#!` the event becomes EventID 29 with DET-083 and `EVENT.File = {"Path": ...,
-"Type": "ELF" | "script"}`. A file that cannot be read (deleted, not a regular file) stays 11, and so does a file of a program in
-another mount namespace (systemd `PrivateTmp=yes`, a container: its `/tmp/x` is not the host's `/tmp/x`, lab-tested
-with `systemd-run -p PrivateTmp=yes`) and a file whose first bytes are written more than about a second after it was
-created (lab: a file written 1.5 s after `open` stayed 11; `cp` writes at once). The check is in the reference path
-only: the fast path sends such lines there. `--classify` does not read files, so it answers 11.
+**After step 2: executable files.** An event that step 2 gives EventID 11 and whose rule key is
+`tactic_exec_file_drop` (module 36: files created under `/tmp`, `/var/tmp` and `/dev/shm`; the kernel matches the
+directory, so a path through a symlink counts too) is looked at once more by the enricher. It takes the last `PATH`
+item that is not a parent directory, decodes Laurel's `%xx` encoding of the name (`+`, `%`, bytes that are not UTF-8),
+joins a relative name with `CWD.cwd`, opens the file without following a symlink and without blocking on a FIFO,
+checks that it is the file of the event (the `inode` and `dev` of the `PATH` item) and reads the first 18 bytes. An
+ELF program or shared object (`7f 45 4c 46`, `e_type` `ET_EXEC` or `ET_DYN`: not the object files a compiler writes,
+not core dumps) or a file starting with `#!` makes the event EventID 29 with DET-083 and `EVENT.File` = `{"Path": ...,
+"Type": "ELF"}` or `"script"` (`Path` encoded as Laurel writes names). Everything else stays 11: a file that cannot be
+read (deleted, not a regular file); a file of a program in another mount namespace (systemd `PrivateTmp=yes`, a
+container: its `/tmp/x` is not the host's `/tmp/x`, lab-tested with `systemd-run -p PrivateTmp=yes`); a name relative
+to another directory descriptor (`openat` with a `dirfd`: the joined path is another file, which the inode check
+refuses); and a file whose first bytes are written more than about a second after it was created (lab: a file written
+1.5 s after `open` stayed 11; `cp` writes at once). The read runs in a thread of its own: when it takes more than 200
+ms (a FUSE or network file system that does not answer) the event stays 11, the enricher writes `WARN
+executable_check_stalled` (EventID 143) and skips the check until that read returns (`INFO executable_check_resumed`
+with the number of files not checked). The read may update the file's access time (relatime). The check is in the
+reference path only: the fast path sends such lines there. `--classify` does not read files, so it answers 11.
 
 **Step 3.** Anything else → 0.
 
