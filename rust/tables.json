@@ -8,6 +8,7 @@
   "4": "AuditServiceStateChange",
   "5": "ProcessTerminate",
   "6": "DriverLoad",
+  "8": "ProcessInjection",
   "9": "RawAccessRead",
   "10": "ProcessAccess",
   "11": "FileCreate",
@@ -241,7 +242,7 @@
   "connect": 3,
   "init_module": 6,
   "finit_module": 6,
-  "ptrace": 10,
+  "ptrace": "key",
   "process_vm_readv": 10,
   "process_vm_writev": 10,
   "creat": 11,
@@ -349,6 +350,10 @@
   "socketcall": {
    "tactic_c2_network_out": 3,
    "tactic_c2_network_bind": 125
+  },
+  "ptrace": {
+   "tactic_evasion_inject_write": 8,
+   "*": 10
   }
  },
  "key_dets": {
@@ -370,6 +375,9 @@
   ],
   "tactic_evasion_injection": [
    "DET-005"
+  ],
+  "tactic_evasion_inject_write": [
+   "DET-089"
   ],
   "tactic_evasion_ebpf": [
    "DET-006"
@@ -959,6 +967,9 @@
   "DET-087": [
    "T1027.011"
   ],
-  "DET-088": []
+  "DET-088": [],
+  "DET-089": [
+   "T1055.008"
+  ]
  }
 }

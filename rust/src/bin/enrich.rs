@@ -347,7 +347,11 @@ impl Tables {
                         Some(m) if m & S_IFMT == S_IFIFO => 17,
                         _ => 108,
                     },
-                    Kind::Key => key.and_then(|k| self.by_key[name].get(k).copied()).unwrap_or(0),
+                    // by key; "*": any other key (or none); no "*": 0
+                    Kind::Key => {
+                        let t = &self.by_key[name];
+                        key.and_then(|k| t.get(k)).or_else(|| t.get("*")).copied().unwrap_or(0)
+                    }
                 };
                 eid = Some(n);
             }
@@ -676,6 +680,46 @@ fn tamper_event(ev: &Map<String, Value>) -> Option<(&'static str, Map<String, Va
         }
         _ => None,
     }
+}
+
+// ------------------------------------------------------------------ ptrace injection (EventID 8)
+
+/// Key of the module 20 rules for ptrace requests that write into another process.
+const INJECT_KEY: &str = "tactic_evasion_inject_write";
+
+/// The name of a ptrace request that writes into the tracee (include/uapi/linux/ptrace.h).
+fn ptrace_write_request(r: u64) -> Option<&'static str> {
+    Some(match r {
+        4 => "PTRACE_POKETEXT",
+        5 => "PTRACE_POKEDATA",
+        6 => "PTRACE_POKEUSER",
+        13 => "PTRACE_SETREGS",
+        15 => "PTRACE_SETFPREGS",
+        0x4205 => "PTRACE_SETREGSET",
+        _ => return None,
+    })
+}
+
+/// EVENT.Injection for an event of the module 20 write rules: {Request, TargetProcessId, Address}. The arguments of
+/// ptrace(request, pid, addr, data) are Laurel's SYSCALL.ARGV (hex). Address: where a word is written (POKE*;
+/// for POKEUSER an offset in the USER area), the register set for SETREGSET; null for SETREGS and SETFPREGS.
+fn inject_event(ev: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let sc = ev.get("SYSCALL")?.as_object()?;
+    if sc.get("key").and_then(|k| k.as_str()) != Some(INJECT_KEY) {
+        return None;
+    }
+    let args = sc.get("ARGV")?.as_array()?;
+    let hex = |i: usize| args.get(i).and_then(|v| v.as_str())
+        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+    let req = hex(0)?;
+    let mut o = Map::new();
+    o.insert("Request".into(), ptrace_write_request(req).map_or_else(|| Value::from(format!("{:#x}", req)), Value::from));
+    o.insert("TargetProcessId".into(), hex(1).map_or(Value::Null, |p| Value::from(p as u32 as i32 as i64)));
+    o.insert("Address".into(), match req {
+        13 | 15 => Value::Null,
+        _ => hex(2).map_or(Value::Null, |a| Value::from(format!("{:#x}", a))),
+    });
+    Some(o)
 }
 
 /// (path as Laurel writes it, kind) of an executable file the event created (EventID 29), or None.
@@ -1371,10 +1415,11 @@ impl Enricher {
                 fr
             }
         };
-        // module 36 (EventID 11 or 29: the file's first bytes) and module 27 (25): decided on the parsed event
+        // module 36 (EventID 11 or 29: the file's first bytes), module 27 (25) and the ptrace write rules of module 20
+        // (8, EVENT.Injection): decided on the parsed event
         let key_is = |k: &str| keyb.len() == k.len() + 2 && &keyb[1..keyb.len() - 1] == k.as_bytes();
         if (ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,") && key_is(DROP_KEY)) || key_is(PROC_MEM_KEY)
-            || key_is(EXE_BUSY_KEY)
+            || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY)
         {
             return Res::Slow;
         }
@@ -1500,7 +1545,9 @@ impl Enricher {
             let mut c = self.t.classify_event(ev);
             // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29)
             let mut extra: Option<(&str, Map<String, Value>)> = None;
-            if let Some((det, o)) = tamper_event(ev) {
+            if let Some(o) = inject_event(ev) {
+                extra = Some(("Injection", o)); // EventID 8 and DET-089 come from the tables (step 2, by key)
+            } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
             } else if c.0 == 11 {
@@ -3061,6 +3108,30 @@ mod tests {
         assert_eq!(de(&other), None);
         assert_eq!(de(&Map::new()), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn inject_events() {
+        let ev = |key: &str, args: &[&str]| -> Map<String, Value> {
+            serde_json::json!({"SYSCALL": {"key": key, "SYSCALL": "ptrace", "ARGV": args}}).as_object().unwrap().clone()
+        };
+        let o = inject_event(&ev(INJECT_KEY, &["0x5", "0x3039", "0x7ffd1000", "0x90"])).unwrap();
+        assert_eq!(o["Request"], "PTRACE_POKEDATA");
+        assert_eq!(o["TargetProcessId"], 12345);
+        assert_eq!(o["Address"], "0x7ffd1000");
+        let o = inject_event(&ev(INJECT_KEY, &["0xd", "0x10", "0x0", "0x7ffd2000"])).unwrap();
+        assert_eq!((o["Request"].as_str(), o["Address"].is_null()), (Some("PTRACE_SETREGS"), true));
+        let o = inject_event(&ev(INJECT_KEY, &["0x4205", "0x10", "0x1", "0x7ffd2000"])).unwrap();
+        assert_eq!((o["Request"].as_str(), o["Address"].as_str()), (Some("PTRACE_SETREGSET"), Some("0x1")));
+        // a request the rules do not name (a rule added by hand with this key): its number
+        assert_eq!(inject_event(&ev(INJECT_KEY, &["0x18", "0x10"])).unwrap()["Request"], "0x18");
+        assert!(inject_event(&ev("tactic_evasion_injection", &["0x10", "0x10"])).is_none());
+        assert!(inject_event(&ev(INJECT_KEY, &[])).is_none());
+        // the tables: 8 with the write key, 10 with the attach key, with no key and with another key
+        let t = load_tables();
+        let a = [Value::from("0x5")];
+        let c = |k: Option<&str>| t.classify(&[], Some("ptrace"), k, Some(&a[..]), None, None).0;
+        assert_eq!((c(Some(INJECT_KEY)), c(Some("tactic_evasion_injection")), c(None), c(Some("mine"))), (8, 10, 10, 10));
     }
 
     #[test]

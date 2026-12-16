@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 75)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 76)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -270,7 +270,7 @@ Read the release notes first: some versions also ask for `systemctl restart audi
 | `10-process-tree.rules` | `execve`/`execveat` |
 | `11-fork-tracking.rules` | fork/clone for Laurel's process tree (dropped by Laurel) |
 | `12-process-end.rules` | process end (`exit_group`, EventID 5; exit status, link to the exec event) |
-| `20-execution-evasion.rules` | memfd, kernel modules, ptrace, bpf, audit tampering |
+| `20-execution-evasion.rules` | memfd, kernel modules, ptrace (attach; writes into another process), bpf, audit tampering |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs, namespaces, mounts, raw devices, kill |
 | `26-evasion-extended.rules` | root CA store, sysctl and journald config, shell history, doas |
 | `27-process-tamper.rules` | `/proc/PID/mem` opened for writing, writes to a running executable (input of EventID 25) |

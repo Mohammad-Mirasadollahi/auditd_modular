@@ -74,8 +74,9 @@ connection. The original records stay unchanged next to `EVENT`.
 | 4 | AuditServiceStateChange | a service of the audit pipeline started or stopped | 4 Sysmon service state changed |
 | 5 | ProcessTerminate | a process ended: by calling `exit_group` (normal exit, exit status in the event) or by a signal (killed; reported by the process watcher, signal in the event) | 5 Process terminated; see "Differences" |
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
+| 8 | ProcessInjection | a process wrote into another process with `ptrace`: a word of its memory or code (`PTRACE_POKETEXT`, `PTRACE_POKEDATA`), or its registers (`PTRACE_POKEUSER`, `PTRACE_SETREGS`, `PTRACE_SETFPREGS`, `PTRACE_SETREGSET`); the request, target and address are in `EVENT.Injection` | 8 CreateRemoteThread; see "Differences" |
 | 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
-| 10 | ProcessAccess | a process accessed another process (`ptrace`, `process_vm_readv/writev`) | 10 ProcessAccess |
+| 10 | ProcessAccess | a process took control of another (`ptrace` attach: `PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`) or read or wrote its memory (`process_vm_readv/writev`) | 10 ProcessAccess |
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
@@ -163,7 +164,8 @@ Laurel translates it) decides:
 | `sendto`, `sendmsg`, `sendmmsg` | 3 with key `tactic_c2_network_out`, else 0 |
 | `socketcall` | 3 with key `tactic_c2_network_out`, 125 with key `tactic_c2_network_bind`, else 0 |
 | `init_module`, `finit_module` | 6 |
-| `ptrace`, `process_vm_readv`, `process_vm_writev` | 10 |
+| `ptrace` | 8 with key `tactic_evasion_inject_write`, else 10 |
+| `process_vm_readv`, `process_vm_writev` | 10 |
 | `creat`, `mkdir`, `mkdirat` | 11 |
 | `open`, `openat`, `openat2` | by flags, see below |
 | `mknod`, `mknodat` | 17 if the file type in the mode is FIFO, else 108 |
@@ -203,6 +205,14 @@ Laurel translates it) decides:
    watch of the config file, docs/config.md section 22, also gets 11 here).
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
+
+**After step 2: ptrace injection.** An event whose rule key is `tactic_evasion_inject_write` (module 20: `ptrace`
+requests that write into the tracee) has EventID 8 and DET-089 from step 2, and gets `EVENT.Injection` = `{"Request":
+"PTRACE_POKEDATA", "TargetProcessId": N, "Address": "0x..."}` from the arguments of `ptrace(request, pid, addr,
+data)` (Laurel's `SYSCALL.ARGV`): the request by name (its number in hex for one the rules do not name), the target
+pid, and the address written (`POKETEXT`/`POKEDATA`: in the target's memory; `POKEUSER`: an offset in its USER area,
+which holds the registers; `SETREGSET`: the register set; `null` for `SETREGS` and `SETFPREGS`). Failed requests are
+recorded too (`SYSCALL.success`). In the reference path only; `--classify` answers 8 without the object.
 
 **After step 2: process tampering.** An event whose rule key is `tactic_evasion_proc_mem` (module 27: a file under
 `/proc` opened for writing) becomes EventID 25 with DET-084 when its `PATH` item (decoded, joined with `CWD.cwd` when
@@ -258,6 +268,7 @@ only the matching one is listed.
 | `tactic_evasion_fileless` | DET-003, DET-067 | `memfd_create` → DET-003; `open`/`openat` → DET-067 |
 | `tactic_persistence_rootkit` | DET-004 | |
 | `tactic_evasion_injection` | DET-005 | |
+| `tactic_evasion_inject_write` | DET-089 | |
 | `tactic_evasion_ebpf` | DET-006 | |
 | `tactic_evasion_tamper` | DET-007, DET-078 | |
 | `tactic_evasion_mem_access` | DET-008 | |
@@ -359,6 +370,15 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
 - **22** is written when the answer arrives (or 3 s pass without one), one record per query: a lookup of a name
   usually sends two (`A` and `AAAA`). Sysmon 22 comes from the Windows DNS client; Linux has no system resolver
   service that every program uses, so the watcher reads the packets (below). DNS over TCP, TLS or HTTPS is not seen.
+- **8:** Sysmon 8 records a thread created in another process (`CreateRemoteThread`). Linux has no call that
+  starts a thread in another process: a debugger-style injector attaches with `ptrace`, writes code into the
+  target (`PTRACE_POKETEXT`) and points its registers at it (`PTRACE_SETREGS`), and the target itself then runs
+  the code, or calls `clone` to start a thread ([ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html);
+  [T1055.008](https://attack.mitre.org/techniques/T1055/008/)). 8 is that write. The attach is 10 (DET-005); writes
+  through `/proc/PID/mem` are 25 (DET-084) and through `process_vm_writev` 10 (DET-008).
+- **10** for `ptrace` is the request that gives control of another process (`PTRACE_ATTACH`, `PTRACE_SEIZE`,
+  `PTRACE_TRACEME`), the Linux counterpart of opening a process handle; the requests a tracer makes after it (read
+  registers or memory, continue, step) are not recorded.
 - **6:** a Linux kernel module plays the role of a Windows driver; Sysmon's hash/signature fields are not present.
 - **11** includes writes to existing files and new directories, because file watches (`-p wa`) fire on any write
   open. Sysmon 11 is "created or overwritten".

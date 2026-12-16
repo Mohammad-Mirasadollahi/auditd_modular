@@ -14,8 +14,9 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 4 Sysmon service state changed | 4 | the audit pipeline's own services |
 | 5 Process terminated | 5 | normal exit (`exit_group`) and killed by a signal (process watcher) |
 | 6 Driver loaded | 6 | kernel module loaded; no hash or signature fields |
+| 8 CreateRemoteThread | 8 | Linux cannot start a thread in another process: `ptrace` requests that write into one (code or memory: `PTRACE_POKETEXT`/`POKEDATA`; registers: `PTRACE_POKEUSER`, `SETREGS`, `SETFPREGS`, `SETREGSET`), with the request, target pid and address ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 9 RawAccessRead | 9 | raw disk device opened for reading |
-| 10 ProcessAccess | 10 | `ptrace`, `process_vm_readv`/`process_vm_writev` |
+| 10 ProcessAccess | 10 | `ptrace` attach (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`), `process_vm_readv`/`process_vm_writev` |
 | 11 FileCreate | 11 | file created or opened for writing |
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
@@ -38,10 +39,9 @@ the measurements, sources and lab tests every detection needs (detection-registr
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | 8 CreateRemoteThread | code injection is seen only as `ptrace` (10) | mark `ptrace` requests that write code or registers (`PTRACE_POKETEXT`, `PTRACE_SETREGS`) as injection | the request is the syscall's first argument |
-| 2 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
-| 3 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
-| 4 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
+| 1 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
+| 2 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
+| 3 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
 
 ## Left to other tools
 

@@ -108,6 +108,9 @@ for r in table("| Syscall | EventID |"):
         v = "key"
         for sc in ticks(r[0]):
             doc_by_key[sc] = {k: int(n) for n, k in re.findall(r"(\d+) with key `([^`]+)`", r[1])}
+            other = re.search(r"else (\d+)$", r[1])  # "else 0" is the default of the code: written only when not 0
+            if other and other.group(1) != "0":
+                doc_by_key[sc]["*"] = int(other.group(1))
     else:
         v = next((k for p, k in SPECIAL.items() if r[1].startswith(p)), None) or int(r[1])
     for sc in ticks(r[0]):
@@ -172,6 +175,9 @@ cases = [
     ("mknodat FIFO → 17", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x11a4", "0x0"])[0], 17),
     ("mknodat block device → 108", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x61a4", "0x0"])[0], 108),
     ("exit_group → 5, DET-079", C((), "exit_group", "process_end", ["0x7", "0x0", "0x0", "0x0"]), (5, ["DET-079"], [])),
+    ("ptrace POKEDATA with write key → 8, DET-089", C((), "ptrace", "tactic_evasion_inject_write", ["0x5", "0x3039", "0x1000", "0x0"]), (8, ["DET-089"], ["T1055.008"])),
+    ("ptrace ATTACH → 10, DET-005", C((), "ptrace", "tactic_evasion_injection", ["0x10", "0x3039", "0x0", "0x0"]), (10, ["DET-005"], ["T1055.008"])),
+    ("ptrace with another rule's key → 10", C((), "ptrace", "my_rule", ["0x18", "0x3039", "0x0", "0x0"]), (10, [], [])),
     ("sendto with network key → 3", C((), "sendto", "tactic_c2_network_out", ["0x3"] * 4), (3, ["DET-029"], ["T1071"])),
     ("sendto other key → 0", C((), "sendto", None, ["0x3"] * 4)[0], 0),
     ("32-bit socketcall bind → 125", C((), "socketcall", "tactic_c2_network_bind", ["0x2"] * 4)[0], 125),

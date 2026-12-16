@@ -1,5 +1,5 @@
 ## 20-execution-evasion.rules — fileless, kernel modules, ptrace, eBPF, audit tampering
-## Registry: DET-003..DET-007.
+## Registry: DET-003..DET-007, DET-089.
 
 # DET-003 Fileless execution in RAM — T1620 https://attack.mitre.org/techniques/T1620/
 # memfd_create(2) https://man7.org/linux/man-pages/man2/memfd_create.2.html
@@ -10,9 +10,27 @@
 # delete_module(2) https://man7.org/linux/man-pages/man2/delete_module.2.html
 -a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k tactic_persistence_rootkit
 
-# DET-005 ptrace injection — T1055.008 https://attack.mitre.org/techniques/T1055/008/
+# DET-005 ptrace: a process takes control of another — T1055.008 https://attack.mitre.org/techniques/T1055/008/
 # ptrace(2) https://man7.org/linux/man-pages/man2/ptrace.2.html
--a always,exit -F arch=b64 -S ptrace -k tactic_evasion_injection
+# Requests (first argument; values from include/uapi/linux/ptrace.h
+# https://github.com/torvalds/linux/blob/master/include/uapi/linux/ptrace.h): PTRACE_TRACEME 0, PTRACE_ATTACH 16,
+# PTRACE_SEIZE 0x4206. The other requests of a tracer (read registers or memory, continue, step, syscall stops)
+# are not recorded: they follow the attach, which is, and a debugger or strace makes one per stop (lab: 658 records
+# for one "strace ls", 2 of them the attach).
+-a always,exit -F arch=b64 -S ptrace -F a0=0 -k tactic_evasion_injection
+-a always,exit -F arch=b64 -S ptrace -F a0=16 -k tactic_evasion_injection
+-a always,exit -F arch=b64 -S ptrace -F a0=0x4206 -k tactic_evasion_injection
+
+# DET-089 ptrace: code or registers of another process written (Sysmon 8 CreateRemoteThread on Linux) —
+# T1055.008 https://attack.mitre.org/techniques/T1055/008/ ("PTRACE_POKETEXT", "PTRACE_SETREGS")
+# ptrace(2): PTRACE_POKETEXT 4 / PTRACE_POKEDATA 5 (a word into the tracee's memory), PTRACE_POKEUSER 6 (a word of
+# its USER area: registers), PTRACE_SETREGS 13, PTRACE_SETFPREGS 15, PTRACE_SETREGSET 0x4205 (its registers)
+-a always,exit -F arch=b64 -S ptrace -F a0=4 -k tactic_evasion_inject_write
+-a always,exit -F arch=b64 -S ptrace -F a0=5 -k tactic_evasion_inject_write
+-a always,exit -F arch=b64 -S ptrace -F a0=6 -k tactic_evasion_inject_write
+-a always,exit -F arch=b64 -S ptrace -F a0=13 -k tactic_evasion_inject_write
+-a always,exit -F arch=b64 -S ptrace -F a0=15 -k tactic_evasion_inject_write
+-a always,exit -F arch=b64 -S ptrace -F a0=0x4205 -k tactic_evasion_inject_write
 
 # DET-006 eBPF program load — T1205.002 (partial) https://attack.mitre.org/techniques/T1205/002/
 # bpf(2) https://man7.org/linux/man-pages/man2/bpf.2.html
