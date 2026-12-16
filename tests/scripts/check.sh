@@ -29,16 +29,19 @@ run() {
 }
 
 echo "== syntax"
-for f in scripts/*.sh tests/acceptance/run.sh tests/enrich/compare.sh tests/scripts/check.sh; do
+for f in scripts/*.sh scripts/deploy/*.sh tests/acceptance/run.sh tests/acceptance/lib.sh tests/acceptance/cases/*.sh \
+         tests/enrich/compare.sh tests/scripts/check.sh; do
   dash -n "$f" 2>"$T/err"; res $? "dash -n $f"
   bash -n "$f" 2>"$T/err"; res $? "bash -n $f"
 done
 # constructs dash does not have (comments and awk/python text aside: only lines that start with code)
-bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *\(|\$\x27|<<<|echo -e |set -o pipefail)' scripts/*.sh tests/acceptance/run.sh \
+bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *\(|\$\x27|<<<|echo -e |set -o pipefail)' scripts/*.sh scripts/deploy/*.sh \
+      tests/acceptance/run.sh tests/acceptance/lib.sh tests/acceptance/cases/*.sh \
       | grep -v 'awk\|python' || true)
 [ -z "$bad" ]; res $? "no bash-only constructs in the scripts${bad:+: $bad}"
 # text that a wrong encoding broke
-bad=$(grep -lE $(printf '\303\242\342\202\254') scripts/*.sh tests/acceptance/run.sh README.md docs/*.md 2>/dev/null || true)
+bad=$(grep -lE $(printf '\303\242\342\202\254') scripts/*.sh scripts/deploy/*.sh tests/acceptance/run.sh \
+      tests/acceptance/lib.sh tests/acceptance/cases/*.sh README.md docs/*.md 2>/dev/null || true)
 [ -z "$bad" ]; res $? "no broken UTF-8 (mojibake)${bad:+: $bad}"
 
 echo "== options: unknown ones are refused before anything is done"
@@ -74,7 +77,7 @@ for sc in chown32 fchown32 lchown32 truncate64 ftruncate64; do
 done
 
 echo "== acceptance runner"
-n=$(grep -c '^t[0-9]*()' tests/acceptance/run.sh)
+n=$(cat tests/acceptance/cases/*.sh | grep -c '^t[0-9]*()')
 grep -q "seq 1 $n)" README.md; res $? "README runs all $n acceptance tests (seq 1 $n)"
 grep -q '^\[ "$FAIL" -eq 0 \]' tests/acceptance/run.sh; res $? "run.sh exits non-zero when a test failed"
 

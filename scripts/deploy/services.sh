@@ -1,0 +1,96 @@
+# shellcheck shell=sh
+# Integrity check, enricher, config file, capacity monitor, process watcher, DNS watcher.
+# Part of scripts/deploy.sh, sourced by it: uses and sets its variables; not run on its own.
+if [ "$DO_INTEG" -eq 1 ]; then
+  echo "== Integrity check (DET-078)"
+  for pair in "scripts/integrity.sh:/usr/local/sbin/auditd-modular-integrity:0700" \
+              "auditd/systemd/auditd-modular-integrity.service:/etc/systemd/system/auditd-modular-integrity.service:0644" \
+              "auditd/systemd/auditd-modular-integrity.timer:/etc/systemd/system/auditd-modular-integrity.timer:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run install -d -m 0700 /var/lib/auditd-modular   # before --host-rules: the generator watches the baseline here
+  run systemctl daemon-reload
+  # Started after the baseline is written (below): a timer started now would run once at once, without a baseline
+  run systemctl enable auditd-modular-integrity.timer
+fi
+
+if [ "$DO_ENRICH" -eq 1 ]; then
+  echo "== Command-line enricher (auditd-modular-enrich)"
+  id _laurel >/dev/null 2>&1 || echo "WARNING: user _laurel not found (create it as in README, Laurel step)"
+  for pair in "rust/target/release/auditd-modular-enrich:/usr/local/sbin/auditd-modular-enrich:0755" \
+              "auditd/systemd/auditd-modular-enrich.service:/etc/systemd/system/auditd-modular-enrich.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-enrich.service
+  run systemctl restart auditd-modular-enrich.service
+fi
+
+if [ "$DO_CFG" -eq 1 ]; then config_step && watch_step || true; fi
+
+if [ -n "$CEILING" ]; then
+  echo "== Ceiling of this host: $CEILING events/s (/etc/auditd-modular/capacity.conf)"
+  f=/etc/auditd-modular/capacity.conf
+  [ -f "$f" ] && run cp -p "$f" "$BACKUP/"
+  if [ "$APPLY" -eq 1 ]; then
+    mkdir -p /etc/auditd-modular
+    old=$(grep -vE '^\s*ceiling\s*=' "$f" 2>/dev/null || true)
+    { [ -n "$old" ] && echo "$old" || echo "# auditd-modular-capacity: warn_pct, queue_pct and window can be set here too"
+      echo "ceiling = $CEILING"; } > "$f.tmp" && chmod 0644 "$f.tmp" && mv "$f.tmp" "$f"
+  else echo "DRY-RUN: write ceiling = $CEILING to $f"; fi
+fi
+
+if [ "$DO_CAP" -eq 1 ]; then
+  echo "== Capacity monitor (auditd-modular-capacity)"
+  for pair in "rust/target/release/auditd-modular-capacity:/usr/local/sbin/auditd-modular-capacity:0755" \
+              "auditd/systemd/auditd-modular-capacity.service:/etc/systemd/system/auditd-modular-capacity.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  [ -f /etc/auditd-modular/capacity.conf ] || [ -n "$CEILING" ] || \
+    echo "NOTE: no ceiling set; measure it (tests/perf/stress.py --capacity) and run deploy.sh --ceiling N --apply"
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-capacity.service
+  run systemctl restart auditd-modular-capacity.service
+fi
+
+if [ "$DO_PW" -eq 1 ]; then
+  echo "== Process watcher (auditd-modular-procwatch)"
+  for pair in "rust/target/release/auditd-modular-procwatch:/usr/local/sbin/auditd-modular-procwatch:0755" \
+              "auditd/systemd/auditd-modular-procwatch.service:/etc/systemd/system/auditd-modular-procwatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-procwatch.service
+  run systemctl restart auditd-modular-procwatch.service
+fi
+
+if [ "$DO_DNS" -eq 1 ]; then
+  echo "== DNS watcher (auditd-modular-dnswatch)"
+  for pair in "rust/target/release/auditd-modular-dnswatch:/usr/local/sbin/auditd-modular-dnswatch:0755" \
+              "auditd/systemd/auditd-modular-dnswatch.service:/etc/systemd/system/auditd-modular-dnswatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-dnswatch.service
+  run systemctl restart auditd-modular-dnswatch.service
+fi

@@ -299,7 +299,7 @@ key to its detection, MITRE technique and sources.
 | `laurel/config.toml` | Laurel enrichment, labels and filters (Laurel v0.8.2) |
 | `auditd/` | auditd plugin file for Laurel and the `auditd.conf` keys to set |
 | `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
-| `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` |
+| `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` (its steps are in `scripts/deploy/`) |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich/` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
@@ -315,7 +315,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |
 | `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |
 | `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
-| `tests/acceptance/run.sh` | Non-destructive acceptance tests |
+| `tests/acceptance/run.sh` | Non-destructive acceptance tests (helpers in `lib.sh`, the tests by topic in `cases/`) |
 | `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)) |
 | `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |

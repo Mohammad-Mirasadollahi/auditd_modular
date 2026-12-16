@@ -1,0 +1,38 @@
+# shellcheck shell=sh
+# Helpers: the log lines since the run's start, and check (a key and a pattern in a new line).
+# Sourced by tests/acceptance/run.sh (uses its helpers and counters); not run on its own.
+# Laurel rotates audit.log (audit.log -> audit.log.1 -> ...); a long run crosses rotations (found in the lab)
+# Laurel's log is in RAM and rotates at 16 MB (docs/design.md, "Log storage"): a run crosses several rotations.
+# Lines since the start: the rest of the start file (now audit.log.N), then audit.log.(N-1) ... audit.log.
+new_lines() { sleep 3
+  n=0; while [ -f "$(gen $n)" ] && [ "$(stat -c %i "$(gen $n)")" != "$start_ino" ]; do n=$((n + 1)); done
+  if [ ! -f "$(gen $n)" ]; then
+    echo "WARN  the start file was rotated away; checking the files left" >&2
+    n=$((n - 1)); while [ $n -ge 0 ]; do cat "$(gen $n)"; n=$((n - 1)); done; return
+  fi
+  tail -n +"$((start_line + 1))" "$(gen $n)"; n=$((n - 1))
+  while [ $n -ge 0 ]; do cat "$(gen $n)"; n=$((n - 1)); done; }
+gen() { if [ "$1" -eq 0 ]; then echo "$LOG"; else echo "$LOG.$1"; fi; }
+
+# check <test-id> <det-id> <key> <pattern>: pass if a new line contains both key and pattern.
+# Patterns are passed to grep through files (-f), so the audited grep command line does not contain
+# them and cannot match itself; grep's own events are also excluded.
+check() {
+  t=$1; det=$2; key=$3; pat=$4
+  kf=$(mktemp); pf=$(mktemp)
+  printf '"%s"\n' "$key" > "$kf"; printf '%s\n' "$pat" > "$pf"
+  # up to 5 tries (new_lines waits 3 s each): after a HUP Laurel reloads its state before it writes again, which took
+  # 6 s on the lab after a heavy load (the events were late, not lost)
+  i=0; out=""
+  while [ -z "$out" ] && [ $i -lt 5 ]; do
+    out=$(new_lines | grep -F -f "$kf" | grep -F -f "$pf" | grep -vF '"comm":"grep"'); i=$((i + 1))
+  done
+  rm -f "$kf" "$pf"
+  if [ -n "$out" ]; then
+    echo "PASS  #$t $det key=$key"
+    # Append: a test may check several keys/patterns; overwriting lost earlier samples
+    echo "$out" >> "$CAP/$det-test$t.json"; PASS=$((PASS + 1))
+  else
+    echo "FAIL  #$t $det key=$key pattern=$pat"; FAIL=$((FAIL + 1))
+  fi
+}
