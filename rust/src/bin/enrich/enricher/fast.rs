@@ -25,6 +25,7 @@ pub(super) struct Re {
     pidnum: Regex,
     ppidnum: Regex,
     comm: Regex,
+    web: Regex,
 }
 
 impl Re {
@@ -47,6 +48,7 @@ impl Re {
             pidnum: r(r#""pid":(\d+)"#),
             ppidnum: r(r#""ppid":(\d+)"#),
             comm: r(r#""comm":("(?:[^"\\]|\\.)*")"#),
+            web: r(crate::web_exec::HINT),
         }
     }
 }
@@ -201,6 +203,10 @@ impl Enricher {
         if (ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,") && key_is(DROP_KEY)) || key_is(PROC_MEM_KEY)
             || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY) || ev_frag.starts_with(b",\"EVENT\":{\"EventID\":6,")
         {
+            return Res::Slow;
+        }
+        // a program started by a web user or by something a web server started (DET-091): decided on the parsed event
+        if ev_frag.starts_with(b",\"EVENT\":{\"EventID\":1,") && re.web.is_match(ln) {
             return Res::Slow;
         }
         let eid = String::from_utf8_lossy(m.get(1).unwrap().as_bytes()).into_owned();

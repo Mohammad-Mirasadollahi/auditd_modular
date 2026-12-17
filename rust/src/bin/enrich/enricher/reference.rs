@@ -8,6 +8,7 @@ use crate::module_load::module_event;
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
 use crate::procfs::{comm_check, event_time, is_recent};
 use crate::tamper::tamper_event;
+use crate::web_exec::{web_exec, WEB_EXEC_DET};
 use super::{Enricher, Lazy};
 
 impl Enricher {
@@ -38,6 +39,15 @@ impl Enricher {
                     f.insert("Path".into(), Value::from(path));
                     f.insert("Type".into(), Value::from(kind));
                     extra = Some(("File", f));
+                }
+            }
+            // a program started by a web service: one more DET on the ProcessCreate event (any key)
+            if c.0 == 1 && web_exec(ev) && !c.1.iter().any(|d| d == WEB_EXEC_DET) {
+                c.1.push(WEB_EXEC_DET.to_string());
+                for m in self.t.det_mitre.get(WEB_EXEC_DET).cloned().unwrap_or_default() {
+                    if !c.2.contains(&m) {
+                        c.2.push(m);
+                    }
                 }
             }
             let mut evo = self.t.event_object(c.0, &c.1, &c.2);

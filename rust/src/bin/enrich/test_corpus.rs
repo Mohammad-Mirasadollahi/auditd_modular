@@ -49,6 +49,13 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
         open.replace("{\"ID\":\"100.000:3\",", "{").replace("]}", "],\"ID\":\"100.000:3\"}"),
         open.replacen("{", "{ ", 1),
         format!(" {}", open),
+        // DET-091: a web user, a labelled process, a labelled server's own start, and a web user's open (not EventID 1)
+        child.replace("\"UID\":\"root\"", "\"UID\":\"www-data\""),
+        child.replace("\"AUID\":\"u\"", "\"AUID\":\"www-data\""),
+        child.replace("\"UID\":\"root\"", "\"UID\":\"root\",\"LABELS\":[\"remote_ssh\",\"web_server\"]"),
+        child.replace("\"UID\":\"root\"", "\"UID\":\"root\",\"LABELS\":[\"web_server\"]").replace("/usr/bin/bash", "/usr/sbin/nginx"),
+        child.replace("\"key\":\"tactic_execution\"", "\"key\":\"tactic_execution_tmp\"").replace("\"UID\":\"root\"", "\"UID\":\"nginx\""),
+        open.replace("\"uid\":0", "\"uid\":33,\"UID\":\"www-data\""),
     ];
     // the same lines once more: the second time every reference is in the cache
     v.extend(v.clone());

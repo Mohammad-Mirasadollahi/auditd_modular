@@ -257,6 +257,14 @@ refused with `ETXTBSY`) becomes EventID 25 with DET-085 and `EVENT.Tamper` = `{"
 ...}`, whatever step 2 gave it (11 for `open`, 102 for `truncate`). Nothing is read from disk. In the reference path
 only, like the next one; `--classify` answers what step 2 gives.
 
+**After step 2: programs started by a web service.** An EventID 1 event (whatever its key) gets DET-091 and T1505.003
+added when `SYSCALL.UID` (the real user) is `www-data`, `nginx`, `apache`, `httpd`, `wwwrun`, `caddy` or `lighttpd`, or
+`SYSCALL.LABELS` holds `web_server` (Laurel's label for nginx, Apache, lighttpd, Caddy and php-fpm, passed to every
+process they start; `laurel/config.toml`) and the program is not a web server itself (`nginx`, `apache2`, `httpd`,
+`lighttpd`, `caddy`, `php-fpm*`: Laurel labels a process when it first sees it, so the server's own start carries the
+label). The `auid` is not looked at: for everything a service starts it is unset. The event keeps its other DETs
+(DET-001). The fast path leaves such a line to the reference path (a cheap pattern on the line).
+
 **After step 2: executable files.** An event that step 2 gives EventID 11 and whose rule key is
 `tactic_exec_file_drop` (module 36: files created under `/tmp`, `/var/tmp` and `/dev/shm`; the kernel matches the
 directory, so a path through a symlink counts too) is looked at once more by the enricher. It takes the last `PATH`

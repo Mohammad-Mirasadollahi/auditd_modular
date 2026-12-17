@@ -39,7 +39,7 @@
 //!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
 //! Modules: cli (options), follower (input), enricher (fast and reference path), tables (EventID classification),
-//!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), json (writing and checking JSON),
+//!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), json (writing and checking JSON),
 //!          filter (config file at run time), modes (one-shot modes), output (rotated log, state files, alerts),
 //!          fastmap (hasher).
 //!
@@ -62,6 +62,7 @@ mod output;
 mod procfs;
 mod tables;
 mod tamper;
+mod web_exec;
 #[cfg(test)]
 mod test_corpus;
 

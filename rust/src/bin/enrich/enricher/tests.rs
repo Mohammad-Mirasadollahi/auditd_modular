@@ -69,3 +69,26 @@ fn enrichment_adds_parent_command_line() {
     let o: Value = serde_json::from_slice(&fast_line(&mut en, ln)).unwrap();
     assert!(o["SYSCALL"]["PPID"].get("ARGV").is_none());
 }
+
+#[test]
+fn web_service_exec_gets_det_091() {
+    let mut en = Enricher::new(1000, 64, 0.0);
+    let c = corpus();
+    let n = c.len();
+    // the last lines of the corpus: web user, user in AUID only, label, server's own start, nginx with another key, open
+    let det = |ln: &Vec<u8>, en: &mut Enricher| -> (Value, Value) {
+        let o: Value = serde_json::from_slice(&fast_line(en, ln)).unwrap();
+        (o["EVENT"]["DET"].clone(), o["EVENT"]["MITRE"].clone())
+    };
+    let tail: Vec<&Vec<u8>> = c[n - 15..].iter().filter(|l| memfind(l, b"web_server").is_some() || memfind(l, b"www-data").is_some() || memfind(l, b"\"nginx\"").is_some()).collect();
+    assert!(tail.len() >= 6, "{}", tail.len());
+    let mut got = Vec::new();
+    for l in tail {
+        let (d, m) = det(l, &mut en);
+        got.push((d.to_string().contains("DET-091"), m.to_string().contains("T1505.003")));
+    }
+    // www-data UID, AUID only, label with sh, nginx exe (no), nginx user, open by www-data (no: not EventID 1)
+    assert!(got.iter().any(|g| g.0 && g.1));
+    assert!(got.iter().any(|g| !g.0 && !g.1));
+    assert!(got.iter().all(|g| g.0 == g.1));
+}
