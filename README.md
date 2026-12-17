@@ -260,6 +260,27 @@ sh scripts/deploy.sh --all --apply
 
 Read the release notes first: some versions also ask for `systemctl restart auditd`.
 
+## Which logs to send to the SIEM
+
+With `deploy.sh --all` (the enricher installed), **send one file: `/var/log/auditd-modular/audit.log`**, one JSON event
+per line. Every other log of the host is either a copy of it or its input.
+
+| Log | Send? | Why |
+| :--- | :--- | :--- |
+| `/var/log/auditd-modular/audit.log` | **Yes** | The final log: every detection with its `EVENT` (EventID, `DET`, `MITRE`), parent command lines, and this project's own status events (EventID 140 integrity check, 141 capacity monitor, 142 process and DNS watchers, 143 enricher). Alert on `ALERT` in EventIDs 140-143. |
+| `/var/log/auditd-modular/audit.log.1` ... `.9` | No | Rotated copies of the same file (10 x 50 MB). Let the agent follow the file through rotation (rename), and keep it from reading the old files again. |
+| `/var/log/auditd-modular/capacity.log` | No | The same warnings are in the main log as EventID 141 (and in the journal). |
+| `/var/log/laurel/audit.log` | No | The enricher's input, the same events without `EVENT` and parent command lines. In RAM by default (tmpfs). Send it only on a host without the enricher. |
+| `/var/log/audit/audit.log` | No | auditd's raw log: off by default (`write_logs = no`). The same events unparsed. |
+
+Notes:
+- Forward in near real time: root can delete local logs, so a detection counts only once the event has left the host.
+- Give the SIEM agent read access to `/var/log/auditd-modular` if it does not run as root ([docs/operations.md](docs/operations.md)).
+- Without the enricher, send `/var/log/laurel/audit.log` instead (and the integrity and capacity messages come in it as `USER` records).
+- Also alert on **no events at all** from a host for several minutes (EventID 140 `OK` arrives every 15 minutes): a silent host is a finding.
+- The integrity check also writes to syslog (tag `auditd-modular-integrity`), in case auditd itself is down; collect syslog or
+  the journal of the units `auditd`, `auditd-modular-enrich` as well if you want that second path.
+
 ## Rule modules
 
 | File | Covers |
