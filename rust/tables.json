@@ -14,6 +14,7 @@
   "11": "FileCreate",
   "16": "AuditConfigChange",
   "17": "PipeCreated",
+  "18": "PipeConnected",
   "22": "DnsQuery",
   "25": "ProcessTampering",
   "26": "FileDeleteDetected",
@@ -333,6 +334,9 @@
   "tactic_cred_raw_disk": 9,
   "tactic_cred_raw_mem": 127
  },
+ "open_keys": {
+  "tactic_execution_pipe_open": 18
+ },
  "by_key": {
   "socket": {
    "tactic_privesc_exploit": 116,
@@ -394,6 +398,9 @@
   ],
   "tactic_execution_pipe": [
    "DET-010"
+  ],
+  "tactic_execution_pipe_open": [
+   "DET-090"
   ],
   "tactic_privesc_namespace": [
    "DET-011",
@@ -970,6 +977,9 @@
   "DET-088": [],
   "DET-089": [
    "T1055.008"
+  ],
+  "DET-090": [
+   "T1559"
   ]
  }
 }

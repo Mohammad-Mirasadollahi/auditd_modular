@@ -20,6 +20,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 11 FileCreate | 11 | file created or opened for writing |
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
+| 18 Pipe connected | 18 | every open of a named pipe (FIFO), by its reader or its writer (DET-090); anonymous pipes reopened through `/dev/fd` are left out in the kernel |
 | 22 DNS query | 22 | DNS watcher: every query sent over UDP port 53 with the name, type, answer and the process that sent it; not DNS over TCP, TLS or HTTPS ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) |
 | 25 ProcessTampering | 25 | `/proc/PID/mem` opened for writing (another process or itself), writes to a running executable refused with `ETXTBSY`, and (process watcher, every 5 s) a process whose program file was deleted or replaced by `rename`, or that runs from a memfd ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
@@ -39,9 +40,8 @@ the measurements, sources and lab tests every detection needs (detection-registr
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | 18 Pipe connected | only FIFO creation is recorded | opens of FIFOs in shared directories | volume |
-| 2 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
-| 3 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
+| 1 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
+| 2 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
 
 ## Left to other tools
 

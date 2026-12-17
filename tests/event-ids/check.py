@@ -119,6 +119,8 @@ check("Step 2 syscalls", doc_sc, E.SYSCALL_IDS)
 check("EventID by key", doc_by_key, E.BY_KEY)
 check("read-only open keys", {k: int(n) for k, n in re.findall(r"key `(tactic_cred_raw_\w+)` → (\d+)", DOC.split(
     "Flags that cannot be read")[0].split("by their flags")[1])}, E.READ_KEYS)
+check("open keys (any flags)", {k: int(n) for k, n in re.findall(r"key `(\w+)` → (\d+), whatever the flags", DOC)},
+      E.T["open_keys"])
 
 # DET by key
 doc_keys, doc_by = {}, {}
@@ -172,6 +174,9 @@ cases = [
     ("openat2 raw mem → 127", C((), "openat2", "tactic_cred_raw_mem", ["0x0", "0x0", "0x0", "0x0"])[0], 127),
     ("openat2 other key → 11", C((), "openat2", "tactic_persistence_cron", ["0x0"] * 4)[0], 11),
     ("openat unreadable flags → 0", C((), "openat", "x", ["0x0", "0x0"])[0], 0),
+    ("openat FIFO read with pipe key → 18, DET-090", C((), "openat", "tactic_execution_pipe_open", ["0xffffff9c", "0x0", "0x0", "0x0"]), (18, ["DET-090"], ["T1559"])),
+    ("open FIFO written with pipe key → 18", C((), "open", "tactic_execution_pipe_open", ["0x0", "0x241", "0x1b6", "0x0"])[0], 18),
+    ("openat2 with pipe key → 18", C((), "openat2", "tactic_execution_pipe_open", ["0x0"] * 4)[0], 18),
     ("mknodat FIFO → 17", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x11a4", "0x0"])[0], 17),
     ("mknodat block device → 108", C((), "mknodat", "tactic_execution_pipe", ["0x0", "0x0", "0x61a4", "0x0"])[0], 108),
     ("exit_group → 5, DET-079", C((), "exit_group", "process_end", ["0x7", "0x0", "0x0", "0x0"]), (5, ["DET-079"], [])),

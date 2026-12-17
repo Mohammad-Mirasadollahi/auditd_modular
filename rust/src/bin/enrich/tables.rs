@@ -30,6 +30,7 @@ pub(crate) struct Tables {
     pub(crate) open_flags_arg: FastMap<String, usize>,
     pub(crate) mknod_mode_arg: FastMap<String, usize>,
     read_keys: FastMap<String, i64>,
+    open_keys: FastMap<String, i64>,
     by_key: FastMap<String, FastMap<String, i64>>,
     key_dets: FastMap<String, Vec<String>>,
     key_det_by_syscall: FastMap<String, FastMap<String, Vec<String>>>,
@@ -71,6 +72,7 @@ pub(crate) fn load_tables() -> Tables {
         open_flags_arg: int_map("open_flags_arg").into_iter().map(|(k, v)| (k, v as usize)).collect(),
         mknod_mode_arg: int_map("mknod_mode_arg").into_iter().map(|(k, v)| (k, v as usize)).collect(),
         read_keys: int_map("read_keys"),
+        open_keys: int_map("open_keys"),
         by_key: obj("by_key").into_iter().map(|(k, v)| {
             (k, v.as_object().unwrap().iter().map(|(a, b)| (a.clone(), b.as_i64().unwrap())).collect())
         }).collect(),
@@ -118,6 +120,8 @@ impl Tables {
                 let arg = |n: usize| hex_arg(args.and_then(|a| a.get(n)));
                 let n = match self.syscall_ids.get(name).cloned().unwrap_or(Kind::Id(0)) {
                     Kind::Id(n) => n,
+                    // a key of open_keys decides whatever the flags (a FIFO is opened for reading or writing)
+                    Kind::Open if key.map_or(false, |k| self.open_keys.contains_key(k)) => self.open_keys[key.unwrap()],
                     Kind::Open => {
                         if name == "openat2" {
                             key.and_then(|k| self.read_keys.get(k).copied()).unwrap_or(11)
@@ -257,5 +261,18 @@ mod tests {
         }
         let c = t.classify(&[], None, None, None, Some("x"), Some("u"));
         assert!(c.0 >= 0);
+    }
+
+    #[test]
+    fn pipe_open_key_ignores_flags() {
+        let t = load_tables();
+        let a = |f: &str| vec![Value::from("0xffffff9c"), Value::from("0x0"), Value::from(f), Value::from("0x0")];
+        for f in ["0x0", "0x1", "0x241", "0x800"] {   // read, write, write+create+trunc, non-blocking read
+            assert_eq!(t.classify(&[], Some("openat"), Some("tactic_execution_pipe_open"), Some(&a(f)[..]), None, None).0, 18, "{}", f);
+        }
+        assert_eq!(t.classify(&[], Some("openat2"), Some("tactic_execution_pipe_open"), Some(&a("0x0")[..]), None, None).0, 18);
+        // other keys keep the flag rules
+        assert_eq!(t.classify(&[], Some("openat"), Some("x"), Some(&a("0x0")[..]), None, None).0, 106);
+        assert_eq!(t.classify(&[], Some("openat"), Some("x"), Some(&a("0x241")[..]), None, None).0, 11);
     }
 }

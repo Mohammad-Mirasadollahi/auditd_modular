@@ -80,6 +80,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
+| 18 | PipeConnected | a named pipe (FIFO) was opened, by its reader or its writer; the pipe is `PATH.name`, the open flags `SYSCALL.ARGV` | 18 PipeEvent (Pipe Connected); see "Differences" |
 | 22 | DnsQuery | a process sent a DNS query over UDP (DNS watcher, `USER` record `auditd-modular-dnswatch QUERY`): the name, type, answer and the process that sent it | 22 DNSEvent (DNS query) |
 | 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`, or (process watcher, `USER` record `auditd-modular-exewatch DELETED|MEMFD ...`) a process that runs a program whose file was deleted or replaced, or a memfd; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
@@ -118,8 +119,8 @@ connection. The original records stay unchanged next to `EVENT`.
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost) | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); config file loaded, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 
-Not produced: 7, 12–15, 18–21, 23, 24, 27, 28 (images, registry, WMI, named pipe
-connect, clipboard, file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
+Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
+file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
 [roadmap.md](roadmap.md).
 
 ## How the EventID is chosen
@@ -195,7 +196,9 @@ Laurel translates it) decides:
 | `syslog` | 128 |
 | any other | 0 |
 
-`open`, `openat`, `openat2` by their flags (`open`: second argument, `openat`: third; Laurel's `SYSCALL.ARGV`, hex):
+`open`, `openat`, `openat2` by their flags (`open`: second argument, `openat`: third; Laurel's `SYSCALL.ARGV`, hex),
+except for one key: key `tactic_execution_pipe_open` → 18, whatever the flags (module 25: a FIFO opened for
+reading or writing). Otherwise:
 1. `__O_TMPFILE` bit (`0x400000`) set → 107.
 2. Written: access mode (`flags & 3`) is `O_WRONLY` or `O_RDWR`, or `O_CREAT` (`0x40`) or `O_TRUNC` (`0x200`) is set → 11.
 3. Read only, key `tactic_cred_raw_disk` → 9; key `tactic_cred_raw_mem` → 127; any other key → 106.
@@ -274,6 +277,7 @@ only the matching one is listed.
 | `tactic_evasion_mem_access` | DET-008 | |
 | `tactic_evasion_iouring` | DET-009 | |
 | `tactic_execution_pipe` | DET-010 | |
+| `tactic_execution_pipe_open` | DET-090 | |
 | `tactic_privesc_namespace` | DET-011, DET-073 | `unshare`/`setns` → DET-011; `chroot`/`pivot_root` → DET-073 |
 | `tactic_evasion_mount` | DET-012 | |
 | `tactic_cred_raw_mem`, `tactic_cred_raw_disk` | DET-013 | |
@@ -376,6 +380,12 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   the code, or calls `clone` to start a thread ([ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html);
   [T1055.008](https://attack.mitre.org/techniques/T1055/008/)). 8 is that write. The attach is 10 (DET-005); writes
   through `/proc/PID/mem` are 25 (DET-084) and through `process_vm_writev` 10 (DET-008).
+- **18:** Sysmon 18 records a client connecting to a named pipe. A Linux named pipe is a FIFO: both ends open it
+  by name, the reader and the writer ([fifo(7)](https://man7.org/linux/man-pages/man7/fifo.7.html)), so 18 is every
+  successful open of a FIFO, by either end (a read-only open: the reader; written: the writer). There is no server
+  and client, so there is no direction. Anonymous pipes (shell `|`, `<(...)`) are not named pipes and are left out,
+  also when they are reopened through `/dev/fd/N` or `/dev/stdin` (module 25, a filesystem rule for pipefs). The
+  FIFO's creation is 17 (DET-010).
 - **10** for `ptrace` is the request that gives control of another process (`PTRACE_ATTACH`, `PTRACE_SEIZE`,
   `PTRACE_TRACEME`), the Linux counterpart of opening a process handle; the requests a tracer makes after it (read
   registers or memory, continue, step) are not recorded.

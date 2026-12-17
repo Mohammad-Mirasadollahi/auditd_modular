@@ -1,5 +1,5 @@
 ## 25-evasion-advanced.rules — memory access, io_uring, FIFOs, namespaces, mounts, raw devices, signals
-## Registry: DET-008..DET-014.
+## Registry: DET-008..DET-014, DET-090.
 ## auid!=unset = any logged-in session, root included; daemons (auid unset) are excluded.
 
 # DET-008 Cross-process memory access — T1055 https://attack.mitre.org/techniques/T1055/
@@ -13,6 +13,20 @@
 # DET-010 Named pipes / device nodes — T1559 (partial) https://attack.mitre.org/techniques/T1559/
 # mknod(2) https://man7.org/linux/man-pages/man2/mknod.2.html ; mkfifo uses mknodat (verified with strace)
 -a always,exit -F arch=b64 -S mknod,mknodat -k tactic_execution_pipe
+
+# DET-090 Named pipe opened (Sysmon 18 Pipe connected) — T1559 https://attack.mitre.org/techniques/T1559/
+# fifo(7) https://man7.org/linux/man-pages/man7/fifo.7.html : a FIFO is opened by name before data passes; the
+# reader and the writer each open it. open(2) https://man7.org/linux/man-pages/man2/open.2.html
+# filetype (auditctl(8)): the opened inode is a FIFO, wherever it lies (/tmp, /dev/shm, /run, a home directory).
+# Anonymous pipes have the same file type and are reopened by name through /proc/PID/fd (bash "<(...)" opens
+# /dev/fd/63, "cat /dev/stdin" in a pipeline): the filesystem rule leaves out the inodes of pipefs, so those opens
+# match nothing. pipefs magic 0x50495045: include/uapi/linux/magic.h
+# https://github.com/torvalds/linux/blob/master/include/uapi/linux/magic.h ; the filesystem list: auditctl(8).
+# Lab: no FIFO open in 10 minutes on an idle host; one "cat fifo" plus "echo x > fifo" make 2 records.
+# Every user (a reverse shell started by a service has auid unset) and both ABIs.
+-a never,filesystem -F fstype=0x50495045
+-a always,exit -F arch=b64 -S open,openat,openat2 -F filetype=fifo -F success=1 -k tactic_execution_pipe_open
+-a always,exit -F arch=b32 -S open,openat,openat2 -F filetype=fifo -F success=1 -k tactic_execution_pipe_open
 
 # DET-011 / DET-012 Namespace and mount manipulation — T1611 https://attack.mitre.org/techniques/T1611/
 # Mounts also cover T1564.013 Bind Mounts (hiding /proc/<pid>) https://attack.mitre.org/techniques/T1564/013/
