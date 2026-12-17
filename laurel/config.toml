@@ -76,9 +76,13 @@ label-exe.'^/usr/sbin/mariadbd$' = 'db_server'
 label-exe.'^/usr/bin/node$' = 'app_server'
 label-exe.'^/opt/splunk/' = 'splunk'
 label-exe.'^/usr/bin/(dockerd|containerd|containerd-shim-runc-v2)$' = 'container_runtime'
+# Web servers (DET-091, docs/detection-registry.md): every program they start, at any depth, carries the label, so a
+# web shell is found even when auid is unset (it is, for a service) and the parent is not the server.
+# https://github.com/threathunters-io/laurel/blob/master/man/laurel.8.md ([label-process])
+label-exe.'^/usr/sbin/(nginx|apache2|httpd|lighttpd)$' = 'web_server'
+label-exe.'^/usr/sbin/php-fpm[0-9.]*$' = 'web_server'
+label-exe.'^/usr/bin/caddy$' = 'web_server'
 # Examples for other server roles (not present on the lab host):
-# label-exe.'^/usr/sbin/(nginx|apache2|httpd)$' = 'web_server'
-# label-exe.'^/usr/sbin/php-fpm.*$' = 'web_server'
 # label-exe.'^/usr/lib/jvm/.*/bin/java$' = 'app_server'
 # label-exe.'^/usr/lib/postgresql/.*/bin/postgres$' = 'db_server'
 # label-argv.'^(?:\S+/)?java .* -Dcatalina\.base=' = 'tomcat_server'
@@ -95,6 +99,7 @@ propagate-labels = [
     "scheduled_task",
     "db_server",
     "app_server",
+    "web_server",
     "splunk",
     "container_runtime",
     "software_mgmt",
