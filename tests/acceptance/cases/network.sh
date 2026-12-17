@@ -48,7 +48,7 @@ ASM
           systemd-run --quiet --wait --collect ln "$m" "$d/http-link"
         fi
         sleep 3; rm -rf "$d"
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, b32, trusted = sys.argv[1], sys.argv[2], sys.argv[3]
 net, links = {}, []
@@ -100,5 +100,5 @@ res(is3("192.0.2.25", ("connect",)), "copy of the trusted program as a service: 
 res(bool(links) and links[0][0].get("EventID") == 101 and "DET-081" in links[0][0].get("DET", []),
     "hardlink of the trusted program from a service: EventID 101, DET-081", t)
 sys.exit(fail)' "$CAP/EVENT-test66.json" "$b32" "$trusted"
-        r=$?; n=4; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
-        PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); }
+        n=4; [ "$b32" = yes ] && n=$((n + 2)); [ "$trusted" = yes ] && n=$((n + 4))
+        tally 66 "$n"; }

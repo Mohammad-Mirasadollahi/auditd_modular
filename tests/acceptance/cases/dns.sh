@@ -21,9 +21,11 @@ ask(sys.argv[1], sys.argv[2].encode("latin-1"), int(sys.argv[3]), float(sys.argv
         su -s /bin/sh nobody -c "python3 -I -c '$q' 127.0.0.53 $tag-user.example.com 1 2" >/dev/null 2>&1
         python3 -I -c "$q" 127.0.0.53 "$tag-a b\"q.example.com" 16 2
         python3 -I -c "$q" 127.0.0.1 $tag-silent.example.com 1 0.2   # nothing listens there
+        # a packet to port 53 that is no DNS query (no question): recorded as MALFORMED, its first bytes as the name
+        python3 -I -c 'import socket, struct, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(struct.pack(">HHHHHH", 4660, 256, 0, 0, 0, 0) + sys.argv[1].encode(), ("127.0.0.1", 53)); s.close()' "$tag-raw"
         getent hosts example.com >/dev/null
         sleep 5
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, tag = sys.argv[1], sys.argv[2]
 got = []
@@ -35,6 +37,9 @@ for ln in sys.stdin:
         continue
     e = json.loads(ln); m = (e.get("USER") or {}).get("msg") or ""
     if isinstance(m, dict): m = m.get("text", "")
+    # the record itself, not an exec whose command line holds the text (this checker runs while its input is read)
+    if not m.startswith("auditd-modular-dnswatch QUERY") and " auditd-modular-dnswatch QUERY" not in m:
+        continue
     got.append((e["EVENT"].get("EventID"), e["EVENT"].get("DET"), m))
     if tag in m or "example.com" in m: open(cap, "a").write(ln)
 by = lambda n: [g for g in got if val(g[2], "name") == n]
@@ -47,8 +52,10 @@ r = [(bool(u) and u[0][0] == 22 and u[0][1] == ["DET-088"] and " uid=65534 " in 
       "getent lookup: answer addresses and the process"),
      (bool(w) and " type=TXT " in w[0][2] and val(w[0][2], "comm") == "python3", "name with a space and a quote: written as hex, read back"),
      (bool(t) and " status=TIMEOUT " in t[0][2] and val(t[0][2], "comm") == "python3", "no answer: status=TIMEOUT with the process"),
-     (not any("systemd-resolved" in x[2] for x in got), "the resolver forwarding a query is not recorded")]
+     (not any("systemd-resolved" in x[2] for x in got), "the resolver forwarding a query is not recorded"),
+     (any(" status=MALFORMED " in x[2] and val(x[2], "name") == tag + "-raw" and val(x[2], "comm") == "python3" for x in got),
+      "a packet to port 53 without a question: status=MALFORMED, its bytes as the name, the process")]
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #75 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test75.json" "$tag"
-        r=$?; PASS=$((PASS + 5 - r)); FAIL=$((FAIL + r)); }
+        tally 75 6; }

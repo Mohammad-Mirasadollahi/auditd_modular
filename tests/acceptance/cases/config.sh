@@ -25,7 +25,7 @@ t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
         sleep 4
         if [ "$had" = yes ]; then cp -p "$bak" "$tf"; else rm -f "$tf"; fi
         rm -f "$bak"; systemctl reload auditd-modular-enrich
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 seen = {}
@@ -43,6 +43,6 @@ r = [("m" in seen and seen["m"] == "acc-t68-mark", "test mode: event kept and ma
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #68 " + t)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$TAG" "$CAP/CONFIG-test68.json"
-        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r))
+        tally 68 3
         check 68 DET-001 tactic_execution "$TAG-t68d"   # the dropped event is still in Laurel's log
 }

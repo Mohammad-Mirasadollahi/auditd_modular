@@ -11,10 +11,11 @@ t31() { pysys "$TAG-t31" "os.close(os.open('/etc/shadow', os.O_RDONLY))"
 t32() { touch_rm /etc/sudoers.d t32; check 32 DET-026 tactic_privesc_sudo "$TAG-t32"
         f="/etc/sudoers.d/.$TAG-t32a"; touch "$f"; mv "$f" "/etc/sudoers.d/.$TAG-t32r"; rm -f "/etc/sudoers.d/.$TAG-t32r"
         check 32 DET-026 tactic_privesc_sudo "$TAG-t32r"; }
-# SUID bit on our own non-executable temp file via chmod, then via fchmodat2 (452); then deleted
-t33() { f="/tmp/$TAG-t33"; : > "$f"; chmod 4644 "$f"
+# Mode change of our own temp file via chmod, then via fchmodat2 (452); then deleted. No SUID bit: module 34 comes
+# first and gives a SUID chmod its own key (tactic_privesc_suid). Tags t33a/t33b: neither is a prefix of the other.
+t33() { f="/tmp/$TAG-t33a"; : > "$f"; chmod 0640 "$f"
         pysys "$TAG-t33b" "libc.syscall(452, -100, b'$f', 0o644, 0)"; rm -f "$f"
-        check 33 DET-027 tactic_privesc_perm "$TAG-t33"; check 33 DET-027 tactic_privesc_perm "$TAG-t33b"; }
+        check 33 DET-027 tactic_privesc_perm "$TAG-t33a"; check 33 DET-027 tactic_privesc_perm "$TAG-t33b"; }
 # setresuid/setresgid to the current ids (root -> root): no change
 t34() { pysys "$TAG-t34" "os.setresgid(0, 0, 0); os.setresuid(0, 0, 0)"; check 34 DET-028 tactic_privesc_uid "$TAG-t34"; }
 

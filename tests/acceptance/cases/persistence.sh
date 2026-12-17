@@ -6,8 +6,9 @@
 # PAM and profile.d (*.sh), so nothing is ever loaded. /etc/rc.local and /etc/ld.so.preload are NOT
 # touched (creating them could change boot or every process); their watches are covered by the same rule type.
 touch_rm() { f="$1/.$TAG-$2"; touch "$f"; rm -f "$f"; }
-t21() { touch_rm /etc/systemd/system t21; touch_rm /usr/lib/systemd/system t21u
-        check 21 DET-015 tactic_persistence_systemd "$TAG-t21"; check 21 DET-015 tactic_persistence_systemd "$TAG-t21u"; }
+# tags that are not prefixes of each other: "t21" would also match the line of "t21u"
+t21() { touch_rm /etc/systemd/system t21s; touch_rm /usr/lib/systemd/system t21u
+        check 21 DET-015 tactic_persistence_systemd "$TAG-t21s"; check 21 DET-015 tactic_persistence_systemd "$TAG-t21u"; }
 t22() { touch_rm /etc/cron.d t22; check 22 DET-016 tactic_persistence_cron "$TAG-t22"; }
 t23() { touch_rm /etc/ld.so.conf.d t23; check 23 DET-017 tactic_persistence_ldpreload "$TAG-t23"; }
 t24() { touch_rm /etc/ssh/sshd_config.d t24; check 24 DET-018 tactic_persistence_ssh "$TAG-t24"; }

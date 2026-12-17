@@ -13,7 +13,7 @@ t63() { elog=/var/log/auditd-modular/audit.log
         python3 -I -c "import socket; s = socket.socket(2, 2); s.connect(('192.0.2.1', 9))  # $TAG-t63-net"
         [ -x /usr/local/sbin/auditd-modular-integrity ] && /usr/local/sbin/auditd-modular-integrity >/dev/null
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 # name, text that identifies the event, syscall name(s) (None: an event without SYSCALL), EventID, DET
@@ -45,7 +45,7 @@ for name, text, sc, eid, det in want:
     fail += not ok
     print(("PASS" if ok else "FAIL") + "  #63 event id %s: EventID %d, %s%s" % (name, eid, det, "" if name in found else " (event not found)"))
 sys.exit(fail)' "$TAG" "$CAP/EVENT-test63.json"
-        r=$?; PASS=$((PASS + 7 - r)); FAIL=$((FAIL + r)); }
+        tally 63 7; }
 
 t64() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] || { echo "SKIP  #64 enricher not installed (deploy.sh --enrich)"; return; }
@@ -53,7 +53,7 @@ t64() { elog=/var/log/auditd-modular/audit.log
         bash -c ": $TAG-t64-exit; exit 7"
         bash -c "exec -a $TAG-t64-killed sleep 30" & kp=$!; sleep 1; kill -9 "$kp"; wait "$kp" 2>/dev/null
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 execs, ends = {}, []
@@ -83,4 +83,4 @@ res(ok, "process end: EventID 5, DET-079, exit status 0x7, PID.EVENT_ID = ID of 
 res("killed" in execs and not [1 for e, _ in ends if pid_of(e) == execs["killed"]],
     "process killed by SIGKILL has no exit_group event (the process watcher reports it, #65)")
 sys.exit(fail)' "$TAG" "$CAP/EVENT-test64.json"
-        r=$?; PASS=$((PASS + 2 - r)); FAIL=$((FAIL + r)); }
+        tally 64 2; }

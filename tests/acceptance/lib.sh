@@ -36,3 +36,17 @@ check() {
     echo "FAIL  #$t $det key=$key pattern=$pat"; FAIL=$((FAIL + 1))
   fi
 }
+
+# A test's python checker prints one "PASS  #N ..." or "FAIL  #N ..." line per result. pyc runs it with its output
+# also kept; tally <N> <n> then counts those lines. A checker that crashed (a traceback on stderr) or printed fewer
+# than n results counts the missing ones as failures, with a FAIL line: its exit status alone once gave one silent
+# failure and n-1 passes for checks that never ran.
+pyc() { "$@" | tee "$CAP/.checker.out"; }
+tally() {
+  p=$(grep -c "^PASS  #$1 " "$CAP/.checker.out" 2>/dev/null); p=${p:-0}
+  f=$(grep -c "^FAIL  #$1 " "$CAP/.checker.out" 2>/dev/null); f=${f:-0}
+  if [ $((p + f)) -ne "$2" ]; then
+    echo "FAIL  #$1 the checker printed $((p + f)) of $2 results (crashed? see above)"; f=$(($2 - p))
+  fi
+  PASS=$((PASS + p)); FAIL=$((FAIL + f)); rm -f "$CAP/.checker.out"
+}

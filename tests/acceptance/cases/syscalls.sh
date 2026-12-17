@@ -35,7 +35,15 @@ t18() { pysys "$TAG-t18" "libc.mount(b'none', b'/nonexistent-acc', b'tmpfs', 0, 
 # The watch records the open even when it fails (EPERM on /dev/mem). Disk: first sd/vd/nvme disk watched in 25.
 # The lines a log gained since a mark (inode and line count taken before the test). The enriched log rotates at
 # 50 MB, which can happen during a test: then the old file is the .1 generation and the rest is in the new file.
+# The enricher's log is written after Laurel's: a fixed sleep before reading it failed under load. First an exec with
+# a marker of its own (no $TAG: no checker matches it), then up to 20 s until the marker is in the file; the events
+# of the test came before it. The watchers' own records (procwatch, dnswatch) keep the test's sleep for their delay.
+flush_wait() { # flush_wait <file>
+  m="flush-$$-$(date +%s%N)"; sh -c ": $m"
+  i=0; until tail -c 4000000 "$1" 2>/dev/null | grep -qF "$m" || [ $i -ge 40 ]; do sleep 0.5; i=$((i + 1)); done
+}
 newlines() { # newlines <file> <inode-then> <lines-then>
+  flush_wait "$1"
   if [ "$(stat -c %i "$1")" = "$2" ]; then tail -n +"$(($3 + 1))" "$1"
   elif [ -f "$1.1" ] && [ "$(stat -c %i "$1.1")" = "$2" ]; then tail -n +"$(($3 + 1))" "$1.1"; cat "$1"
   else cat "$1"; fi

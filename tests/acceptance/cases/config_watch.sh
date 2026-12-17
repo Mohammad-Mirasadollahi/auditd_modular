@@ -21,7 +21,7 @@ t70() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
         sleep 4
         cp -p "$bak" "$tf"; rm -f "$bak"
         sh "$REPO/scripts/deploy.sh" --config --apply >> "$CAP/WATCH-test70-deploy.txt" 2>&1
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 d, cap = sys.argv[1], sys.argv[2]
 seen = []
@@ -42,7 +42,7 @@ r = [(has("acc-t70", 106), "read of the watched file: EventID 106, key acc-t70, 
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #70 " + t)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$d" "$CAP/WATCH-test70.json"
-        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r))
+        tally 70 3
         if [ ! -f "$wf" ] && ! auditctl -l | grep -q "acc-t70" && /usr/local/sbin/auditd-modular-skip-rules --check >/dev/null; then
           echo "PASS  #70 removed again: no $wf, no rule, skip rule OK"; PASS=$((PASS + 1))
         else echo "FAIL  #70 removed again: no $wf, no rule, skip rule OK"; FAIL=$((FAIL + 1)); fi

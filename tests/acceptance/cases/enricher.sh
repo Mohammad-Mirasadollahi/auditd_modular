@@ -14,7 +14,7 @@ t61() { elog=/var/log/auditd-modular/audit.log
         bash -c ": $TAG-t61b; ( /bin/sleep 0.32; sleep 2; true )"
         bash -c ": $TAG-t61c; /bin/sleep 0.33"
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 tag, cap = sys.argv[1], sys.argv[2]
 want = {"0.31": ("a", "PPID", "exec"), "0.32": ("b", "PPID", "proc"), "0.33": ("c", "SPAWNED_BY", "exec")}
@@ -31,4 +31,4 @@ for ln in sys.stdin:
 for part, field, src in sorted(want.values()):
     print(("PASS" if part in found else "FAIL") + "  #61 enrich " + part + ": " + field + ".ARGV (source " + src + ")")
 sys.exit(len(want) - len(found))' "$TAG" "$CAP/ENRICH-test61.json"
-        r=$?; PASS=$((PASS + 3 - r)); FAIL=$((FAIL + r)); }
+        tally 61 3; }

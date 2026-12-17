@@ -34,7 +34,7 @@ for p in (cg, '/sys/fs/cgroup/../../$d/'.replace('//', '/') + 'x-' + tag):
 os.rmdir(cg)" 2>/dev/null
         sleep 4
         newlines "$llog" "$li" "$ls" > "$d/laurel"; newlines "$elog" "$ei" "$es" > "$d/final"
-        python3 -I - "$TAG" "$d" "$thr" "$CAP/CONFIG-test69.json" <<'PY'
+        pyc python3 -I - "$TAG" "$d" "$thr" "$CAP/CONFIG-test69.json" <<'PY'
 import json, sys
 tag, d, thr, cap = sys.argv[1:]
 def load(f):
@@ -80,5 +80,5 @@ res(bool(fe) and all(x["EVENT"]["EventID"] == 105 and "DET-052" in x["EVENT"].ge
     "xattr through /sys/fs/cgroup/../.. (another file): kept, EventID 105, DET-052")
 sys.exit(fail)
 PY
-        r=$?; n=7; [ "$thr" = yes ] && n=8
-        PASS=$((PASS + n - r)); FAIL=$((FAIL + r)); rm -rf "$d"; }
+        n=7; [ "$thr" = yes ] && n=8
+        tally 69 "$n"; rm -rf "$d"; }

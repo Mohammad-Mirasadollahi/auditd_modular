@@ -14,7 +14,7 @@ t65() { elog=/var/log/auditd-modular/audit.log
         systemctl kill -s KILL auditd-modular-procwatch.service; sleep 3
         new=$(systemctl show -p MainPID --value auditd-modular-procwatch.service)
         sleep 2
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, re, sys
 tag, cap, p1, p3, old, new = sys.argv[1:7]
 killed, senders, started, stops = {}, {}, [], []
@@ -66,4 +66,4 @@ res(old != new and new != "0" and any(ev.get("EventID") == 142 for ev, _ in star
     and any(ev.get("EventID") == 4 for ev in stops),
     "watcher killed (systemctl kill -s KILL): SERVICE_STOP 4, restarted, wrote started (142)")
 sys.exit(fail)' "$TAG" "$CAP/EVENT-test65.json" "$p1" "$p3" "$old" "$new"
-        r=$?; PASS=$((PASS + 6 - r)); FAIL=$((FAIL + r)); }
+        tally 65 6; }

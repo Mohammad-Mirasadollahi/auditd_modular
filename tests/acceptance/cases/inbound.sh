@@ -21,7 +21,7 @@ time.sleep(3.5)   # the watcher looks once a second
 ' &
         wait $!
         sleep 3
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap = sys.argv[1]; got = {}
 for ln in sys.stdin:
@@ -43,4 +43,4 @@ r = [("48731" in got and got["48731"][0] == 3 and got["48731"][1] == ["DET-082"]
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #71 " + t)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test71.json"
-        r=$?; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+        tally 71 4; }

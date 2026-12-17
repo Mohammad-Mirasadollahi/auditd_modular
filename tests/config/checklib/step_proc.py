@@ -13,7 +13,10 @@ def step_proc(d):
     base = None
     for f in sorted(glob.glob("/var/log/laurel/audit.log*")):
         for ln in open(f, errors="replace"):
-            if '"SOCKADDR"' in ln and '"PID":{"EVENT_ID"' in ln and '"EXECVE"' not in ln:
+            # a connect with the network key (EventID 3, which carries EVENT.Process); not any SOCKADDR line: a
+            # sendto of auditctl is 16 and a sendmsg is 133 or 0, and those carry no Process
+            if ('"SOCKADDR"' in ln and '"PID":{"EVENT_ID"' in ln and '"EXECVE"' not in ln
+                    and '"SYSCALL":"connect"' in ln and '"key":"tactic_c2_network_out"' in ln):
                 base = json.loads(ln)
                 break
         if base:

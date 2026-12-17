@@ -24,10 +24,10 @@ assert libc.ptrace(5, pid, rsp, word) == 0            # PTRACE_POKEDATA (the sam
 assert libc.ptrace(13, pid, None, regs) == 0          # PTRACE_SETREGS (the same registers)
 assert libc.ptrace(17, pid, None, None) == 0          # PTRACE_DETACH
 os.kill(pid, 9); os.waitpid(pid, 0)
-print(pid, hex(rsp), os.getpid())') || { echo "FAIL  #76 injection test program failed"; FAIL=$((FAIL + 6)); return; }
+print(pid, hex(rsp), os.getpid())') || { echo "FAIL  #76 injection test program failed: its 6 checks count as failed"; FAIL=$((FAIL + 6)); return; }
         strace -f -o /dev/null ls /usr/bin >/dev/null 2>&1
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, child, rsp, me = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 mine, st = [], []
@@ -56,4 +56,4 @@ r = [(len(at) == 1 and at[0]["EVENT"]["EventID"] == 10 and at[0]["EVENT"].get("D
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #76 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test76.json" $out
-        r=$?; PASS=$((PASS + 6 - r)); FAIL=$((FAIL + r)); }
+        tally 76 6; }

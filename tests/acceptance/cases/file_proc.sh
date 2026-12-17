@@ -12,7 +12,7 @@ t72() { elog=/var/log/auditd-modular/audit.log
         printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\001\000' > $d/object.o
         printf 'plain text\n' > $d/plain.txt
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap = sys.argv[1]; d = sys.argv[2]; got = {}
 for ln in sys.stdin:
@@ -36,7 +36,7 @@ r = [(b.get("EventID") == 29 and b.get("DET") == ["DET-083"] and (b.get("File") 
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #72 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test72.json" "$d"
-        r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+        rm -rf $d; tally 72 4; }
 
 t73() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] && auditctl -l 2>/dev/null | grep -q tactic_evasion_proc_mem || { echo "SKIP  #73 enricher or 27-process-tamper rules not loaded"; return; }
@@ -58,7 +58,7 @@ except OSError:
 print(os.getpid())' $V $d > $d/pid
         kill $B $V 2>/dev/null; wait $B $V 2>/dev/null
         sleep 4
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, d, v, me = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(open(sys.argv[2] + "/pid").read())
 got = []
@@ -82,7 +82,7 @@ r = [(any(i == 25 and t == ["DET-084"] and x.get("TargetProcessId") == v and x.g
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #73 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test73.json" "$d" "$V"
-        r=$?; rm -rf $d; PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+        rm -rf $d; tally 73 4; }
 
 t74() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-procwatch || { echo "SKIP  #74 enricher or process watcher not installed"; return; }
@@ -103,7 +103,7 @@ os.execve(fd, ["bash", "-c", "read -t 30 x </dev/zero; sleep 30"], {"PATH": "/us
         rm $d/del/sleep                                   # deleted while it runs
         cp /usr/bin/sleep $d/rep/new; mv $d/rep/new $d/rep/sleep   # replaced by rename
         sleep 9
-        newlines "$elog" "$ei" "$es" | python3 -I -c '
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, d = sys.argv[1], sys.argv[2]
 got = []
@@ -127,5 +127,5 @@ r = [(bool(dl) and dl[0][0] == 25 and dl[0][1] == ["DET-086"] and " uid=65534 " 
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #74 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test74.json" "$d"
-        r=$?; kill $A $B $C 2>/dev/null; pkill -u nobody -f "$d/del/sleep" 2>/dev/null; wait $A $B $C 2>/dev/null; rm -rf $d
-        PASS=$((PASS + 4 - r)); FAIL=$((FAIL + r)); }
+        kill $A $B $C 2>/dev/null; pkill -u nobody -f "$d/del/sleep" 2>/dev/null; wait $A $B $C 2>/dev/null; rm -rf $d
+        tally 74 4; }
