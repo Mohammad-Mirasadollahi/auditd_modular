@@ -77,6 +77,15 @@ holds() {  # $1 = field, $2 = value
   esac
 }
 
+# auditctl -l prints filetype as the number of S_IFMT (filetype=4096) but accepts only the name when a rule is added
+# (auditctl(8): file, dir, socket, link, character, block, fifo; values: inode(7) S_IFMT): give the copy the name
+filetype_name() {
+  case "$1" in
+    4096) echo fifo ;; 8192) echo character ;; 16384) echo dir ;; 24576) echo block ;;
+    32768) echo file ;; 40960) echo link ;; 49152) echo socket ;; *) echo "$1" ;;
+  esac
+}
+
 # The gate for read-only opens (see the header); "OFF <reason>" when a loaded rule makes it unsafe
 gate() {
   set -f
@@ -104,6 +113,7 @@ gate() {
                     arch=*) arch=${2#arch=} ;;
                     perm=*) perm=${2#perm=} ;;
                     a2*) holds "$2" "$V" || ok=0; rest="$rest -F $2" ;;
+                    filetype=*) rest="$rest -F filetype=$(filetype_name "${2#filetype=}")" ;;
                     *) rest="$rest -F $2" ;;
                   esac; shift ;;
               -C) rest="$rest -C $2"; shift ;;
