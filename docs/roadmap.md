@@ -13,7 +13,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 3 Network connection | 3 | outbound (`connect`, `sendto`/`sendmsg`/`sendmmsg`; trusted system programs not recorded) and inbound TCP, read once a second from the kernel's socket diagnostics, with the peer address, no pid ([network.md](network.md#inbound-connections)) |
 | 4 Sysmon service state changed | 4 | the audit pipeline's own services |
 | 5 Process terminated | 5 | normal exit (`exit_group`) and killed by a signal (process watcher) |
-| 6 Driver loaded | 6 | kernel module loaded; no hash or signature fields |
+| 6 Driver loaded | 6 | kernel module loaded, with `EVENT.Module` {Name, Path, Hashes}: the hash of the module file from IMA (`deploy.sh --ima`), also for a module loaded from a memfd; no signature field ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 8 CreateRemoteThread | 8 | Linux cannot start a thread in another process: `ptrace` requests that write into one (code or memory: `PTRACE_POKETEXT`/`POKEDATA`; registers: `PTRACE_POKEUSER`, `SETREGS`, `SETFPREGS`, `SETREGSET`), with the request, target pid and address ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 9 RawAccessRead | 9 | raw disk device opened for reading |
 | 10 ProcessAccess | 10 | `ptrace` attach (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`), `process_vm_readv`/`process_vm_writev` |
@@ -24,7 +24,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.2.0 and the next re
 | 22 DNS query | 22 | DNS watcher: every query sent over UDP port 53 with the name, type, answer and the process that sent it; not DNS over TCP, TLS or HTTPS ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) |
 | 25 ProcessTampering | 25 | `/proc/PID/mem` opened for writing (another process or itself), writes to a running executable refused with `ETXTBSY`, and (process watcher, every 5 s) a process whose program file was deleted or replaced by `rename`, or that runs from a memfd ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
-| 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, so content written more than about a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
+| 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, and a file still empty then once more when the event is 1 s old, so content written more than a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | Sysmon configuration file (filters) | `config.toml` | `[[exclude]]` rules by any field of the event; `[[watch]]` adds files to record ([config.md](config.md)) |
 
 Linux events Sysmon has no number for (100-199): rename, link, truncate, permission, owner and attribute changes,
@@ -33,15 +33,14 @@ namespaces, mounts, exploit primitives, module unload, kexec, eBPF, socket filte
 `/dev/mem`, kernel log clear, account changes, crashes, firewall changes, service state, and the pipeline's own
 status (140-143).
 
+32-bit programs (and `int 0x80` from 64-bit ones) are covered by every syscall rule (an `arch=b32` twin each), except
+`socket` and `setsockopt` through `socketcall` ([design.md](design.md#limitations)).
+
 ## To do
 
-Linux equivalents that are missing or partial, in the order planned. Nothing here is implemented; each item needs
-the measurements, sources and lab tests every detection needs (detection-registry.md) before it is added.
-
-| # | Sysmon | Gap | Planned approach | Notes |
-| ---: | :--- | :--- | :--- | :--- |
-| 1 | 6 (fields) | no hash of a loaded kernel module | hash of the module file in the enricher (`finit_module` gives a file descriptor) | `init_module` passes memory, not a file |
-| 2 | — | 32-bit syscalls: only modules 04, 05, 10, 11, 12, 25 and 50 have `arch=b32` rules ([design.md](design.md#limitations)) | `arch=b32` rules for the other modules | a 32-bit program can make the others unaudited |
+Nothing planned: the items of the last list are done (the kernel module hash in EventID 6 through IMA; `arch=b32`
+rules in every module). A new item needs the measurements, sources and lab tests every detection needs
+(detection-registry.md) before it is added.
 
 ## Left to other tools
 
