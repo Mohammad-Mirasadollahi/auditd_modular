@@ -10,18 +10,40 @@ pub(crate) const EXE_BUSY_KEY: &str = "tactic_evasion_exe_busy";
 
 /// The path of the last PATH item that is not a parent directory, decoded, joined with CWD when relative, normalized.
 fn target_path(ev: &Map<String, Value>) -> Option<Vec<u8>> {
+    raw_target_path(ev).map(|p| normalize_path(&p))
+}
+
+/// As target_path, not normalized: ".." after a magic link (/proc/X/cwd/../mem) cannot be resolved by its text.
+fn raw_target_path(ev: &Map<String, Value>) -> Option<Vec<u8>> {
     let items = ev.get("PATH")?.as_array()?;
     let item = items.iter().rev().filter_map(|i| i.as_object())
         .find(|o| o.get("nametype").and_then(|v| v.as_str()) != Some("PARENT"))?;
     let name = laurel_decode(item.get("name")?.as_str()?);
     Some(if name.starts_with(b"/") {
-        normalize_path(&name)
+        name
     } else {
         let mut p = laurel_decode(ev.get("CWD")?.as_object()?.get("cwd")?.as_str()?);
         p.push(b'/');
         p.extend_from_slice(&name);
-        normalize_path(&p)
+        p
     })
+}
+
+/// "/proc/X/root/..." names the same file as "/..." for a process X in this mount namespace: strip those prefixes.
+fn strip_proc_root(mut p: &[u8]) -> &[u8] {
+    loop {
+        let parts: Vec<&[u8]> = p.splitn(5, |&b| b == b'/').collect();
+        // "", "proc", X, "root", rest
+        if parts.len() >= 4 && parts[0].is_empty() && parts[1] == b"proc" && parts[3] == b"root" {
+            let skip = 1 + parts[1].len() + 1 + parts[2].len() + 1 + parts[3].len();
+            p = &p[skip..];
+            if p.is_empty() {
+                return b"/";
+            }
+        } else {
+            return p;
+        }
+    }
 }
 
 /// The process whose memory file "/proc/X/mem" or "/proc/X/task/T/mem" names: X as a number, or the writer's own pid
@@ -54,9 +76,26 @@ pub(crate) fn tamper_event(ev: &Map<String, Value>) -> Option<(&'static str, Map
     let mut o = Map::new();
     match key {
         PROC_MEM_KEY => {
-            let path = target_path(ev)?;
+            // the kernel rule matched the resolved file below /proc; its name is the text the program passed. A name
+            // of another shape that still ends in "mem" (a symlink to /proc/X, openat on a /proc/X descriptor,
+            // /proc/X/cwd/..) and was opened (a failed open of such a name named no file) is the memory file of a
+            // process this text does not tell: TargetProcessId null.
+            let raw = raw_target_path(ev)?;
+            let path = normalize_path(strip_proc_root(&normalize_path(&raw)));
             let own = sc.get("pid").and_then(|p| p.as_i64());
-            let target = proc_mem_target(&path, own)?;
+            // ".." after a magic link of /proc (cwd, root, fd/N, map_files/X: proc(5)) leaves the directory that
+            // link points to, which the text does not show; after an ordinary directory it is plain text
+            let mut magic = false;
+            let dotdot = raw.split(|&b| b == b'/').any(|c| {
+                magic |= matches!(c, b"cwd" | b"root" | b"fd" | b"map_files" | b"exe");
+                magic && c == b".."
+            });
+            let target = match proc_mem_target(&path, own) {
+                Some(t) if !dotdot => t,
+                _ if path.rsplit(|&b| b == b'/').next() == Some(&b"mem"[..])
+                    && sc.get("success").and_then(|s| s.as_str()) == Some("yes") => None,
+                _ => return None,
+            };
             o.insert("Type".into(), Value::from("ProcMemoryWrite"));
             o.insert("Path".into(), Value::from(laurel_encode(&path)));
             o.insert("TargetProcessId".into(), target.map_or(Value::Null, Value::from));
@@ -101,6 +140,23 @@ mod tests {
                   "/proc/1/task/x/mem", "/proc/1/mem/x"] {
             assert!(t(&ev(PROC_MEM_KEY, n, "/")).is_none(), "{}", n);
         }
+        // other shapes of a memory file that was opened: DET-084, target unknown (review 2026-12-17)
+        let ok = |key: &str, name: &str, cwd: &str| -> Map<String, Value> {
+            let mut e = ev(key, name, cwd);
+            e["SYSCALL"].as_object_mut().unwrap().insert("success".into(), Value::from("yes"));
+            e
+        };
+        let (_, o) = t(&ok(PROC_MEM_KEY, "/proc/self/root/proc/1234/mem", "/")).unwrap();
+        assert_eq!((&o["Path"], &o["TargetProcessId"]), (&Value::from("/proc/1234/mem"), &Value::from(1234)));
+        let (_, o) = t(&ok(PROC_MEM_KEY, "/proc/1/root/proc/self/root/proc/9/task/9/mem", "/")).unwrap();
+        assert_eq!(o["TargetProcessId"], 9);
+        for (n, cwd) in [("/tmp/p/mem", "/"), ("mem", "/root"), ("/proc/5/cwd/../mem", "/"), ("/proc/5/fd/3/../mem", "/")] {
+            let (d, o) = t(&ok(PROC_MEM_KEY, n, cwd)).unwrap_or_else(|| panic!("{}", n));
+            assert_eq!((d, &o["TargetProcessId"], &o["Self"]), ("DET-084", &Value::Null, &Value::from(false)), "{}", n);
+        }
+        // a successful open of another file keeps its EventID; a failed open of an odd "mem" name too
+        assert!(t(&ok(PROC_MEM_KEY, "/proc/1234/oom_score_adj", "/")).is_none());
+        assert!(t(&ev(PROC_MEM_KEY, "/tmp/p/mem", "/")).is_none());
         let (d, o) = t(&ev(EXE_BUSY_KEY, "/usr/sbin/sshd", "/")).unwrap();
         assert_eq!((d, &o["Type"], &o["Path"]), ("DET-085", &Value::from("RunningImageWrite"), &Value::from("/usr/sbin/sshd")));
         assert!(t(&ev("tactic_other", "/proc/1/mem", "/")).is_none());

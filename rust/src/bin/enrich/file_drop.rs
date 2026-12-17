@@ -1,7 +1,7 @@
 //! Executable files dropped in /tmp, /var/tmp, /dev/shm (EventID 29, DET-083).
 
 use std::os::unix::fs::{FileExt, MetadataExt};
-use auditd_modular::{laurel_decode, laurel_encode};
+use auditd_modular::{audit_text, laurel_decode, laurel_encode};
 use serde_json::{Map, Value};
 use crate::output::alert;
 
@@ -42,19 +42,33 @@ fn parse_dev(s: &str) -> Option<u64> {
 
 /// What the first bytes of a file say: Some("ELF") for an ELF program or shared object (e_type ET_EXEC or ET_DYN:
 /// not the object files a compiler writes, not core dumps), Some("script") for "#!". Reads at most 18 bytes of a
-/// regular file. A FIFO or a device is never read; the file must be the one the event names (same inode and
-/// device): a program in another mount namespace (systemd PrivateTmp, a container) writes "/tmp/x" in its own
-/// /tmp, and the host's "/tmp/x" is another file or none.
+/// regular file. A FIFO or a device is never opened for reading; the file must be the one the event names (same
+/// inode and device): a program in another mount namespace (systemd PrivateTmp, a container) writes "/tmp/x" in its
+/// own /tmp, and the host's "/tmp/x" is another file or none.
+/// The path is first opened with O_PATH, which calls no driver's open (open(2)): the user who created the file can
+/// swap a directory of the path for a symlink before this runs ("/tmp/d" -> "/dev"), and an open for reading of
+/// "/dev/watchdog" as root would arm the watchdog. Only a regular file with the event's inode and device is then
+/// opened for reading, through its O_PATH descriptor (/proc/self/fd/N names that same file, proc(5)).
 fn executable_kind(path: &[u8], ino: u64, dev: u64) -> Option<&'static str> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+    use std::os::unix::io::AsRawFd;
+    let p = std::fs::OpenOptions::new()
+        .read(true) // ignored with O_PATH (open(2): only O_CLOEXEC, O_DIRECTORY and O_NOFOLLOW are used)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(std::ffi::OsStr::from_bytes(path))
         .ok()?;
-    let m = f.metadata().ok()?;
+    let m = p.metadata().ok()?; // fstat works on an O_PATH descriptor (open(2))
     if !m.file_type().is_file() || m.ino() != ino || m.dev() != dev {
+        return None;
+    }
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(format!("/proc/self/fd/{}", p.as_raw_fd()))
+        .ok()?;
+    let m2 = f.metadata().ok()?;
+    if m2.ino() != ino || m2.dev() != dev {
         return None;
     }
     let mut b = [0u8; 18];
@@ -164,7 +178,7 @@ impl DropReader {
                     self.busy = true;
                     (self.report)(&format!("WARN executable_check_stalled: reading {} took more than {} ms (FUSE or network \
                                     file system?); EventID 29 is paused until it returns",
-                                   laurel_encode(&path), DROP_TIMEOUT.as_millis()));
+                                   audit_text(&path), DROP_TIMEOUT.as_millis()));
                     return None;
                 }
             }
@@ -243,6 +257,12 @@ mod tests {
         let fifo = std::ffi::CString::new(p("fifo")).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert_eq!(de(&ev(&p("fifo"), "/")), None);
+        // a directory swapped for a symlink to /dev: the device is never opened for reading (only O_PATH), nothing
+        std::os::unix::fs::symlink("/dev", p("d")).unwrap();
+        assert_eq!(de(&ev(&format!("{}/null", p("d")), "/")), None);
+        // an executable reached through a directory symlink is read through its O_PATH descriptor
+        std::os::unix::fs::symlink(&dir, p("s")).unwrap();
+        assert_eq!(de(&ev(&format!("{}/exec.bin", p("s")), "/")).map(|x| x.1), Some("ELF"));
         // the same name with another inode (a file of another mount namespace): nothing
         let mut other = ev(&p("exec.bin"), "/");
         other["PATH"][1]["inode"] = Value::from(1u64);

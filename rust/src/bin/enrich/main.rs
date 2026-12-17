@@ -185,6 +185,7 @@ fn main() {
                 }
             }
         };
+        en.learning = true; // the old events are not written: their files are not read (EventID 29)
         for i in (1..=a.generations).rev() {
             if let Ok(f) = File::open(format!("{}.{}", a.input, i)) {
                 for ln in BufReader::new(f).split(b'\n').map_while(Result::ok) {
@@ -196,6 +197,7 @@ fn main() {
             learn(&mut en, ln);
             true
         });
+        en.learning = false;
         eprintln!("enrich: first start, learned {} command lines from {}", en.cache.d.len(), a.input);
     }
 

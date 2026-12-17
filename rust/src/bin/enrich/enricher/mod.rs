@@ -29,6 +29,8 @@ pub(crate) struct Enricher {
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
+    /// First start, learning the command lines of the old log: no file of an old event is opened (EventID 29)
+    pub(crate) learning: bool,
 }
 
 /// A lazily computed lookup argument (pid or comm), like the Python version's callables.
@@ -57,6 +59,7 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            learning: false,
         }
     }
 

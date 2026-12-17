@@ -221,8 +221,13 @@ recorded too (`SYSCALL.success`). In the reference path only; `--classify` answe
 `/proc` opened for writing) becomes EventID 25 with DET-084 when its `PATH` item (decoded, joined with `CWD.cwd` when
 relative, normalized) is `/proc/N/mem`, `/proc/N/task/T/mem`, `/proc/self/mem` or `/proc/thread-self/mem`;
 `EVENT.Tamper` = `{"Type": "ProcMemoryWrite", "Path": ..., "TargetProcessId": N, "Self": ...}` (`self` and
-`thread-self` are the writer's own pid, `Self` true). Other files under `/proc` (`oom_score_adj`, `loginuid`,
-`/proc/sys`) keep their EventID (11). An event whose key is `tactic_evasion_exe_busy` (a write to a running executable
+`thread-self` are the writer's own pid, `Self` true). Leading `/proc/X/root` parts are removed (they name the same
+file). The kernel rule matches the file it opened, the `PATH` name is the text the program passed: a name of
+another shape that ends in `mem` and was opened (`success` yes) is a memory file too, with `TargetProcessId` null:
+a symlink to `/proc/N`, `openat` on a descriptor of `/proc/N` (relative name `mem`), `..` after a magic link
+(`/proc/N/cwd/../mem`). Other files under `/proc` (`oom_score_adj`, `loginuid`, `/proc/sys`) keep their EventID
+(11). A symlink to the memory file itself has another name: the key `tactic_evasion_proc_mem` on an EventID 11 event
+is still worth an alert. An event whose key is `tactic_evasion_exe_busy` (a write to a running executable
 refused with `ETXTBSY`) becomes EventID 25 with DET-085 and `EVENT.Tamper` = `{"Type": "RunningImageWrite", "Path":
 ...}`, whatever step 2 gave it (11 for `open`, 102 for `truncate`). Nothing is read from disk. In the reference path
 only, like the next one; `--classify` answers what step 2 gives.

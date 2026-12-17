@@ -25,7 +25,7 @@ impl Enricher {
             } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
-            } else if c.0 == 11 {
+            } else if c.0 == 11 && !self.learning {
                 if let Some((path, kind)) = dropped_executable(ev, &mut self.drop) {
                     c = (29, vec!["DET-083".to_string()], Vec::new());
                     let mut f = Map::new();
