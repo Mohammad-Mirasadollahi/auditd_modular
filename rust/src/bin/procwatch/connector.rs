@@ -5,7 +5,10 @@ use crate::{CN_IDX_PROC, CN_VAL_PROC, NETLINK_CONNECTOR, NLMSG_DONE, PROC_EVENT_
             SO_RCVBUFFORCE};
 
 pub(crate) fn connector(op: u32) -> std::io::Result<Netlink> {
-    let s = Netlink::open(NETLINK_CONNECTOR, libc::SOCK_DGRAM, 0)?;
+    // a 1 s receive timeout: Netlink::recv retries EINTR, so without it a SIGTERM on a quiet host waited for the next
+    // process event (systemctl stop then killed the watcher before its "INFO stopping" record); EAGAIN lets the main
+    // loop look at the stop flag and at lost events every second
+    let s = Netlink::open(NETLINK_CONNECTOR, libc::SOCK_DGRAM, 1)?;
     let sz = std::mem::size_of::<i32>() as u32;
     unsafe {
         if libc::setsockopt(s.0, libc::SOL_SOCKET, SO_RCVBUFFORCE, &RCVBUF as *const i32 as *const libc::c_void, sz) != 0 {

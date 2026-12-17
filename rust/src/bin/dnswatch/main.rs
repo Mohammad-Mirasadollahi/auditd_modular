@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 use auditd_modular::{install_signals, stop_signal};
 use crate::audit_trail::{audit_senders, sender_by_inode, Senders};
 use crate::bpf::{packet_drops, packet_socket, readable};
-use crate::dns::{Flow, parse_dns, udp_of};
+use crate::dns::{Flow, malformed_query, parse_dns, udp_of};
 use crate::output::{emit, PRINT};
 use crate::owner::{Owner, owner_of, pid_of_socket, udp_lookup};
 use crate::query::{AUDIT_WAIT, is_resolver, Limit, Pending, record, resolve, resolver_uids, settle};
@@ -67,6 +67,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(3);
 const MAX_PER_SEC: usize = 200;
 const MAX_PENDING: usize = 10_000;
 const RESOLVER_EXE: &[u8] = b"/usr/lib/systemd/systemd-resolved";
+/// The system user of systemd-resolved (its unit file: User=systemd-resolve)
+const RESOLVER_USER: &str = "systemd-resolve";
 
 fn main() {
     let keep_resolver = std::env::args().any(|a| a == "--keep-resolver");
@@ -106,7 +108,9 @@ fn main() {
             let t0 = Instant::now();
             let proto = u16::from_be(sll.sll_protocol);
             if let Some((src, sport, dst, dport, payload)) = udp_of(proto, &buf[..n as usize]) {
-                if let Some(m) = parse_dns(payload) {
+                // a query that cannot be read is still recorded (MALFORMED): data can leave in any packet to port 53
+                let outgoing_query = dport == 53 && sll.sll_pkttype == PACKET_OUTGOING;
+                if let Some(m) = parse_dns(payload).or_else(|| if outgoing_query { malformed_query(payload) } else { None }) {
                     if !m.response && dport == 53 && sll.sll_pkttype == PACKET_OUTGOING {
                         // a query sent from this host: its socket now, while it is open; its process from the audit
                         // trail or the recent senders, else a little later (settle)
@@ -137,7 +141,8 @@ fn main() {
                             skipped += 1;
                         } else if pending.len() < MAX_PENDING {
                             let f = Flow { client: src, cport: sport, server: dst, id: m.id };
-                            pending.insert(f, Pending { at: t0, wait, ino: sk.map(|x| x.0), name: m.name, qtype: m.qtype, sport, owner });
+                            pending.insert(f, Pending { at: t0, wait, ino: sk.map(|x| x.0), name: m.name, qtype: m.qtype,
+                                                       malformed: m.malformed, sport, owner });
                         } else {
                             lim.dropped += 1;
                         }

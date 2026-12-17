@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 use auditd_modular::stop_signal;
-use crate::output::{emit, emit_as, enc};
+use crate::output::{emit, emit_as, enc, enc_cap};
 use crate::proc_info::read_proc;
 
 const EXE_TAG: &str = "auditd-modular-exewatch";
@@ -105,12 +105,12 @@ pub(crate) fn exe_watch() {
             }
             let info = read_proc(*pid);
             let (uid, comm, cmd) = match &info {
-                Some(x) => (x.uid, enc(&x.comm), enc(&x.cmd)),
+                Some(x) => (x.uid, enc(&x.comm), enc_cap(&x.cmd)),
                 None => (-1, "\"\"".into(), "\"\"".into()),
             };
             emit_as(EXE_TAG, &format!("{} pid={} uid={} dev={}:{} inode={} processes={} at={} exe={} comm={} cmdline={}",
                                       kind, pid, uid, libc::major(*dev as libc::dev_t), libc::minor(*dev as libc::dev_t),
-                                      ino, n, if first { "start" } else { "scan" }, enc(exe_path(link)), comm, cmd));
+                                      ino, n, if first { "start" } else { "scan" }, enc_cap(exe_path(link)), comm, cmd));
         }
         if dropped > 0 && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
             emit(&format!("ALERT exe watch dropped={}", dropped));

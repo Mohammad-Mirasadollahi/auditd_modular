@@ -9,6 +9,19 @@ pub(crate) fn enc(raw: &[u8]) -> String {
     audit_text(raw)
 }
 
+/// As enc, for a path or a command line: at most 1024 bytes, a longer value cut and ended with "...". The kernel cuts
+/// the text of a USER record at AUDIT_MESSAGE_TEXT_MAX (8560, linux/audit.h); a path of 4095 bytes written in hex
+/// (two characters a byte) took the fields after it out of the record (review 2026-12-17).
+pub(crate) fn enc_cap(raw: &[u8]) -> String {
+    const MAX: usize = 1024;
+    if raw.len() <= MAX {
+        return audit_text(raw);
+    }
+    let mut c = raw[..MAX - 3].to_vec();
+    c.extend_from_slice(b"...");
+    audit_text(&c)
+}
+
 pub(crate) fn emit(text: &str) {
     emit_as(TAG, text)
 }

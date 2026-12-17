@@ -3,34 +3,44 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use auditd_modular::audit_text;
-use crate::{MAX_PER_SEC, RESOLVER_EXE};
+use crate::{MAX_PER_SEC, RESOLVER_EXE, RESOLVER_USER};
 use crate::audit_trail::{sender_by_inode, sender_near, Senders};
 use crate::dns::{addr_text, Flow, Msg, rcode_name, type_name};
 use crate::output::emit;
 use crate::owner::{Owner, owner_of, pid_of_socket, udp_lookup};
 
-/// The users the local resolver runs as (other than root): a query from a socket of such a user whose process was not
-/// read is the resolver's too.
+/// The user the local resolver runs as: the system user "systemd-resolve" (passwd(5)), not root. Only a process of
+/// that user is the resolver: the exe alone is not enough, any user can start /usr/lib/systemd/systemd-resolved with
+/// LD_PRELOAD and send queries from it (review 2026-12-17). No such user: no query is left out as the resolver's.
 pub(crate) fn resolver_uids() -> Vec<u32> {
-    let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return v };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let Ok(exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) else { continue };
-        if std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()) == RESOLVER_EXE {
-            if let Ok(md) = e.metadata() {
-                let uid = std::os::unix::fs::MetadataExt::uid(&md);
-                if uid != 0 && !v.contains(&uid) {
-                    v.push(uid);
-                }
-            }
-        }
-    }
-    v
+    let text = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            (f.next() == Some(RESOLVER_USER)).then(|| f.nth(1)?.parse::<u32>().ok()).flatten()
+        })
+        .filter(|&u| u != 0)
+        .collect()
 }
 
+/// A query of the resolver: from its user, by its program (or by a process that ended before its exe was read).
 pub(crate) fn is_resolver(o: &Owner, uids: &[u32]) -> bool {
-    o.exe == RESOLVER_EXE || (o.exe.is_empty() && o.uid > 0 && uids.contains(&(o.uid as u32)))
+    o.uid > 0 && uids.contains(&(o.uid as u32)) && (o.exe == RESOLVER_EXE || o.exe.is_empty())
+}
+
+/// At most this many bytes of exe and command line in a record: the kernel cuts the text of a USER record at
+/// AUDIT_MESSAGE_TEXT_MAX (8560, linux/audit.h), and a long path written in hex (two characters a byte) took the
+/// name and the results out of it (review 2026-12-17). Cut values end with "...".
+const TEXT_MAX: usize = 1024;
+
+fn capped(v: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if v.len() <= TEXT_MAX {
+        std::borrow::Cow::Borrowed(v)
+    } else {
+        let mut c = v[..TEXT_MAX - 3].to_vec();
+        c.extend_from_slice(b"...");
+        std::borrow::Cow::Owned(c)
+    }
 }
 
 pub(crate) struct Pending {
@@ -41,6 +51,8 @@ pub(crate) struct Pending {
     pub(crate) ino: Option<u32>,
     pub(crate) name: Vec<u8>,
     pub(crate) qtype: u16,
+    /// the query could not be read: status MALFORMED whatever the answer
+    pub(crate) malformed: bool,
     pub(crate) sport: u16,
     pub(crate) owner: Owner,
 }
@@ -95,11 +107,14 @@ pub(crate) fn record(p: &Pending, f: &Flow, answer: Option<&Msg>) -> String {
         Some(m) => (rcode_name(m.rcode), m.answers, m.results.as_slice()),
         None => ("TIMEOUT".into(), 0, &b""[..]),
     };
+    let status = if p.malformed { "MALFORMED".into() } else { status };
+    // name and results before exe and command line: their length is bounded (255 and about 1024 bytes), so a cut
+    // never reaches them
     format!("QUERY pid={} ppid={} uid={} type={} status={} answers={} server={} sport={} latency_ms={} owner={} \
-             exe={} comm={} name={} results={} cmdline={}",
+             name={} results={} comm={} exe={} cmdline={}",
             o.pid, o.ppid, o.uid, type_name(p.qtype), status, answers, addr_text(&f.server), p.sport,
-            p.at.elapsed().as_millis(), o.how, audit_text(&o.exe), audit_text(&o.comm), audit_text(&p.name),
-            audit_text(results), audit_text(&o.cmd))
+            p.at.elapsed().as_millis(), o.how, audit_text(&p.name), audit_text(results), audit_text(&o.comm),
+            audit_text(&capped(&o.exe)), audit_text(&capped(&o.cmd)))
 }
 
 pub(crate) struct Limit {

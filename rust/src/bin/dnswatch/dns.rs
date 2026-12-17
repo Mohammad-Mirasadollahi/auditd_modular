@@ -39,7 +39,9 @@ fn dns_name(m: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
     let mut out = Vec::new();
     let mut i = at;
     let mut end = None;
-    for _ in 0..64 {
+    // each step reads a label (at least 2 bytes, the name stays at most 255) or follows a pointer that goes back: 512
+    // steps cover the longest name (127 one-letter labels) with pointers; 64 refused names that RFC 1035 allows
+    for _ in 0..512 {
         let l = *m.get(i)? as usize;
         if l == 0 {
             return Some((if out.is_empty() { b".".to_vec() } else { out }, end.unwrap_or(i + 1)));
@@ -84,6 +86,8 @@ pub(crate) fn rcode_name(r: u16) -> String {
 }
 
 pub(crate) struct Msg {
+    /// the query could not be read (no question, a name outside RFC 1035); `name` then holds its first bytes
+    pub(crate) malformed: bool,
     pub(crate) id: u16,
     pub(crate) response: bool,
     pub(crate) rcode: u16,
@@ -108,12 +112,20 @@ pub(crate) fn parse_dns(m: &[u8]) -> Option<Msg> {
     let (name, mut i) = dns_name(m, 12)?;
     let qtype = u16at(i)?;
     i += 4;
+    // further questions (servers answer only the first): skipped; one that cannot be read ends the message here
+    let mut whole = true;
     for _ in 1..qd {
-        i = dns_name(m, i)?.1 + 4;
+        match dns_name(m, i) {
+            Some((_, j)) => i = j + 4,
+            None => {
+                whole = false;
+                break;
+            }
+        }
     }
     let mut results = Vec::new();
     let mut answers = 0;
-    if flags & 0x8000 != 0 {
+    if flags & 0x8000 != 0 && whole {
         for _ in 0..an {
             let Some((_, j)) = dns_name(m, i) else { break };
             let (Some(t), Some(len)) = (u16at(j), u16at(j + 8)) else { break };
@@ -143,7 +155,17 @@ pub(crate) fn parse_dns(m: &[u8]) -> Option<Msg> {
             }
         }
     }
-    Some(Msg { id: u16at(0)?, response: flags & 0x8000 != 0, rcode: flags & 0xf, name, qtype, answers, results })
+    Some(Msg { malformed: false, id: u16at(0)?, response: flags & 0x8000 != 0, rcode: flags & 0xf, name, qtype, answers,
+               results })
+}
+
+/// A query that parse_dns refuses (no question, a name outside RFC 1035, cut short): still a packet to port 53 that
+/// carries data out, so it is recorded with its id and the first 64 bytes after the header as its name.
+pub(crate) fn malformed_query(m: &[u8]) -> Option<Msg> {
+    let id = u16::from_be_bytes([*m.first()?, *m.get(1)?]);
+    let body = m.get(12.min(m.len())..).unwrap_or_default();
+    Some(Msg { malformed: true, id, response: false, rcode: 0, name: body[..body.len().min(64)].to_vec(), qtype: 0,
+               answers: 0, results: Vec::new() })
 }
 
 pub(crate) fn addr_text(a: &[u8]) -> String {
@@ -230,5 +252,29 @@ mod tests {
         tcp[9] = 6;
         assert!(udp_of(ETH_P_IP, &tcp).is_none());
         assert_eq!(addr_text(&[127, 0, 0, 53]), "127.0.0.53");
+    }
+
+    #[test]
+    fn long_and_malformed_names() {
+        // 100 one-letter labels: a valid name of 199 characters (64 steps refused it)
+        let name = vec!["a"; 100].join(".");
+        let m = parse_dns(&query(7, &name, 1, false, &[])).unwrap();
+        assert_eq!(m.name, name.as_bytes());
+        // no question, or a label longer than 63: not a DNS message, but a query to port 53 all the same
+        let mut q = query(9, "x.example", 1, false, &[]);
+        q[4] = 0;
+        q[5] = 0;
+        assert!(parse_dns(&q).is_none());
+        let mq = malformed_query(&q).unwrap();
+        assert!(mq.malformed && mq.id == 9 && !mq.response && !mq.name.is_empty());
+        let mut bad = query(10, "x.example", 1, false, &[]);
+        bad[12] = 64;
+        assert!(parse_dns(&bad).is_none());
+        assert!(malformed_query(&bad[..1]).is_none());
+        // a second question that cannot be read: the first one still counts
+        let mut two = query(11, "x.example", 1, false, &[]);
+        two[5] = 2;
+        two.extend_from_slice(&[0xff, 0xff]);
+        assert_eq!(parse_dns(&two).unwrap().name, b"x.example");
     }
 }

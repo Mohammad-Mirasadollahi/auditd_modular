@@ -51,7 +51,7 @@ use auditd_modular::{install_signals, stop_signal};
 use crate::connector::{connector, i32at, signame, u32at};
 use crate::connwatch::conn_watch;
 use crate::exewatch::exe_watch;
-use crate::output::{emit, enc};
+use crate::output::{emit, enc, enc_cap};
 use crate::proc_info::{read_proc, scan};
 
 const NETLINK_CONNECTOR: i32 = 11;
@@ -81,20 +81,30 @@ fn main() {
     std::thread::spawn(exe_watch);
     let mut lost = 0u64;
     let mut last_alert: Option<Instant> = None;
+    let mut last_scan = Instant::now();
+    let mut stale = false;
     let mut data = vec![0u8; 65536];
     while stop_signal() == 0 {
+        // lost events: the table is reread at most once a second, and every overflow is reported (at most one ALERT
+        // every 10 s, with the count since the last one); an overflow that comes alone is reported within a second
+        // (the receive timeout), not only when another one follows
+        if stale && last_scan.elapsed().as_secs_f64() >= 1.0 {
+            table = scan();
+            last_scan = Instant::now();
+            stale = false;
+        }
+        if lost > 0 && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
+            emit(&format!("ALERT events lost overflows={} (process events were dropped by the kernel; table reread)", lost));
+            last_alert = Some(Instant::now());
+            lost = 0;
+        }
         let n = match sock.recv(&mut data) {
             Ok(n) => n,
             Err(e) => match e.raw_os_error() {
                 Some(libc::ENOBUFS) => {
                     // queue overflowed: events are missing
                     lost += 1;
-                    if last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
-                        emit(&format!("ALERT events lost overflows={} (process events were dropped by the kernel; table reread)", lost));
-                        last_alert = Some(Instant::now());
-                        lost = 0;
-                        table = scan();
-                    }
+                    stale = true;
                     continue;
                 }
                 Some(libc::EINTR) | Some(libc::EAGAIN) => continue,
@@ -149,7 +159,7 @@ fn main() {
                             emit(&format!(
                                 "KILLED pid={} ppid={} uid={} signal={} signame={} core={} info={} comm={} cmdline={}",
                                 tgid, ptgid, uid, sig, signame(sig), if code & 0x80 != 0 { "yes" } else { "no" },
-                                src, enc(comm), enc(cmd)));
+                                src, enc(comm), enc_cap(cmd)));
                         }
                     }
                 }

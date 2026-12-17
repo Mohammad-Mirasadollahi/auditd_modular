@@ -460,14 +460,14 @@ filter that passes only UDP port 53 ([Linux Socket Filtering](https://www.kernel
 and writes one `USER` record per query when the answer arrives, EventID 22:
 
 ```
-auditd-modular-dnswatch QUERY pid=4242 ppid=4100 uid=1000 type=A status=NOERROR answers=2 server=127.0.0.53 sport=40312 latency_ms=12 owner=found exe="/usr/bin/curl" comm="curl" name="example.com" results="192.0.2.7;192.0.2.8;" cmdline=..
+auditd-modular-dnswatch QUERY pid=4242 ppid=4100 uid=1000 type=A status=NOERROR answers=2 server=127.0.0.53 sport=40312 latency_ms=12 owner=found name="example.com" results="192.0.2.7;192.0.2.8;" comm="curl" exe="/usr/bin/curl" cmdline=..
 ```
 
 | Field | Meaning |
 | :--- | :--- |
-| `pid`, `ppid`, `uid`, `exe`, `comm`, `cmdline` | the process that sent the query (see `owner`); `pid=-1` when it was not found |
+| `pid`, `ppid`, `uid`, `exe`, `comm`, `cmdline` | the process that sent the query (see `owner`); `pid=-1` when it was not found. `exe` and `cmdline` hold at most 1024 bytes (a longer value is cut and ends with `...`): the kernel cuts the text of a `USER` record at 8560 characters (`AUDIT_MESSAGE_TEXT_MAX`, linux/audit.h), and they come last, after `name` and `results` |
 | `type` | the question type (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `PTR`, `SRV`, `HTTPS`, ... or `TYPEn`) |
-| `status` | the answer code (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, ...; [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 4.1.1), or `TIMEOUT` when no answer came within 3 s |
+| `status` | the answer code (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, ...; [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 4.1.1), or `TIMEOUT` when no answer came within 3 s, or `MALFORMED`: a packet to port 53 that is not a DNS query the watcher can read (no question, a label longer than 63 bytes, cut short); `type` is then `TYPE0` and `name` the first 64 bytes after the header. Data can leave in any packet to port 53, so these are recorded, not dropped |
 | `answers`, `results` | the number of answer records; the `A` and `AAAA` addresses and `CNAME` targets among them, each followed by `;` |
 | `server`, `sport`, `latency_ms` | the server the query went to, the source port of the query, the time to the answer |
 | `name` | the name asked for (first question) |
@@ -495,8 +495,10 @@ have `owner=gone`, and a trusted program of the network filter ([network.md](net
 **Local resolver.** A query sent to a local caching resolver (systemd-resolved at `127.0.0.53`) is recorded with
 the program that asked. The resolver's own queries to the upstream server (it forwarding a query it was asked, or
 refreshing its cache) are not recorded: their process would always be the resolver (`--keep-resolver` records
-them too); a query whose process was not read but whose socket belongs to the resolver's user (not root) is
-treated the same way. A name the resolver answers from its cache is still recorded, as it sends an answer packet.
+them too). The resolver is a process of the system user `systemd-resolve` (passwd(5); its unit runs it as that user)
+running `/usr/lib/systemd/systemd-resolved`, or a process of that user whose program was not read: the program alone
+is not enough, as any user can start that file (with `LD_PRELOAD`) and send queries from it. A host without that
+user leaves no query out. A name the resolver answers from its cache is still recorded, as it sends an answer packet.
 
 **Not seen:** DNS over TCP (large answers, zone transfers), DNS over TLS (853) or HTTPS (DoH: encrypted, port 443),
 DNS on a port other than 53, names resolved without a packet (`/etc/hosts`, `nscd`, systemd-resolved asked over

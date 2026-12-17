@@ -57,7 +57,10 @@ const fn word(b: &[u8; 4]) -> u32 {
 
 /// Classic BPF for the audit multicast socket (the program sees the netlink message: 16-byte header, then the record
 /// text, which ends at the message length): a SYSCALL record whose text ends with key="tactic_c2_network_out" (the key
-/// is its last field), or a SOCKADDR record whose saddr (hex, the last field) is AF_INET or AF_INET6 port 53.
+/// is its last field), and every SOCKADDR record. The port of a SOCKADDR is read in user space (sockaddr_server): the
+/// kernel records saddr with the length the program passed (move_addr_to_kernel, up to 128 bytes), so its offset from
+/// the end of the text is not fixed, and a sendto with a longer address length hid the sender from a filter that
+/// assumed 16 or 28 bytes (review 2026-12-17).
 /// nlmsg_type is in host order (little-endian on x86): SYSCALL 1300 reads as 0x1405, SOCKADDR 1306 as 0x1a05.
 pub(crate) fn audit_filter() -> Vec<SockFilter> {
     let f = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
@@ -65,34 +68,20 @@ pub(crate) fn audit_filter() -> Vec<SockFilter> {
     vec![
         f(0x28, 0, 0, 4),                    // 0  ldh [4] nlmsg_type
         f(0x15, 1, 0, t(AUDIT_SYSCALL)),     // 1  SYSCALL -> 3
-        f(0x15, 11, 26, t(AUDIT_SOCKADDR)),  // 2  SOCKADDR -> 14, else reject
+        f(0x15, 11, 12, t(AUDIT_SOCKADDR)),  // 2  SOCKADDR -> accept, else reject
         f(0x80, 0, 0, 0),                    // 3  ld len
         f(0x14, 0, 0, 16),                   // 4  A -= 16: the last 16 bytes
         f(0x07, 0, 0, 0),                    // 5  tax
         f(0x40, 0, 0, 0),                    // 6  ld [x+0]
-        f(0x15, 0, 21, word(b"_c2_")),       // 7
+        f(0x15, 0, 7, word(b"_c2_")),        // 7
         f(0x40, 0, 0, 4),                    // 8  ld [x+4]
-        f(0x15, 0, 19, word(b"netw")),       // 9
+        f(0x15, 0, 5, word(b"netw")),        // 9
         f(0x40, 0, 0, 8),                    // 10 ld [x+8]
-        f(0x15, 0, 17, word(b"ork_")),       // 11
+        f(0x15, 0, 3, word(b"ork_")),        // 11
         f(0x40, 0, 0, 12),                   // 12 ld [x+12]
-        f(0x15, 14, 15, word(b"out\"")),     // 13 -> accept, else reject
-        f(0x80, 0, 0, 0),                    // 14 ld len
-        f(0x14, 0, 0, 32),                   // 15 A -= 32: sockaddr_in is 16 bytes, 32 hex digits
-        f(0x07, 0, 0, 0),                    // 16 tax
-        f(0x40, 0, 0, 0),                    // 17 ld [x+0]
-        f(0x15, 0, 2, word(b"0200")),        // 18 AF_INET, else -> 21
-        f(0x40, 0, 0, 4),                    // 19 ld [x+4]
-        f(0x15, 7, 8, word(b"0035")),        // 20 port 53 -> accept, else reject
-        f(0x80, 0, 0, 0),                    // 21 ld len
-        f(0x14, 0, 0, 56),                   // 22 A -= 56: sockaddr_in6 is 28 bytes
-        f(0x07, 0, 0, 0),                    // 23 tax
-        f(0x40, 0, 0, 0),                    // 24 ld [x+0]
-        f(0x15, 0, 3, word(b"0A00")),        // 25 AF_INET6, else reject
-        f(0x40, 0, 0, 4),                    // 26 ld [x+4]
-        f(0x15, 0, 1, word(b"0035")),        // 27 port 53 -> accept, else reject
-        f(0x06, 0, 0, 0x40000),              // 28 accept
-        f(0x06, 0, 0, 0),                    // 29 reject
+        f(0x15, 0, 1, word(b"out\"")),      // 13 -> accept, else reject
+        f(0x06, 0, 0, 0x40000),              // 14 accept
+        f(0x06, 0, 0, 0),                    // 15 reject
     ]
 }
 
@@ -239,11 +228,12 @@ mod tests {
         assert!(ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=44 success=yes exit=29 a0=3 pid=7 subj=unconfined key=\"tactic_c2_network_out\"")));
         assert!(!ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=59 key=\"tactic_exec\"")));
         assert!(!ok(&rec(AUDIT_SYSCALL, "x")));
+        // every SOCKADDR passes, whatever its length (sendto with addrlen 128 records 256 hex digits); the port is read
+        // in user space (sockaddr_server)
         assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1797454666.712:532703): saddr=02000035010101010000000000000000")));
-        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1797454666.712:532703): saddr=020001BB010101010000000000000000")));
         assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=0A000035000000000000000000000000000000000000000100000000")));
-        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=0A0001BB000000000000000000000000000000000000000100000000")));
-        assert!(!ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=01002F746D70")));
+        let long = format!("audit(1.2:3): saddr=0200003501010101{}", "0".repeat(256 - 16));
+        assert!(ok(&rec(AUDIT_SOCKADDR, &long)));
         assert!(!ok(&rec(1320, "audit(1.2:3): ")));
         assert!(!ok(&rec(1302, "audit(1.2:3): item=0 name=\"x\" saddr=02000035010101010000000000000000")));
     }
