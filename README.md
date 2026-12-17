@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 78)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 79)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
