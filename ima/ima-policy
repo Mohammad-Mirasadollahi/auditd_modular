@@ -1,0 +1,6 @@
+# IMA policy of Auditd-Modular (installed as /etc/ima/ima-policy by scripts/deploy.sh --ima; systemd loads it at boot).
+# One rule: when a kernel module is loaded from a file (finit_module), the kernel hashes that file and writes an
+# INTEGRITY_RULE audit record with its path and hash, in the same event as the system call: EventID 6 then carries
+# the hash (docs/event-ids.md, "Kernel modules"). Nothing is measured, appraised or refused.
+# ima_policy: https://www.kernel.org/doc/Documentation/ABI/testing/ima_policy ("audit", "func=MODULE_CHECK")
+audit func=MODULE_CHECK

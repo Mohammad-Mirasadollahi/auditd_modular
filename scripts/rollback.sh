@@ -68,6 +68,12 @@ if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ]; then
   systemctl daemon-reload
   echo "DNS watcher removed"
 fi
+REPO_IMA="$(cd "$(dirname "$0")/.." && pwd)/ima/ima-policy"
+if [ -f /etc/ima/ima-policy ] && cmp -s "$REPO_IMA" /etc/ima/ima-policy; then
+  # only this project's policy (deploy --ima); the kernel keeps the loaded one until the next boot
+  mv /etc/ima/ima-policy "$BACKUP/"
+  echo "IMA policy file removed: the kernel keeps the loaded policy (module hashes) until the next boot"
+fi
 if [ -f /etc/auditd-modular/config.toml ]; then
   # kept in place (and copied): the operator's work; nothing reads it once the enricher is gone
   cp -p /etc/auditd-modular/config.toml "$BACKUP/"

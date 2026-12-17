@@ -195,11 +195,11 @@ impl Enricher {
                 fr
             }
         };
-        // module 36 (EventID 11 or 29: the file's first bytes), module 27 (25) and the ptrace write rules of module 20
-        // (8, EVENT.Injection): decided on the parsed event
+        // module 36 (EventID 11 or 29: the file's first bytes), module 27 (25), the ptrace write rules of module 20
+        // (8, EVENT.Injection) and module loads (6, EVENT.Module): decided on the parsed event
         let key_is = |k: &str| keyb.len() == k.len() + 2 && &keyb[1..keyb.len() - 1] == k.as_bytes();
         if (ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,") && key_is(DROP_KEY)) || key_is(PROC_MEM_KEY)
-            || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY)
+            || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY) || ev_frag.starts_with(b",\"EVENT\":{\"EventID\":6,")
         {
             return Res::Slow;
         }

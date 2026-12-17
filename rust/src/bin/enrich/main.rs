@@ -57,6 +57,7 @@ mod follower;
 mod inject;
 mod json;
 mod modes;
+mod module_load;
 mod output;
 mod procfs;
 mod tables;

@@ -6,10 +6,10 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--dnswatch] [--net-filter] [--config]
+#                        [--procwatch] [--dnswatch] [--net-filter] [--config] [--ima]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
 #     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter
-#                      --config --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
+#                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
 #     --rules LIST     rule modules by numeric prefix (default: all); "none" installs no rule module
@@ -49,6 +49,9 @@
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #   --dnswatch       install the DNS watcher (auditd-modular-dnswatch, service of the same name): a USER record
 #                    (EventID 22, DET-088) for every DNS query a process sends, with that process (docs/event-ids.md)
+#   --ima            the IMA policy ima/ima-policy as /etc/ima/ima-policy (loaded at boot by systemd, and now when no
+#                    IMA policy is loaded yet): the kernel hashes every kernel module loaded from a file, and EventID 6
+#                    carries that hash (docs/event-ids.md, "Kernel modules"). Never replaces another IMA policy.
 #     --apply          actually change the system (otherwise dry run)
 # The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
 # (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
@@ -59,7 +62,7 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-DO_CFG=0; OTHER=0
+DO_CFG=0; OTHER=0; DO_IMA=0
 APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
@@ -89,6 +92,7 @@ while [ $# -gt 0 ]; do
     --procwatch) DO_PW=1 ;;
     --dnswatch) DO_DNS=1 ;;
     --net-filter) DO_NET=1 ;;
+    --ima) DO_IMA=1 ;;
     --ceiling) shift; CEILING="$1"
       case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -98,7 +102,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_NET=1; DO_CFG=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_NET=1; DO_CFG=1; DO_IMA=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
@@ -121,4 +125,5 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 . "$REPO/scripts/deploy/kernel.sh"
 . "$REPO/scripts/deploy/laurel_log.sh"
 . "$REPO/scripts/deploy/network.sh"
+. "$REPO/scripts/deploy/ima.sh"
 . "$REPO/scripts/deploy/load.sh"

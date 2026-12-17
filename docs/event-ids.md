@@ -217,6 +217,30 @@ pid, and the address written (`POKETEXT`/`POKEDATA`: in the target's memory; `PO
 which holds the registers; `SETREGSET`: the register set; `null` for `SETREGS` and `SETFPREGS`). Failed requests are
 recorded too (`SYSCALL.success`). In the reference path only; `--classify` answers 8 without the object.
 
+**After step 2: kernel module loads.** An `init_module` or `finit_module` event (EventID 6, DET-004) gets
+`EVENT.Module` = `{"Name": "cordic", "Path": "/usr/lib/modules/.../cordic.ko.zst", "Hashes": "SHA256=..."}`:
+- `Name`: the `KERN_MODULE` record, the name the kernel read from the module
+  ([kernel/audit.c](https://github.com/torvalds/linux/blob/master/kernel/audit.c) `audit_log_kern_module`); `null`
+  when the load failed before that (a bad file descriptor, a file that is no module).
+- `Path` and `Hashes`: the `INTEGRITY_RULE` record that IMA writes, in the same event, for the file `finit_module`
+  loads when the IMA policy has the rule `audit func=MODULE_CHECK`
+  ([ima_policy](https://www.kernel.org/doc/Documentation/ABI/testing/ima_policy); `ima/ima-policy`, installed by
+  `deploy.sh --ima`): the kernel hashes the bytes it loads (a compressed module as it is on disk, so the hash is that
+  of the `.ko.zst` file), with its default algorithm (`CONFIG_IMA_DEFAULT_HASH`, SHA256 on Ubuntu). A module loaded
+  from a `memfd` (no file in any file system) has the path `memfd:<name>`, the name the program gave it (lab).
+- `Path` and `Hashes` are `null` without that policy, for `init_module` (a module passed from memory has no file:
+  IMA does not hash it), and when IMA has already audited that file in this boot and it has not changed since: IMA
+  writes the record once a file (`IMA_AUDITED`,
+  [security/integrity/ima/ima_api.c](https://github.com/torvalds/linux/blob/master/security/integrity/ima/ima_api.c)
+  `ima_audit_measurement`), so the first load of every file, a new or changed one included, carries its hash; a
+  module loaded again from the same file is found by `Name` in the earlier event.
+
+The IMA policy: the kernel takes one per boot when `CONFIG_IMA_WRITE_POLICY` is off (Ubuntu). `deploy.sh --ima`
+installs `/etc/ima/ima-policy`, which systemd loads at boot, writes it into the kernel now when no policy is loaded
+yet in this boot, and never replaces another policy (a host with its own IMA policy adds the line itself). The rule
+only audits: nothing is measured, appraised or refused. In the reference path only; `--classify` answers 6 without
+the object.
+
 **After step 2: process tampering.** An event whose rule key is `tactic_evasion_proc_mem` (module 27: a file under
 `/proc` opened for writing) becomes EventID 25 with DET-084 when its `PATH` item (decoded, joined with `CWD.cwd` when
 relative, normalized) is `/proc/N/mem`, `/proc/N/task/T/mem`, `/proc/self/mem` or `/proc/thread-self/mem`;

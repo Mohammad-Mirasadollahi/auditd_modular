@@ -4,6 +4,7 @@ use auditd_modular::now_s;
 use serde_json::{Map, Value};
 use crate::file_drop::dropped_executable;
 use crate::inject::inject_event;
+use crate::module_load::module_event;
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
 use crate::procfs::{comm_check, event_time, is_recent};
 use crate::tamper::tamper_event;
@@ -18,13 +19,18 @@ impl Enricher {
         };
         if !ev.contains_key("EVENT") {
             let mut c = self.t.classify_event(ev);
-            // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29)
+            // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29), the module of a
+            // module load (6)
             let mut extra: Option<(&str, Map<String, Value>)> = None;
             if let Some(o) = inject_event(ev) {
                 extra = Some(("Injection", o)); // EventID 8 and DET-089 come from the tables (step 2, by key)
             } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
+            } else if c.0 == 6 {
+                if let Some(o) = module_event(ev) {
+                    extra = Some(("Module", o));
+                }
             } else if c.0 == 11 && !self.learning {
                 if let Some((path, kind)) = dropped_executable(ev, &mut self.drop) {
                     c = (29, vec!["DET-083".to_string()], Vec::new());

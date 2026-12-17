@@ -264,6 +264,15 @@ queries from the socket itself; for a program that closes its socket within mill
 unit (EventID 4); hunt on names (`name`), `NXDOMAIN` bursts, `TXT` queries and unusual programs (`exe`). Fields,
 `owner` values and what it cannot see: [event-ids.md](event-ids.md#dns-queries-dns-watcher).
 
+### Kernel module hashes (IMA)
+`sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,
+`audit func=MODULE_CHECK`): the kernel then hashes every kernel module it loads from a file and EventID 6 carries
+`EVENT.Module` with the module's name, file and hash ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)). The
+kernel takes one IMA policy per boot (Ubuntu: `CONFIG_IMA_WRITE_POLICY` is off): deploy loads it now when none is
+loaded yet, otherwise it applies from the next boot; a host that has its own `/etc/ima/ima-policy` keeps it (add the
+line to it). Rollback removes the file; the loaded policy stays until the next boot. It only audits: no file is
+measured, appraised or refused.
+
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the

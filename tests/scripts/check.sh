@@ -67,8 +67,8 @@ run 2 "needs a number" "deploy.sh --backlog x"                 env PATH="$SAFE" 
 run 2 "yes or no" "deploy.sh --raw-log maybe"                  env PATH="$SAFE" /bin/sh scripts/deploy.sh --raw-log maybe
 run 2 "cannot be combined" "deploy.sh --all --no-enrich"       env PATH="$SAFE" /bin/sh scripts/deploy.sh --all --no-enrich
 # the help text: each line of the --all list is whole (two lines were once joined)
-sh scripts/deploy.sh --help 2>&1 | grep -q -- '--config --laurel-log ram'; res $? "deploy.sh --help: --all list intact"
-grep -q -- '--net-filter --config --laurel-log ram' README.md; res $? "README: --all list names --config"
+sh scripts/deploy.sh --help 2>&1 | grep -q -- '--config --ima --laurel-log ram'; res $? "deploy.sh --help: --all list intact"
+grep -q -- '--net-filter --config --ima --laurel-log ram' README.md; res $? "README: --all list names --config and --ima"
 
 echo "== skip rule"
 # the 32-bit syscalls the kernel counts in a watch's classes must stay out of the skip rule (probe does not list them)

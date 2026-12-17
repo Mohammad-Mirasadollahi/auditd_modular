@@ -109,9 +109,9 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter --config --laurel-log ram` with all rule modules.
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter --config --ima --laurel-log ram` with all rule modules.
 Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`,
-`--net-filter`, `--rules 00,10,...`
+`--net-filter`, `--ima`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 
 #### Command-line enricher (`--enrich`)
@@ -189,7 +189,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 77)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 78)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -301,6 +301,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` (its steps are in `scripts/deploy/`) |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
+| `ima/ima-policy` | IMA policy `audit func=MODULE_CHECK`: the hash of every kernel module loaded from a file, in EventID 6 (`deploy.sh --ima`) |
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich/` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |
 | `rust/src/bin/capacity/` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
