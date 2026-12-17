@@ -387,7 +387,8 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   through `/proc/PID/mem` are 25 (DET-084) and through `process_vm_writev` 10 (DET-008).
 - **18:** Sysmon 18 records a client connecting to a named pipe. A Linux named pipe is a FIFO: both ends open it
   by name, the reader and the writer ([fifo(7)](https://man7.org/linux/man-pages/man7/fifo.7.html)), so 18 is every
-  successful open of a FIFO, by either end (a read-only open: the reader; written: the writer). There is no server
+  successful open of a FIFO, by either end (a read-only open: the reader; written: the writer), except an `O_PATH`
+  open with `open`/`openat` (it resolves the name and opens no end). There is no server
   and client, so there is no direction. Anonymous pipes (shell `|`, `<(...)`) are not named pipes and are left out,
   also when they are reopened through `/dev/fd/N` or `/dev/stdin` (module 25, a filesystem rule for pipefs). The
   FIFO's creation is 17 (DET-010).

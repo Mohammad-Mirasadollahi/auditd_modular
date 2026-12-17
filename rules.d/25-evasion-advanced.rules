@@ -24,7 +24,15 @@
 # https://github.com/torvalds/linux/blob/master/include/uapi/linux/magic.h ; the filesystem list: auditctl(8).
 # Lab: no FIFO open in 10 minutes on an idle host; one "cat fifo" plus "echo x > fifo" make 2 records.
 # Every user (a reverse shell started by a service has auid unset) and both ABIs.
+# O_PATH (0x200000, include/uapi/asm-generic/fcntl.h) only resolves the name: no end of the pipe is opened (open(2)
+# https://man7.org/linux/man-pages/man2/open.2.html,
+# "O_PATH"), so those opens are left out (systemd resolves paths this way). openat2 passes its flags in a structure
+# audit does not record: an O_PATH openat2 of a FIFO is still recorded.
 -a never,filesystem -F fstype=0x50495045
+-a never,exit -F arch=b64 -S openat -F a2&0x200000 -F filetype=fifo
+-a never,exit -F arch=b64 -S open -F a1&0x200000 -F filetype=fifo
+-a never,exit -F arch=b32 -S openat -F a2&0x200000 -F filetype=fifo
+-a never,exit -F arch=b32 -S open -F a1&0x200000 -F filetype=fifo
 -a always,exit -F arch=b64 -S open,openat,openat2 -F filetype=fifo -F success=1 -k tactic_execution_pipe_open
 -a always,exit -F arch=b32 -S open,openat,openat2 -F filetype=fifo -F success=1 -k tactic_execution_pipe_open
 
