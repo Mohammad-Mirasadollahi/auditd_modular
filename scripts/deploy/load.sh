@@ -3,19 +3,28 @@
 # Part of scripts/deploy.sh, sourced by it: uses and sets its variables; not run on its own.
 echo "== Load"
 if [ "$APPLY" -eq 1 ]; then
-  load_quiet   # errors shown; auditctl's notes on every -w line and the status lines are not
+  # A rule that does not load, or a skip rule that cannot be made, stops the deploy before the integrity baseline:
+  # a baseline of what was loaded would make the integrity check report OK for rules that are missing
+  LOADFAIL=0
+  load_quiet || LOADFAIL=1   # errors shown; auditctl's notes on every -w line and the status lines are not
   # 02-skip-unwatched.rules from the rules just loaded (docs/performance.md, "Skip rule for unwatched syscalls");
   # loaded again only when it changed. The installed copy is what the integrity check runs (--check).
   install -m 0700 "$REPO/scripts/gen-skip-rules.sh" /usr/local/sbin/auditd-modular-skip-rules
   [ -f /etc/audit/rules.d/02-skip-unwatched.rules ] && cp -p /etc/audit/rules.d/02-skip-unwatched.rules "$BACKUP/"
-  if [ "$(/usr/local/sbin/auditd-modular-skip-rules --apply)" = changed ]; then
+  sk=$(/usr/local/sbin/auditd-modular-skip-rules --apply) || { echo "ERROR: auditd-modular-skip-rules --apply failed" >&2; LOADFAIL=1; }
+  if [ "$sk" = changed ]; then
     echo "== Skip rule for unwatched syscalls changed: loading again"
-    load_quiet
+    load_quiet || LOADFAIL=1
   fi
-  /usr/local/sbin/auditd-modular-skip-rules --check || true
+  /usr/local/sbin/auditd-modular-skip-rules --check || LOADFAIL=1
   pkill -HUP -x auditd || true
   sleep 2
   auditctl -s
+  if [ "$LOADFAIL" -eq 1 ]; then
+    echo "ERROR: the rules did not load as written (above): no integrity baseline written; fix and run deploy again" >&2
+    echo "Backup: $BACKUP"
+    exit 1
+  fi
   if [ -x /usr/local/sbin/auditd-modular-integrity ]; then
     /usr/local/sbin/auditd-modular-integrity --baseline
     systemctl is-enabled --quiet auditd-modular-integrity.timer 2>/dev/null && systemctl start auditd-modular-integrity.timer

@@ -15,6 +15,10 @@ fi
 BIN="$REPO/rust/target/release"
 bins_ready() {  # the Rust binaries exist and match their sources; builds them if not (and cargo is there)
   sh "$REPO/scripts/build.sh" --check && return 0
+  if [ "$APPLY" -ne 1 ]; then
+    # a dry run touches nothing, rust/target included
+    echo "DRY-RUN: the binaries are missing or older than rust/: would build them (scripts/build.sh)"; return 0
+  fi
   if command -v cargo >/dev/null; then
     echo "== Build (scripts/build.sh): the binaries are missing or older than rust/"
     sh "$REPO/scripts/build.sh" >/dev/null && return 0

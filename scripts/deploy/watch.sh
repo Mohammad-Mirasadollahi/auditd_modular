@@ -30,13 +30,17 @@ load_quiet() {  # augenrules --load; its errors shown, auditctl's note on every 
   printf '%s\n' "$out" | grep -v -e '^Old style watch rules are slower' -e '^No rules' -e '^$' -e '^enabled ' \
     -e '^failure ' -e '^pid ' -e '^rate_limit ' -e '^backlog' -e '^lost ' -e '^loginuid_immutable ' >&2 || true
   [ "$rc" -eq 0 ] || echo "ERROR: augenrules reported a failure (above): the other rules are loaded" >&2
+  return "$rc"
 }
-load_rules() {  # rules.d, then the skip rule and the read gate from the rules loaded (a new read watch needs it)
-  load_quiet
+load_rules() {  # rules.d, then the skip rule and the read gate from the rules loaded (a new read watch needs it);
+  # status 1 when a load or the skip rule failed (the caller then writes no integrity baseline)
+  lrc=0; load_quiet || lrc=1
   install -m 0700 "$REPO/scripts/gen-skip-rules.sh" /usr/local/sbin/auditd-modular-skip-rules
-  if [ "$(/usr/local/sbin/auditd-modular-skip-rules --apply)" = changed ]; then
+  sk=$(/usr/local/sbin/auditd-modular-skip-rules --apply) || { echo "ERROR: auditd-modular-skip-rules --apply failed" >&2; lrc=1; }
+  if [ "$sk" = changed ]; then
     echo "skip rule and read gate regenerated: loading again"
-    load_quiet
+    load_quiet || lrc=1
   fi
-  /usr/local/sbin/auditd-modular-skip-rules --check || true
+  /usr/local/sbin/auditd-modular-skip-rules --check || lrc=1
+  return "$lrc"
 }

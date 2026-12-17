@@ -40,9 +40,21 @@ echo "## Do not edit: re-run the generator. Registry: docs/detection-registry.md
 echo; echo "# DET-013 raw reads of the disks of this host (the memory watch /dev/mem is static, module 25). No MITRE mapping (hunting"
 echo "# telemetry); sources: Linux block device names https://www.kernel.org/doc/Documentation/admin-guide/devices.txt,"
 echo "# audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html (-w path -p r)."
+echo "# Disks, their partitions (/sys/block/<disk>/<partition>/partition,"
+echo "# https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-block) and device-mapper and md devices"
+echo "# (dm-N: LVM, LUKS; mdN: RAID): a file system on a partition or a logical volume is read raw through that device"
+echo "# (debugfs, dd). /dev/mapper/<name> is a symlink to /dev/dm-N, the watch is on the inode. Lab: no read"
+echo "# of a partition or dm device in 10 minutes."
 for b in /sys/block/*; do
   n=${b##*/}
-  case "$n" in sd*|vd*|xvd*|hd*|nvme*n*|mmcblk*) [ -b "/dev/$n" ] && echo "-w /dev/$n -p r -k tactic_cred_raw_disk" ;; esac
+  case "$n" in
+    sd*|vd*|xvd*|hd*|nvme*n*|mmcblk*)
+      [ -b "/dev/$n" ] && echo "-w /dev/$n -p r -k tactic_cred_raw_disk"
+      for pt in "$b/$n"*; do
+        [ -f "$pt/partition" ] && [ -b "/dev/${pt##*/}" ] && echo "-w /dev/${pt##*/} -p r -k tactic_cred_raw_disk"
+      done ;;
+    dm-*|md*) [ -b "/dev/$n" ] && echo "-w /dev/$n -p r -k tactic_cred_raw_disk" ;;
+  esac
 done
 
 echo; echo "# DET-033 systemd user units (system-wide user dirs) — T1543.002"

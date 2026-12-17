@@ -62,7 +62,8 @@ if [ "$DO_CFG" -eq 1 ] && [ "$OTHER" -eq 0 ]; then
   rc=0; config_step || rc=1
   [ "$rc" -eq 0 ] && { net_watch_step || rc=1; }
   [ "$rc" -eq 0 ] && { watch_step || rc=1; }
-  if [ "$RULES_CHANGED" -eq 1 ]; then load_rules
+  if [ "$RULES_CHANGED" -eq 1 ]; then
+    [ "$APPLY" -eq 1 ] && { load_rules || { echo "ERROR: the rules did not load as written: no integrity baseline" >&2; rc=1; }; }
   elif [ "$APPLY" -ne 1 ]; then echo "DRY-RUN: augenrules --load and the skip rule, if a rule file changes"; fi
   if [ "$rc" -eq 0 ] && [ -x /usr/local/sbin/auditd-modular-integrity ]; then
     run /usr/local/sbin/auditd-modular-integrity --baseline

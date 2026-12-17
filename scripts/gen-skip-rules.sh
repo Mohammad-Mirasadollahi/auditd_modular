@@ -187,6 +187,9 @@ if [ "$MODE" = "--check" ]; then
   grep -q '^OFF' "$T/gate" && : > "$T/gate"
   sed -n '/^## open gate/,$p' "$OUT" 2>/dev/null | grep '^-a' > "$T/gate.file" || true
   cmp -s "$T/gate" "$T/gate.file" || bad="$bad open-gate-stale"
+  # every rule of the file is loaded: auditctl refuses a rule it cannot parse and goes on with the next (-c), so a
+  # copy of the gate that failed to load would let the "never" after it skip the opens that copy keeps
+  [ "${last:-0}" -eq "$(grep -c '^-a' "$OUT")" ] || bad="$bad not-loaded:${last:-0}-of-$(grep -c '^-a' "$OUT")"
   for a in b64 b32; do
     held=$(grep -- "key=$KEY" "$T/loaded" | grep -v -- " -F a2=" | grep -- "arch=$a " | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n' | sort -u)
     [ -n "$held" ] || continue
