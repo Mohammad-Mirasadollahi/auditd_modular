@@ -11,6 +11,8 @@ t72() { elog=/var/log/auditd-modular/audit.log
         # ELF relocatable (e_type 1, what a compiler writes) and plain text: not programs
         printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\001\000' > $d/object.o
         printf 'plain text\n' > $d/plain.txt
+        # a program written 0.4 s after its open (the enricher reads an empty file again once the event is 1 s old)
+        python3 -I -c 'import os, sys, time; fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o755); time.sleep(0.4); os.write(fd, open("/usr/bin/true", "rb").read()); os.close(fd)' "$d/late.bin"
         sleep 4
         newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
@@ -32,11 +34,12 @@ r = [(b.get("EventID") == 29 and b.get("DET") == ["DET-083"] and (b.get("File") 
      (s.get("EventID") == 29 and (s.get("File") or {}).get("Type") == "script", "script with #! created in /tmp: EventID 29, File.Type script"),
      (g("a%2bb%25c.bin").get("EventID") == 29, "program whose name Laurel encodes (+ and %): EventID 29"),
      (g("object.o").get("EventID") == 11 and g("plain.txt").get("EventID") == 11,
-      "object file and plain text created in /tmp: stay EventID 11")]
+      "object file and plain text created in /tmp: stay EventID 11"),
+     (g("late.bin").get("EventID") == 29, "program written 0.4 s after its open: EventID 29 (read again)")]
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #72 " + x)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test72.json" "$d"
-        rm -rf $d; tally 72 4; }
+        rm -rf $d; tally 72 5; }
 
 t73() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] && auditctl -l 2>/dev/null | grep -q tactic_evasion_proc_mem || { echo "SKIP  #73 enricher or 27-process-tamper rules not loaded"; return; }

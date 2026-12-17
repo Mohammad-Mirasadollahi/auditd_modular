@@ -268,8 +268,13 @@ not core dumps) or a file starting with `#!` makes the event EventID 29 with DET
 read (deleted, not a regular file); a file of a program in another mount namespace (systemd `PrivateTmp=yes`, a
 container: its `/tmp/x` is not the host's `/tmp/x`, lab-tested with `systemd-run -p PrivateTmp=yes`); a name relative
 to another directory descriptor (`openat` with a `dirfd`: the joined path is another file, which the inode check
-refuses); and a file whose first bytes are written more than about a second after it was created (lab: a file written
-1.5 s after `open` stayed 11; `cp` writes at once). The read runs in a thread of its own: when it takes more than 200
+refuses); and a file whose first bytes are written more than a second after it was created. A program writes right
+after its open (`cp`, `cat > f`, a download), but the enricher can see the event within a millisecond of the open:
+a file that is still empty, or shorter than an ELF header and starting like one (or with `#`), is read again once
+its event is 1 s old (lab: before, 9 of 80 `cat /usr/bin/true > /tmp/f` stayed 11; a file written 0.4 s after its
+open is 29, test #72). That wait is to a point in time (event time + 1 s), not a pause per file: an enricher already
+1 s behind the events does not wait, its rate does not drop and the events keep their order; at most it runs 1 s
+behind while files are being created empty. The read runs in a thread of its own: when it takes more than 200
 ms (a FUSE or network file system that does not answer) the event stays 11, the enricher writes `WARN
 executable_check_stalled` (EventID 143) and skips the check until that read returns (`INFO executable_check_resumed`
 with the number of files not checked). The read may update the file's access time (relatime). The check is in the
