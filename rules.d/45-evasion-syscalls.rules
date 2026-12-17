@@ -2,11 +2,15 @@
 ## Registry: DET-062..DET-067. Sorts after 40: broad syscall rules come after the path rules, so a chown on a watched
 ## file (e.g. /etc/shadow) keeps the more specific key. Constants were read from the lab host's kernel headers.
 ## auid!=unset = any logged-in session (root included); daemons are excluded where noted.
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-062 Ownership changes — T1222.002 (names chown and chmod) https://attack.mitre.org/techniques/T1222/002/
 # chown(2) https://man7.org/linux/man-pages/man2/chown.2.html
 # chmod is DET-027 (module 40, key tactic_privesc_perm). Package installs from a session also chown (software_mgmt).
 -a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid!=unset -k tactic_evasion_perm
+-a always,exit -F arch=b32 -S chown,chown32,fchown,fchown32,lchown,lchown32,fchownat -F auid!=unset -k tactic_evasion_perm
 
 # DET-063 Inode flags: immutable / append-only (chattr +i / +a) — T1222.002
 # ioctl_iflags(2): FS_IOC_SETFLAGS, FS_IMMUTABLE_FL https://man7.org/linux/man-pages/man2/ioctl_iflags.2.html
@@ -16,13 +20,25 @@
 # Elastic "File made Immutable by Chattr"
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_chattr_immutable_file.toml
 -a always,exit -F arch=b64 -S ioctl -F a1=0x40086602 -F auid!=unset -k tactic_evasion_immutable
+# 32-bit: FS_IOC32_SETFLAGS = _IOW('f', 2, int) = 0x40046602 (the flags are an int there), include/uapi/linux/fs.h
+#   https://github.com/torvalds/linux/blob/master/include/uapi/linux/fs.h
+-a always,exit -F arch=b32 -S ioctl -F a1=0x40046602 -F auid!=unset -k tactic_evasion_immutable
+# ... and the 64-bit value from a 32-bit program: compat_sys_ioctl passes any other command on to do_vfs_ioctl,
+# which takes FS_IOC_SETFLAGS (lab: a 32-bit FS_IOC_GETFLAGS 0x80086601 returned 0)
+#   https://github.com/torvalds/linux/blob/master/fs/ioctl.c
+-a always,exit -F arch=b32 -S ioctl -F a1=0x40086602 -F auid!=unset -k tactic_evasion_immutable
 
 # DET-064 Socket filters (classic BPF / eBPF on a socket, e.g. BPFDoor) — T1205.002
 # https://attack.mitre.org/techniques/T1205/002/
 # socket(7): SO_ATTACH_FILTER (26), SO_ATTACH_BPF (50) at level SOL_SOCKET (1) https://man7.org/linux/man-pages/man7/socket.7.html
 # No auid filter: implants run as daemons. DHCP clients and packet capture tools also attach filters.
 -a always,exit -F arch=b64 -S setsockopt -F a1=1 -F a2=26 -k tactic_evasion_socket_filter
+# 32-bit: the direct setsockopt syscall only. Through socketcall(2) (SYS_SETSOCKOPT 14) the level and option are in
+# memory, which audit cannot filter: a 32-bit program that uses socketcall attaches a filter unrecorded (inferred:
+# glibc built for kernels before 4.3 uses socketcall on i386). https://man7.org/linux/man-pages/man2/socketcall.2.html
+-a always,exit -F arch=b32 -S setsockopt -F a1=1 -F a2=26 -k tactic_evasion_socket_filter
 -a always,exit -F arch=b64 -S setsockopt -F a1=1 -F a2=50 -k tactic_evasion_socket_filter
+-a always,exit -F arch=b32 -S setsockopt -F a1=1 -F a2=50 -k tactic_evasion_socket_filter
 
 # DET-065 Kernel ring buffer cleared (dmesg -C / -c) — T1685.006 https://attack.mitre.org/techniques/T1685/006/
 # syslog(2): SYSLOG_ACTION_READ_CLEAR (4), SYSLOG_ACTION_CLEAR (5) https://man7.org/linux/man-pages/man2/syslog.2.html
@@ -30,7 +46,9 @@
 # Elastic "Attempt to Clear Kernel Ring Buffer"
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_clear_kernel_ring_buffer.toml
 -a always,exit -F arch=b64 -S syslog -F a0=4 -k tactic_evasion_log_wipe
+-a always,exit -F arch=b32 -S syslog -F a0=4 -k tactic_evasion_log_wipe
 -a always,exit -F arch=b64 -S syslog -F a0=5 -k tactic_evasion_log_wipe
+-a always,exit -F arch=b32 -S syslog -F a0=5 -k tactic_evasion_log_wipe
 
 # DET-066 Process name change (PR_SET_NAME, e.g. posing as "[kworker/0:1]") — T1036 (inferred)
 # https://attack.mitre.org/techniques/T1036/
@@ -38,6 +56,7 @@
 # Elastic "Potential Process Name Stomping with Prctl" (auditd prctl with a0 == f)
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_prctl_process_name_tampering.toml
 -a always,exit -F arch=b64 -S prctl -F a0=15 -F auid!=unset -k tactic_evasion_proc_name
+-a always,exit -F arch=b32 -S prctl -F a0=15 -F auid!=unset -k tactic_evasion_proc_name
 
 # DET-067 Unnamed temporary files (O_TMPFILE: file content with no name, can be executed via /proc/self/fd)
 # T1027.011 (inferred) https://attack.mitre.org/techniques/T1027/011/
@@ -46,4 +65,6 @@
 # Elastic "Potential Fileless Execution via O_TMPFILE"
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_fileless_execution_via_o_tempfile.toml
 -a always,exit -F arch=b64 -S openat -F a2&=0x400000 -F auid!=unset -k tactic_evasion_fileless
+-a always,exit -F arch=b32 -S openat -F a2&=0x400000 -F auid!=unset -k tactic_evasion_fileless
 -a always,exit -F arch=b64 -S open -F a1&=0x400000 -F auid!=unset -k tactic_evasion_fileless
+-a always,exit -F arch=b32 -S open -F a1&=0x400000 -F auid!=unset -k tactic_evasion_fileless

@@ -1,5 +1,8 @@
 ## 50-network-c2.rules — outbound connections and datagrams, listening bind, raw sockets
 ## Registry: DET-029..DET-031. AF_INET=2, AF_INET6=10, AF_PACKET=17, SOCK_RAW=3 (verified in host headers).
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-029 Outbound IPv4/IPv6 — T1071 https://attack.mitre.org/techniques/T1071/ — docs/network.md
 # connect(2) https://man7.org/linux/man-pages/man2/connect.2.html . No success filter: non-blocking connect returns EINPROGRESS.
@@ -39,5 +42,10 @@
 # socket(2) https://man7.org/linux/man-pages/man2/socket.2.html : type may carry SOCK_NONBLOCK/SOCK_CLOEXEC;
 # &= is bit test, so a1&=3 matches SOCK_RAW with any flags.
 -a always,exit -F arch=b64 -S socket -F a0=17 -F a1&=3 -k tactic_collection_raw_socket
+# 32-bit: the direct socket syscall only. Through socketcall(2) (SYS_SOCKET 1) family and type are in memory, which
+# audit cannot filter, and every socket of such a program would be recorded: a raw socket made that way is not.
+-a always,exit -F arch=b32 -S socket -F a0=17 -F a1&=3 -k tactic_collection_raw_socket
 -a always,exit -F arch=b64 -S socket -F a0=2 -F a1&=3 -k tactic_collection_raw_socket
+-a always,exit -F arch=b32 -S socket -F a0=2 -F a1&=3 -k tactic_collection_raw_socket
 -a always,exit -F arch=b64 -S socket -F a0=10 -F a1&=3 -k tactic_collection_raw_socket
+-a always,exit -F arch=b32 -S socket -F a0=10 -F a1&=3 -k tactic_collection_raw_socket

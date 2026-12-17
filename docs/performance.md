@@ -390,6 +390,15 @@ without a syscall list (it could match any open) turns the gate off. Only b64: 3
 The integrity check also regenerates the gate from the loaded rules and reports `skip rule hides: open-gate-stale`
 when it differs from the loaded one (a rule added since that could match a read-only open would be hidden).
 
+**32-bit twins.** Every syscall rule has an `arch=b32` twin next to it (docs/detection-registry.md, "32-bit
+programs"): 67 rules more, 414 in all on the lab (measured with 66). The kernel checks each rule of the list in turn
+(`audit_filter_syscall` in kernel/auditsc.c), so a 64-bit syscall that walks the whole list passes them too; a
+skipped syscall and a gated read-only open do not walk it. Lab, 2026-12-17 (2 vCPU, kernel 7.0), `close(-1)` (never
+skipped: see above), best of 8 runs of 300 000 calls, twice: 3 342 / 3 566 ns with the twins, 2 753 / 2 813 ns
+without, about 0.55 µs (≈ 8 ns a rule, ≈ 20%) more. Putting the twins together at the end of the list behind a
+`-a never,exit -F arch=b64 -S all` rule measured 2 845 / 2 961 ns, but every b64 rule loaded after it (a host rule
+file named later, `auditctl -a`) would then never match, so the twins stay next to their rules.
+
 ## Executable files dropped (EventID 29)
 Module 36 audits successful file creations under `/tmp`, `/var/tmp` and `/dev/shm`, and the enricher reads the
 first 18 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):

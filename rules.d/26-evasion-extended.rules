@@ -5,6 +5,9 @@
 ## Sorts before 30/35: path rules here win over the generic delete/truncate keys of module 35.
 ## Optional paths (ufw, firewalld, AppArmor/SELinux, rsyslog, RHEL CA store, users' history) are generated per host
 ## by scripts/gen-host-rules.sh (module 32). A watch needs its parent directory to exist.
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-055 Root certificate installation — T1553.004 https://attack.mitre.org/techniques/T1553/004/
 # update-ca-certificates(8): local CAs in /usr/local/share/ca-certificates, selection in /etc/ca-certificates.conf
@@ -42,7 +45,9 @@
 # bash renames the file when it rewrites history ("history -w", or at exit without histappend; Ubuntu's .bashrc sets
 # histappend, so a normal logout appends). Lab: exe-based exclusions of bash did not suppress it on kernel 7.0.
 -a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.bash_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.bash_history -k tactic_evasion_history
 -a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.zsh_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.zsh_history -k tactic_evasion_history
 
 # DET-061 doas configuration — T1548.003 https://attack.mitre.org/techniques/T1548/003/
 # doas.conf(5) https://manpages.debian.org/bookworm/opendoas/doas.conf.5.en.html

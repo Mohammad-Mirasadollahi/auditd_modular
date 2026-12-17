@@ -1,5 +1,8 @@
 ## 40-cred-privesc.rules — permission changes and setuid family (privilege escalation)
 ## Registry: DET-027..DET-028 (DET-025 and DET-026 are in module 34).
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-025 (shadow, gshadow) and DET-026 (sudoers, sudoers.d) are in module 34: their watches must come before module
 # 35, whose rename/unlink rule (DET-023) would take the key of an edit by rename (passwd, useradd, visudo and
@@ -9,12 +12,15 @@
 # and T1222.002 (chmod) https://attack.mitre.org/techniques/T1222/002/
 # chmod(2) https://man7.org/linux/man-pages/man2/chmod.2.html
 -a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid!=unset -k tactic_privesc_perm
+-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid!=unset -k tactic_privesc_perm
 # fchmodat2 (kernel 6.6+). auditd 3.1.2 did not know the name ("Unknown syscall fchmodat2"); auditd 4.1 does
 # (ausyscall x86_64 fchmodat2 -> 452). The x86_64 number 452 (asm/unistd_64.h) is used so that it loads on both.
 # The number is architecture-specific.
 -a always,exit -F arch=b64 -S 452 -F auid!=unset -k tactic_privesc_perm
+-a always,exit -F arch=b32 -S 452 -F auid!=unset -k tactic_privesc_perm
 
 # DET-028 UID/GID changes — T1548 https://attack.mitre.org/techniques/T1548/
 # setuid(2) https://man7.org/linux/man-pages/man2/setuid.2.html ; setreuid(2) https://man7.org/linux/man-pages/man2/setreuid.2.html
 # setresuid(2) https://man7.org/linux/man-pages/man2/setresuid.2.html
 -a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -F auid!=unset -k tactic_privesc_uid
+-a always,exit -F arch=b32 -S setuid,setuid32,setgid,setgid32,setreuid,setreuid32,setregid,setregid32,setresuid,setresuid32,setresgid,setresgid32 -F auid!=unset -k tactic_privesc_uid

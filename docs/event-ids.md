@@ -155,12 +155,13 @@ into an object and the text is in `msg.text` (lab-observed: `auditd-modular-inte
 `"msg":{"text":"auditd-modular-integrity OK", ...}`); both forms are matched.
 
 **Step 2: syscall.** Otherwise, if the event has a `SYSCALL` record, the syscall name (`SYSCALL.SYSCALL`, as
-Laurel translates it) decides:
+Laurel translates it) decides. A 32-bit syscall (`SYSCALL.ARCH` `i386`) has its i386 name: most are the same, the
+others are in the table (`chown32`, `truncate64`, ...):
 
 | Syscall | EventID |
 | :--- | ---: |
 | `execve`, `execveat` | 1 |
-| `utime`, `utimes`, `utimensat`, `futimesat` | 2 |
+| `utime`, `utimes`, `utimensat`, `futimesat`, `utimensat_time64` | 2 |
 | `connect` | 3 |
 | `sendto`, `sendmsg`, `sendmmsg` | 3 with key `tactic_c2_network_out`, else 0 |
 | `socketcall` | 3 with key `tactic_c2_network_out`, 125 with key `tactic_c2_network_bind`, else 0 |
@@ -173,22 +174,22 @@ Laurel translates it) decides:
 | `unlink`, `unlinkat`, `rmdir` | 26 |
 | `rename`, `renameat`, `renameat2` | 100 |
 | `link`, `linkat`, `symlink`, `symlinkat` | 101 |
-| `truncate`, `ftruncate` | 102 |
+| `truncate`, `ftruncate`, `truncate64`, `ftruncate64` | 102 |
 | `chmod`, `fchmod`, `fchmodat`, `fchmodat2` | 103 |
-| `chown`, `fchown`, `lchown`, `fchownat` | 104 |
+| `chown`, `fchown`, `lchown`, `fchownat`, `chown32`, `fchown32`, `lchown32` | 104 |
 | `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr`, `ioctl` | 105 |
 | `memfd_create` | 107 |
 | `exit_group` | 5 |
 | `fork`, `vfork`, `clone`, `clone3` | 110 |
-| `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid` | 111 |
+| `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setuid32`, `setgid32`, `setreuid32`, `setregid32`, `setresuid32`, `setresgid32` | 111 |
 | `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | 112 |
 | `prctl` | 113 |
 | `unshare`, `setns`, `chroot`, `pivot_root` | 114 |
-| `mount`, `umount2`, `move_mount` | 115 |
+| `mount`, `umount`, `umount2`, `move_mount` | 115 |
 | `userfaultfd` | 116 |
 | `socket` | 116 with key `tactic_privesc_exploit`, 126 with key `tactic_collection_raw_socket`, else 0 |
 | `delete_module` | 120 |
-| `kexec_load`, `kexec_file_load` | 121 |
+| `kexec_load`, `kexec_file_load`, `sys_kexec_load` (Laurel's name for the 32-bit `kexec_load`, lab) | 121 |
 | `bpf` | 122 |
 | `setsockopt` | 123 |
 | `io_uring_setup` | 124 |

@@ -3,6 +3,9 @@
 ## Registry: DET-025, DET-026, DET-069..DET-075.
 ## Order: sorts before 35 (generic delete/rename/timestomp) so edits by rename still get these watch keys, and
 ## before 40 so a SUID/SGID chmod gets tactic_privesc_suid instead of the generic tactic_privesc_perm.
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-025 shadow access (moved here from module 40: a rename of the file by passwd, useradd or groupadd must
 # keep this key, not the generic tactic_evasion_file_delete of module 35) — T1003.008 https://attack.mitre.org/techniques/T1003/008/
@@ -22,14 +25,18 @@
 # chmod(2) https://man7.org/linux/man-pages/man2/chmod.2.html ; inode(7) https://man7.org/linux/man-pages/man7/inode.7.html
 # No auid filter: a web shell (auid unset) setting the bit is the case to catch.
 -a always,exit -F arch=b64 -S chmod,fchmod -F a1&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S chmod,fchmod -F a1&0xc00 -k tactic_privesc_suid
 -a always,exit -F arch=b64 -S fchmodat -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S fchmodat -F a2&0xc00 -k tactic_privesc_suid
 -a always,exit -F arch=b64 -S 452 -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S 452 -F a2&0xc00 -k tactic_privesc_suid
 
 # DET-070 userfaultfd — kernel exploit primitive. T1068 (inferred) https://attack.mitre.org/techniques/T1068/
 # Kernel docs (vm.unprivileged_userfaultfd): prohibiting userfaultfd from kernel mode "may make certain
 # vulnerabilities more difficult to exploit": https://docs.kernel.org/admin-guide/sysctl/vm.html
 # userfaultfd(2) https://man7.org/linux/man-pages/man2/userfaultfd.2.html . Legitimate users: QEMU post-copy migration, CRIU.
 -a always,exit -F arch=b64 -S userfaultfd -k tactic_privesc_exploit
+-a always,exit -F arch=b32 -S userfaultfd -k tactic_privesc_exploit
 
 # DET-071 AF_ALG sockets by non-root users — T1068 https://attack.mitre.org/techniques/T1068/
 # AF_ALG = 38 (bits/socket.h on the lab host); address_families(7) https://man7.org/linux/man-pages/man7/address_families.7.html
@@ -38,6 +45,8 @@
 # Elastic "Potential Copy Fail (CVE-2026-31431) Exploitation via AF_ALG Socket" (auditd socket a0 == 38, user.id != 0):
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_potential_copy_fail_cve_2026_31431_exploitation_via_af_alg_socket.toml
 -a always,exit -F arch=b64 -S socket -F a0=38 -F uid!=0 -k tactic_privesc_exploit
+# 32-bit: the direct socket syscall only; through socketcall (SYS_SOCKET 1) the family is in memory (see module 50).
+-a always,exit -F arch=b32 -S socket -F a0=38 -F uid!=0 -k tactic_privesc_exploit
 
 # DET-072 kexec: load or unload a new kernel — T1547.006 (inferred) https://attack.mitre.org/techniques/T1547/006/
 # kexec_load(2) https://man7.org/linux/man-pages/man2/kexec_load.2.html
@@ -45,6 +54,9 @@
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_load_and_unload_of_kernel_via_kexec.toml
 # kdump services load a crash kernel at boot (auid unset); expect a few events per boot on such hosts.
 -a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k tactic_privesc_kexec
+# 32-bit: kexec_load is 283 in the i386 table (syscall_32.tbl), a name audit-userspace's i386 table lacks;
+# kexec_file_load has no i386 entry.
+-a always,exit -F arch=b32 -S 283 -k tactic_privesc_kexec
 
 # DET-073 chroot / pivot_root from sessions — T1611 Escape to Host https://attack.mitre.org/techniques/T1611/
 # chroot(2) https://man7.org/linux/man-pages/man2/chroot.2.html ("not intended to be used for any kind of security purpose")
@@ -54,6 +66,7 @@
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/privilege_escalation_cve_2025_32463_sudo_chroot_execution.toml
 # auid!=unset: sshd-auth chroots on every SSH login with auid unset (lab).
 -a always,exit -F arch=b64 -S chroot,pivot_root -F auid!=unset -k tactic_privesc_namespace
+-a always,exit -F arch=b32 -S chroot,pivot_root -F auid!=unset -k tactic_privesc_namespace
 
 # DET-074 sudo front-end configuration (plugins are shared objects loaded by sudo as root) — T1548.003 (inferred)
 # https://attack.mitre.org/techniques/T1548/003/ ; sudo.conf(5) https://www.sudo.ws/docs/man/sudo.conf.man/

@@ -2,19 +2,31 @@
 ## Registry: DET-083.
 ## The enricher reads the first bytes of each file these rules report (EventID 11) and turns it into
 ## EventID 29 FileExecutableDetected when it starts with an ELF header or "#!" (docs/event-ids.md).
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
+## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
+## chown32, setuid32, truncate64, utimensat_time64, umount; ausyscall(8) https://man7.org/linux/man-pages/man8/ausyscall.8.html).
 
 # DET-083 Executable dropped in /tmp, /var/tmp or /dev/shm — hunting telemetry, no MITRE technique assigned (inferred)
 # O_CREAT = 0100 octal = 0x40 (asm-generic/fcntl.h); flags are a2 for openat, a1 for open; creat() always creates.
 # open(2) https://man7.org/linux/man-pages/man2/open.2.html ; `dir` is exit-list only:
 # auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html
 # Only successful creations are audited. Known gaps: a file moved in with rename() and a file written through
-# an existing descriptor are not seen; 32-bit programs (roadmap item 6).
+# an existing descriptor are not seen.
 -a always,exit -F arch=b64 -S openat -F dir=/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat -F dir=/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S open -F dir=/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S open -F dir=/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S creat -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S creat -F dir=/tmp -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S openat -F dir=/var/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat -F dir=/var/tmp -F a2&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S open -F dir=/var/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S open -F dir=/var/tmp -F a1&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S creat -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S creat -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S openat -F dir=/dev/shm -F a2&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat -F dir=/dev/shm -F a2&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S open -F dir=/dev/shm -F a1&0x40 -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S open -F dir=/dev/shm -F a1&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop

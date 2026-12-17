@@ -266,7 +266,10 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 1. **No DNS content with PID.** Complement with resolver logging, or an eBPF sensor (Falco, Tetragon).
 2. **Detection only.** Nothing is blocked and deleted files are not archived. Complement with `noexec,nosuid,nodev` on
    `/tmp`, `/var/tmp`, `/dev/shm`, and fapolicyd or Tetragon enforcement.
-3. **32-bit syscalls:** only modules 04, 05, 10, 11, 12, 25 (DET-014) and 50 have `arch=b32` rules; watches (`-w`) see 32-bit syscalls too. A 32-bit binary can make the other syscalls unaudited.
+3. **32-bit syscalls:** every syscall rule has an `arch=b32` twin (watches have no arch and see both), so a 32-bit
+   program or `int 0x80` does not escape the rules ([detection-registry.md](detection-registry.md#registry)). Left:
+   `socket` and `setsockopt` through `socketcall(2)`, whose arguments are in memory: raw sockets, `AF_ALG` and socket
+   filters of a 32-bit program that uses `socketcall` are not recorded.
    **A watch on a directory that does not exist yet** is a watch of that name only: auditctl makes a directory watch
    when the directory is there at load time. Files created below it later are not recorded until the rules are loaded
    again (`/etc/zsh/` on a host without zsh). The integrity check records which watched directories exist
