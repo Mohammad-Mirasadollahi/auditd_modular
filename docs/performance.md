@@ -399,6 +399,19 @@ without, about 0.55 µs (≈ 8 ns a rule, ≈ 20%) more. Putting the twins toget
 `-a never,exit -F arch=b64 -S all` rule measured 2 845 / 2 961 ns, but every b64 rule loaded after it (a host rule
 file named later, `auditctl -a`) would then never match, so the twins stay next to their rules.
 
+## Web service programs (DET-091)
+The enricher leaves an EventID 1 line to the reference path (a full parse) when it holds a web user's name or the label
+`web_server` (one regex per EventID 1 line); every other line keeps the fast path. Lab, 2026-12-19 (2 vCPU, kernel 7.0):
+`auditd-modular-enrich --once` over 260 480 lines (20 copies of 13 024 real Laurel lines, 2 278 of them exec events),
+CPU seconds (user + system), best of 5, the build before DET-091 against the one after:
+
+| Input | Before | After | Change |
+| :--- | ---: | ---: | ---: |
+| real lines (no web user) | 10.85 | 11.08 | +2.1% |
+| the same lines with every `UID` set to `www-data` (worst case: every exec takes the reference path) | 10.82 | 11.34 | +4.8% |
+
+On a host whose web server starts programs rarely, the cost is the first row.
+
 ## Executable files dropped (EventID 29)
 Module 36 audits successful file creations under `/tmp`, `/var/tmp` and `/dev/shm`, and the enricher reads the
 first 18 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):
