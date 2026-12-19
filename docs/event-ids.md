@@ -239,7 +239,9 @@ recorded too (`SYSCALL.success`). In the reference path only; `--classify` answe
 The IMA policy: the kernel takes one per boot when `CONFIG_IMA_WRITE_POLICY` is off (Ubuntu). `deploy.sh --ima`
 installs `/etc/ima/ima-policy`, which systemd loads at boot, writes it into the kernel now when no policy is loaded
 yet in this boot, and never replaces another policy (a host with its own IMA policy adds the line itself). The rule
-only audits: nothing is measured, appraised or refused. In the reference path only; `--classify` answers 6 without
+only audits: nothing is measured, appraised or refused. Lab after a reboot (2026-12-19): the policy was loaded by
+systemd at boot (`/sys/kernel/security/ima/policy` is gone once a policy is in), and the first module load of the boot
+(test #78) carried its hash. In the reference path only; `--classify` answers 6 without
 the object.
 
 **After step 2: process tampering.** An event whose rule key is `tactic_evasion_proc_mem` (module 27: a file under
