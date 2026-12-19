@@ -38,9 +38,16 @@ status (140-143).
 
 ## To do
 
-Nothing planned: the items of the last list are done (the kernel module hash in EventID 6 through IMA; `arch=b32`
-rules in every module). A new item needs the measurements, sources and lab tests every detection needs
-(detection-registry.md) before it is added.
+Planned, in this order. Nothing here is implemented; each item needs the measurements, sources and lab tests every
+detection needs ([detection-registry.md](detection-registry.md)) before it is added, and its row is removed from here
+when it is done.
+
+| # | Sysmon | Gap | Planned approach | Notes |
+| ---: | :--- | :--- | :--- | :--- |
+| 1 | 3 (fields) | an inbound TCP connection has the peer address but no process ([network.md](network.md#inbound-connections)) | the process watcher already reads `/proc` every 5 s: match the socket's inode of each accepted connection with `/proc/PID/fd` and add `pid`, `comm` and `exe` | what a backdoor or web shell listens with is then in the event; a connection that ends before the scan has no process (say so in the event) |
+| 2 | 6 (fields) | the module hash is there, the module signature is not | read `signer` and `sig_id` from the module file (kmod's appended signature trailer) next to the IMA hash | an unsigned module, or one signed by an unknown key, is then visible; the compressed `.ko.zst` has to be handled |
+| 3 | — | the server roles of Laurel's labels are a fixed list (`web_server`: nginx, Apache, lighttpd, php-fpm, Caddy); a Tomcat or another server needs a line added by hand | `deploy.sh --host-rules` looks at the services that run on the host (systemd units, listening programs) and writes the `label-exe` lines for them | DET-091 then covers every web server of the host without editing `laurel/config.toml` |
+| 4 | — | `socket` and `setsockopt` called through `socketcall(2)` by a 32-bit program are not recorded (arguments in memory) | measure a rule on `socketcall` itself (`a0` = 1 for `socket`, 14 for `setsockopt`) and its noise; if too noisy, keep the limit and say so | raw sockets (DET-031), `AF_ALG` (DET-071) and socket filters (DET-064) of a 32-bit program |
 
 ## Left to other tools
 
