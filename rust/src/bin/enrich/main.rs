@@ -292,7 +292,8 @@ fn main() {
                             if std::mem::take(&mut en.drop_line) {
                                 continue_drop = true;
                             }
-                            if let Some(t) = &tun {
+                            // a line the enricher drops itself is not one the config file decides on (nor counts)
+                            if let Some(t) = tun.as_ref().filter(|_| !continue_drop) {
                                 if let Some(eid) = config::event_id(&ev).filter(|&e| t.covers(e)) {
                                     decision = t.decide(eid, &ev);
                                 }

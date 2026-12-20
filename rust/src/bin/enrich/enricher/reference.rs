@@ -16,6 +16,7 @@ use super::{Enricher, Lazy};
 impl Enricher {
     /// Reference path on a parsed event; changes it, returns true when it changed.
     pub(crate) fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+        self.drop_line = false; // set below for this event only (a caller that does not read it must not drop the next)
         let eid = match ev.get("ID") {
             Some(Value::String(s)) => s.clone(),
             _ => return false,

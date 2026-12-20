@@ -28,7 +28,10 @@ pub(crate) fn encrypted_dns_det(ip: &str, port: u64) -> Option<&'static str> {
     if port == DOT_PORT {
         return Some(DOT_DET);
     }
-    if port == HTTPS_PORT && DOH_RESOLVERS.contains(&ip.to_ascii_lowercase().as_str()) {
+    // an IPv6 socket that connects to an IPv4 address writes it as ::ffff:a.b.c.d
+    let ip = ip.to_ascii_lowercase();
+    let ip = ip.strip_prefix("::ffff:").filter(|v| v.contains('.')).unwrap_or(&ip);
+    if port == HTTPS_PORT && DOH_RESOLVERS.contains(&ip) {
         return Some(DOH_DET);
     }
     None
@@ -55,6 +58,9 @@ mod tests {
         assert_eq!(encrypted_dns_det("1.1.1.1", 443), Some(DOH_DET));
         assert_eq!(encrypted_dns_det("2606:4700:4700::1111", 443), Some(DOH_DET));
         assert_eq!(encrypted_dns_det("2001:4860:4860::8888", 443), Some(DOH_DET));
+        assert_eq!(encrypted_dns_det("::ffff:1.1.1.1", 443), Some(DOH_DET));
+        assert_eq!(encrypted_dns_det("::FFFF:8.8.8.8", 443), Some(DOH_DET));
+        assert_eq!(encrypted_dns_det("::ffff:203.0.113.9", 443), None);
         assert_eq!(encrypted_dns_det("1.1.1.1", 80), None);
         assert_eq!(encrypted_dns_det("203.0.113.5", 443), None);
         assert_eq!(encrypted_dns_det("1.1.1.1", 53), None);
