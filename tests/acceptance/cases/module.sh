@@ -52,11 +52,16 @@ r = [(ok6, "three loads: EventID 6, DET-004 (%d events)" % len(ev)),
      (len(mo) > 1 and mo[1].get("Name") == mod and mo[1].get("Hashes") == want and mo[1].get("Path") == f,
       "from a file: Name, Hashes, Path"),
      (len(mo) > 2 and mo[2].get("Name") == mod and mo[2].get("Hashes") is None and mo[2].get("Path") is None,
-      "the same file again: Name, no hash (IMA audits a file once until it changes)")]
+      "the same file again: Name, no hash (IMA audits a file once until it changes)"),
+     (len(mo) > 1 and (mo[1].get("Signature") or {}).get("Signed") is True and (mo[1]["Signature"].get("Issuer") or "") != ""
+      and (mo[1]["Signature"].get("KeyId") or "") != "" and mo[1]["Signature"].get("HashAlgorithm") in ("sha256", "sha384", "sha512"),
+      "from a file: Signature {Signed true, Issuer, KeyId, HashAlgorithm} read from the module file"),
+     (len(mo) == 3 and mo[0].get("Signature") is None and mo[2].get("Signature") is None,
+      "from a memfd, and again with no path: Signature null (no file to read)")]
 for ok, what in r:
     print("%s  #78 %s" % ("PASS" if ok else "FAIL", what))
 if not ok6:
     print("      events:", [(e["ID"], e.get("EVENT")) for e in ev])
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test78.json" "$f" "${pid:-0}" "$TAG-t78" "$mod"
-        tally 78 4
+        tally 78 6
         rm -f "$f"; lsmod | awk -v m="$mod" '$1 == m { f = 1 } END { exit !f }' && modprobe -r "$mod"; }

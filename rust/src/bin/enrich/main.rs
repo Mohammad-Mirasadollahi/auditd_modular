@@ -58,6 +58,7 @@ mod inject;
 mod json;
 mod modes;
 mod module_load;
+mod module_sig;
 mod output;
 mod procfs;
 mod tables;

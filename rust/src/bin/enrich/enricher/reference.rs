@@ -29,7 +29,7 @@ impl Enricher {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
             } else if c.0 == 6 {
-                if let Some(o) = module_event(ev) {
+                if let Some(o) = module_event(ev, !self.learning) {
                     extra = Some(("Module", o));
                 }
             } else if c.0 == 11 && !self.learning {

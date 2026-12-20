@@ -12,6 +12,7 @@ memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
 toml = "1"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "auditd-modular-enrich"
