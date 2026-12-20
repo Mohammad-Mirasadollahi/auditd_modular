@@ -14,15 +14,25 @@ thread_local! {
 /// socket table (sock_diag without NLM_F_DUMP: udp_dump_one, the same lookup as for a received packet, so it finds
 /// a connected socket and one bound to the any-address alike), not a walk over every UDP socket of the host.
 pub(crate) fn udp_lookup(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
-    udp_lookup1(local, lport, server).or_else(|| {
+    l4_lookup(local, lport, server, false)
+}
+
+/// The same for the TCP socket of a query sent over TCP (tcp_diag_dump_one: the lookup is of the packet that would arrive,
+/// whose source is the server: the fields are filled the other way round than for UDP).
+pub(crate) fn tcp_lookup(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
+    l4_lookup(local, lport, server, true)
+}
+
+fn l4_lookup(local: &[u8], lport: u16, server: &[u8], tcp: bool) -> Option<(u32, u32)> {
+    udp_lookup1(local, lport, server, tcp).or_else(|| {
         // an IPv6 socket that sends to an IPv4 server (dual-stack: the addresses are ::ffff:a.b.c.d)
         (local.len() == 4).then_some(())?;
         let mapped = |a: &[u8]| [&[0u8; 10][..], &[0xff, 0xff], a].concat();
-        udp_lookup1(&mapped(local), lport, &mapped(server))
+        udp_lookup1(&mapped(local), lport, &mapped(server), tcp)
     })
 }
 
-fn udp_lookup1(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
+fn udp_lookup1(local: &[u8], lport: u16, server: &[u8], tcp: bool) -> Option<(u32, u32)> {
     DIAG.with(|d| {
         let mut d = d.borrow_mut();
         if d.0.is_none() {
@@ -30,7 +40,7 @@ fn udp_lookup1(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
         }
         d.1 = d.1.wrapping_add(1);
         let seq = d.1;
-        let r = d.0.as_ref().map_or(Err(()), |s| udp_lookup_on(s, local, lport, server, seq));
+        let r = d.0.as_ref().map_or(Err(()), |s| udp_lookup_on(s, local, lport, server, seq, tcp));
         if r.is_err() {
             d.0 = None; // a failed exchange may leave a reply behind: a fresh socket
         }
@@ -39,19 +49,22 @@ fn udp_lookup1(local: &[u8], lport: u16, server: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Ok(None): no such socket (the kernel's answer is an error message); Err: the exchange failed.
-fn udp_lookup_on(s: &Netlink, local: &[u8], lport: u16, server: &[u8], seq: u32) -> Result<Option<(u32, u32)>, ()> {
+fn udp_lookup_on(s: &Netlink, local: &[u8], lport: u16, server: &[u8], seq: u32, tcp: bool) -> Result<Option<(u32, u32)>, ()> {
     let family = if local.len() == 16 { libc::AF_INET6 } else { libc::AF_INET } as u8;
     // struct inet_diag_req_v2 with struct inet_diag_sockid, seen from the packet that would arrive: source = the
     // server (port 53), destination = this socket; interface 0; cookie INET_DIAG_NOCOOKIE
-    let mut req = vec![family, 17, 0, 0];
+    let mut req = vec![family, if tcp { 6 } else { 17 }, 0, 0];
     req.extend_from_slice(&u32::MAX.to_ne_bytes());
-    req.extend_from_slice(&53u16.to_be_bytes());
-    req.extend_from_slice(&lport.to_be_bytes());
+    // UDP: sport/src = the server, dport/dst = this socket. TCP (inet_diag_find_one_icsk): sport/src = this socket,
+    // dport/dst = the server (the kernel swaps them for inet_lookup)
+    let (p1, a1, p2, a2) = if tcp { (lport, local, 53u16, server) } else { (53u16, server, lport, local) };
+    req.extend_from_slice(&p1.to_be_bytes());
+    req.extend_from_slice(&p2.to_be_bytes());
     let mut a = [0u8; 16];
-    a[..server.len()].copy_from_slice(server);
+    a[..a1.len()].copy_from_slice(a1);
     req.extend_from_slice(&a);
     let mut a = [0u8; 16];
-    a[..local.len()].copy_from_slice(local);
+    a[..a2.len()].copy_from_slice(a2);
     req.extend_from_slice(&a);
     req.extend_from_slice(&0u32.to_ne_bytes());
     req.extend_from_slice(&u32::MAX.to_ne_bytes());

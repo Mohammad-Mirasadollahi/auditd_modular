@@ -34,6 +34,58 @@ pub(crate) fn udp_of(proto: u16, p: &[u8]) -> Option<(Vec<u8>, u16, Vec<u8>, u16
     Some((src, u16::from_be_bytes([u[0], u[1]]), dst, u16::from_be_bytes([u[2], u[3]]), &p[off + 8..end]))
 }
 
+/// The same for TCP (RFC 1035 section 4.2.2: each message is preceded by a two-byte length): the DNS message of the first
+/// complete or cut message in the segment. Segments with no data (SYN, ACK, FIN) give None. A query whose length and
+/// message come in separate segments is not seen (the segment with the message has no length prefix to tell it by).
+pub(crate) fn tcp_of(proto: u16, p: &[u8]) -> Option<(Vec<u8>, u16, Vec<u8>, u16, &[u8])> {
+    let (src, dst, off, end) = match proto {
+        ETH_P_IP => {
+            if p.len() < 20 || p[9] != 6 {
+                return None;
+            }
+            let ihl = ((p[0] & 0xf) as usize) * 4;
+            let tot = u16::from_be_bytes([p[2], p[3]]) as usize; // 0 with segmentation offload: the packet's length
+            (p.get(12..16)?.to_vec(), p.get(16..20)?.to_vec(), ihl, if tot == 0 { p.len() } else { tot.min(p.len()) })
+        }
+        ETH_P_IPV6 => {
+            if p.len() < 40 || p[6] != 6 {
+                return None;
+            }
+            let pl = u16::from_be_bytes([p[4], p[5]]) as usize;
+            (p[8..24].to_vec(), p[24..40].to_vec(), 40, if pl == 0 { p.len() } else { (40 + pl).min(p.len()) })
+        }
+        _ => return None,
+    };
+    let t = p.get(off..off + 20)?;
+    let doff = ((t[12] >> 4) as usize) * 4;
+    if doff < 20 {
+        return None;
+    }
+    let data = p.get(off + doff..end)?;
+    if data.len() < 2 + 12 {
+        return None;
+    }
+    let l = u16::from_be_bytes([data[0], data[1]]) as usize;
+    let (sport, dport) = (u16::from_be_bytes([t[0], t[1]]), u16::from_be_bytes([t[2], t[3]]));
+    // a message shorter than a header, or a query that is not all here (the second part of one sent in two segments
+    // starts with its ID, not a length): not read. An answer may be longer than the segment: its first part is read.
+    if l < 12 || (sport != 53 && 2 + l > data.len()) {
+        return None;
+    }
+    Some((src, sport, dst, dport, &data[2..(2 + l).min(data.len())]))
+}
+
+/// UDP or TCP: (source, source port, destination, destination port, DNS message, is TCP).
+pub(crate) fn l4_of(proto: u16, p: &[u8]) -> Option<(Vec<u8>, u16, Vec<u8>, u16, &[u8], bool)> {
+    let is_tcp = match proto {
+        ETH_P_IP => p.get(9) == Some(&6),
+        ETH_P_IPV6 => p.get(6) == Some(&6),
+        _ => return None,
+    };
+    let r = if is_tcp { tcp_of(proto, p) } else { udp_of(proto, p) };
+    r.map(|(a, b, c, d, e)| (a, b, c, d, e, is_tcp))
+}
+
 /// A name at `at` (RFC 1035 4.1.4: labels, or a pointer to an earlier name); (name, offset after it in place).
 fn dns_name(m: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
     let mut out = Vec::new();
@@ -252,6 +304,51 @@ mod tests {
         tcp[9] = 6;
         assert!(udp_of(ETH_P_IP, &tcp).is_none());
         assert_eq!(addr_text(&[127, 0, 0, 53]), "127.0.0.53");
+    }
+
+    #[test]
+    fn tcp_segments() {
+        // IPv4, TCP header of 20 bytes, then length + a 12-byte DNS header (id 0x1234, standard query, no question needed here)
+        let seg = |sp: u16, dp: u16, data: &[u8]| {
+            let mut p = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 6, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2];
+            let tot = (40 + data.len()) as u16;
+            p[2..4].copy_from_slice(&tot.to_be_bytes());
+            p.extend_from_slice(&sp.to_be_bytes());
+            p.extend_from_slice(&dp.to_be_bytes());
+            p.extend_from_slice(&[0u8; 8]);
+            p.extend_from_slice(&[0x50, 0x18, 0, 0, 0, 0, 0, 0]);
+            p.extend_from_slice(data);
+            p
+        };
+        let msg = |n: usize| { let mut v = (n as u16).to_be_bytes().to_vec(); v.extend(std::iter::repeat(7u8).take(n)); v };
+        let q = seg(40000, 53, &msg(20));
+        let (_, sp, _, dp, m, tcp) = l4_of(ETH_P_IP, &q).unwrap();
+        assert_eq!((sp, dp, m.len(), tcp), (40000, 53, 20, true));
+        // pure ACK / SYN: no data
+        assert!(l4_of(ETH_P_IP, &seg(40000, 53, &[])).is_none());
+        // length only (2 bytes), a query cut short, a length below a header
+        assert!(l4_of(ETH_P_IP, &seg(40000, 53, &[0, 30])).is_none());
+        assert!(l4_of(ETH_P_IP, &seg(40000, 53, &msg(30)[..20])).is_none());
+        assert!(l4_of(ETH_P_IP, &seg(40000, 53, &msg(5))).is_none());
+        // the second part of a split query: starts with the ID, which is no length
+        assert!(l4_of(ETH_P_IP, &seg(40000, 53, &[0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3])).is_none());
+        // an answer longer than its segment: the first part is read
+        let a = seg(53, 40000, &msg(300)[..100]);
+        assert_eq!(l4_of(ETH_P_IP, &a).unwrap().4.len(), 98);
+        // UDP still comes out of l4_of as UDP, and IPv6 TCP is read
+        let mut u = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2, 0x9c, 0x40, 0, 53, 0, 20, 0, 0];
+        u.extend_from_slice(&[0u8; 12]);
+        assert!(!l4_of(ETH_P_IP, &u).unwrap().5);
+        let mut p6 = vec![0x60, 0, 0, 0, 0, 0, 6, 64];
+        p6.extend_from_slice(&[0u8; 32]);
+        p6.extend_from_slice(&[0x9c, 0x40, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x18, 0, 0, 0, 0, 0, 0]);
+        p6.extend_from_slice(&msg(20));
+        p6[4..6].copy_from_slice(&((20 + 22) as u16).to_be_bytes());
+        assert_eq!(l4_of(ETH_P_IPV6, &p6).unwrap().4.len(), 20);
+        // a truncated packet never panics
+        for i in 0..q.len() {
+            let _ = l4_of(ETH_P_IP, &q[..i]);
+        }
     }
 
     #[test]

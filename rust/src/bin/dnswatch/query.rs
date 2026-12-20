@@ -55,6 +55,8 @@ pub(crate) struct Pending {
     pub(crate) malformed: bool,
     pub(crate) sport: u16,
     pub(crate) owner: Owner,
+    /// the query went over TCP (RFC 1035 4.2.2)
+    pub(crate) tcp: bool,
 }
 
 /// How long a query waits for the audit record of its send before /proc is searched: the packet is seen before the
@@ -110,9 +112,10 @@ pub(crate) fn record(p: &Pending, f: &Flow, answer: Option<&Msg>) -> String {
     let status = if p.malformed { "MALFORMED".into() } else { status };
     // name and results before exe and command line: their length is bounded (255 and about 1024 bytes), so a cut
     // never reaches them
-    format!("QUERY pid={} ppid={} uid={} type={} status={} answers={} server={} sport={} latency_ms={} owner={} \
+    format!("QUERY pid={} ppid={} uid={} type={} status={} answers={} server={} sport={} proto={} latency_ms={} owner={} \
              name={} results={} comm={} exe={} cmdline={}",
             o.pid, o.ppid, o.uid, type_name(p.qtype), status, answers, addr_text(&f.server), p.sport,
+            if p.tcp { "tcp" } else { "udp" },
             p.at.elapsed().as_millis(), o.how, audit_text(&p.name), audit_text(results), audit_text(&o.comm),
             audit_text(&capped(&o.exe)), audit_text(&capped(&o.cmd)))
 }

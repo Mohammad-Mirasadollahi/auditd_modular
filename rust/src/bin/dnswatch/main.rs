@@ -1,9 +1,10 @@
-//! auditd-modular-dnswatch: records every DNS query a process on this host sends over UDP, with the process that sent
+//! auditd-modular-dnswatch: records every DNS query a process on this host sends over UDP or TCP port 53, with the process that sent
 //! it (DET-088, EventID 22, the Linux equivalent of Sysmon 22 DnsQuery).
 //!
 //! Audit records the address a process sends to, never the content of the packet, so it cannot see the name that was
 //! asked for. This watcher reads the DNS packets themselves from a packet socket (packet(7), AF_PACKET, SOCK_DGRAM, all
-//! interfaces, loopback included) with a classic BPF filter that lets only UDP port 53 through (IPv4 and IPv6). For
+//! interfaces, loopback included) with a classic BPF filter that lets only UDP and TCP port 53 through (IPv4 and IPv6).
+//! Over TCP the message follows a two-byte length (RFC 1035 4.2.2); a query is read when it is whole in one segment. For
 //! each query a process sends (an outgoing packet to port 53) it finds the sending process:
 //!   1. the socket, while it is still open: one lookup in the kernel's socket table (sock_diag(7), UDP, by the
 //!      packet's addresses and ports) gives its inode and owner uid;
@@ -23,7 +24,8 @@
 //! Queries of the local stub resolver itself (systemd-resolved forwarding a query it was asked) are not recorded:
 //! the process that asked it is (--keep-resolver records them too).
 //!
-//! Not seen: DNS over TCP, DNS over TLS or HTTPS (encrypted), names resolved without a packet (/etc/hosts, nscd or
+//! Not seen: DNS over TLS or HTTPS (encrypted; the enricher records the connection, DET-092/093), a TCP query split over
+//! segments, names resolved without a packet (/etc/hosts, nscd or
 //! systemd-resolved's cache asked over D-Bus/Varlink).
 //!
 //! Own state (EventID 142): auditd-modular-dnswatch INFO started / stopping, WARN, ALERT dropped=N (more than 200
@@ -50,9 +52,9 @@ use std::time::{Duration, Instant};
 use auditd_modular::{install_signals, stop_signal};
 use crate::audit_trail::{audit_senders, sender_by_inode, Senders};
 use crate::bpf::{packet_drops, packet_socket, readable};
-use crate::dns::{Flow, malformed_query, parse_dns, udp_of};
+use crate::dns::{Flow, l4_of, malformed_query, parse_dns};
 use crate::output::{emit, PRINT};
-use crate::owner::{Owner, owner_of, pid_of_socket, udp_lookup};
+use crate::owner::{Owner, owner_of, pid_of_socket, tcp_lookup, udp_lookup};
 use crate::query::{AUDIT_WAIT, is_resolver, Limit, Pending, record, resolve, resolver_uids, settle};
 
 const TAG: &str = "auditd-modular-dnswatch";
@@ -107,7 +109,7 @@ fn main() {
         if n > 0 {
             let t0 = Instant::now();
             let proto = u16::from_be(sll.sll_protocol);
-            if let Some((src, sport, dst, dport, payload)) = udp_of(proto, &buf[..n as usize]) {
+            if let Some((src, sport, dst, dport, payload, is_tcp)) = l4_of(proto, &buf[..n as usize]) {
                 // a query that cannot be read is still recorded (MALFORMED): data can leave in any packet to port 53
                 let outgoing_query = dport == 53 && sll.sll_pkttype == PACKET_OUTGOING;
                 if let Some(m) = parse_dns(payload).or_else(|| if outgoing_query { malformed_query(payload) } else { None }) {
@@ -116,7 +118,7 @@ fn main() {
                         // trail or the recent senders, else a little later (settle)
                         lookups += 1;
                         let mut wait = None;
-                        let sk = udp_lookup(&src, sport, &dst);
+                        let sk = if is_tcp { tcp_lookup(&src, sport, &dst) } else { udp_lookup(&src, sport, &dst) };
                         socket_seen += sk.is_some() as u64;
                         let owner = match sk {
                             Some((ino, uid)) => match sender_by_inode(&senders, ino) {
@@ -142,7 +144,7 @@ fn main() {
                         } else if pending.len() < MAX_PENDING {
                             let f = Flow { client: src, cport: sport, server: dst, id: m.id };
                             pending.insert(f, Pending { at: t0, wait, ino: sk.map(|x| x.0), name: m.name, qtype: m.qtype,
-                                                       malformed: m.malformed, sport, owner });
+                                                       malformed: m.malformed, sport, owner, tcp: is_tcp });
                         } else {
                             lim.dropped += 1;
                         }

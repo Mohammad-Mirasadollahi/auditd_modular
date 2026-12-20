@@ -81,7 +81,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
 | 18 | PipeConnected | a named pipe (FIFO) was opened, by its reader or its writer; the pipe is `PATH.name`, the open flags `SYSCALL.ARGV` | 18 PipeEvent (Pipe Connected); see "Differences" |
-| 22 | DnsQuery | a process sent a DNS query over UDP (DNS watcher, `USER` record `auditd-modular-dnswatch QUERY`): the name, type, answer and the process that sent it | 22 DNSEvent (DNS query) |
+| 22 | DnsQuery | a process sent a DNS query over UDP or TCP port 53 (DNS watcher, `USER` record `auditd-modular-dnswatch QUERY`): the name, type, answer and the process that sent it | 22 DNSEvent (DNS query) |
 | 25 | ProcessTampering | another process's memory written through `/proc/PID/mem` (opened for writing; refused attempts included), or a write to the executable of a running program refused with `ETXTBSY`, or (process watcher, `USER` record `auditd-modular-exewatch DELETED|MEMFD ...`) a process that runs a program whose file was deleted or replaced, or a memfd; `EVENT.Tamper` has `Type` (`ProcMemoryWrite` or `RunningImageWrite`), `Path`, and for `/proc/PID/mem` `TargetProcessId` and `Self` | 25 ProcessTampering (process image changed) |
 | 26 | FileDeleteDetected | a file or directory was deleted (no copy is kept) | 26 FileDeleteDetected |
 | 29 | FileExecutableDetected | a file under `/tmp`, `/var/tmp` or `/dev/shm` was created or opened with `O_CREAT` and its first bytes are an ELF header or `#!` (the enricher reads the file when it enriches the event, so a file deleted within seconds stays EventID 11); `EVENT.File` has `Path` and `Type` (`ELF` or `script`) | 29 FileExecutableDetected |
@@ -450,7 +450,7 @@ is not in this table (a new rule) gives no `DET`; its EventID still comes from s
   event). The exit status is `SYSCALL.ARGV[0]` (hex); the parent sees `status & 0xFF` (_exit(2)).
 - **22** is written when the answer arrives (or 3 s pass without one), one record per query: a lookup of a name
   usually sends two (`A` and `AAAA`). Sysmon 22 comes from the Windows DNS client; Linux has no system resolver
-  service that every program uses, so the watcher reads the packets (below). DNS over TCP, TLS or HTTPS is not seen.
+  service that every program uses, so the watcher reads the packets (below). DNS over TCP port 53 is read too (below); TLS and HTTPS are not (DET-092, DET-093 record the connection).
 - **8:** Sysmon 8 records a thread created in another process (`CreateRemoteThread`). Linux has no call that
   starts a thread in another process: a debugger-style injector attaches with `ptrace`, writes code into the
   target (`PTRACE_POKETEXT`) and points its registers at it (`PTRACE_SETREGS`), and the target itself then runs
@@ -572,7 +572,18 @@ running `/usr/lib/systemd/systemd-resolved`, or a process of that user whose pro
 is not enough, as any user can start that file (with `LD_PRELOAD`) and send queries from it. A host without that
 user leaves no query out. A name the resolver answers from its cache is still recorded, as it sends an answer packet.
 
-**Not seen:** DNS over TCP (large answers, zone transfers), DNS over TLS (853) or HTTPS (DoH: encrypted, port 443),
+**DNS over TCP (port 53).** The same two kernel filters pass TCP packets to or from port 53 as well (the ports are at the same
+place in a TCP and a UDP header), and the watcher reads the message after the two-byte length of RFC 1035 section 4.2.2
+(RFC 1035 https://www.rfc-editor.org/rfc/rfc1035). A segment without data (SYN, ACK, FIN) is dropped in user space. The socket is
+found with sock_diag for TCP (`tcp_diag_dump_one`, whose lookup takes the addresses the other way round than UDP's) and the
+process as for UDP; the record has `proto=tcp` (`proto=udp` for the others). Read: a query that is whole in one segment (the length
+and the message together, as resolver libraries, `dig` and `systemd-resolved` send it), and the first part of an answer (name, type,
+status and the records that fit in the first segment). Not read: a query whose length and message go in separate segments,
+and the answers beyond the first segment (the result list may then be short).
+Lab: test 84, two queries on one connection, with the process; no change in loopback TCP throughput with the filter on
+(6 s runs at 140 000 packets a second: 193-207 MB/s with the watcher, 185-192 without; the difference is noise).
+
+**Not seen:** DNS over TLS (853) or HTTPS (DoH: encrypted, port 443; the connection is DET-092 / DET-093 in EventID 3),
 DNS on a port other than 53, names resolved without a packet (`/etc/hosts`, `nscd`, systemd-resolved asked over
 D-Bus or Varlink: `resolvectl query`). A query on IPv6 with extension headers, or an IPv4 fragment, is not seen.
 

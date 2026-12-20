@@ -21,7 +21,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.3.0.
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
 | 18 Pipe connected | 18 | every open of a named pipe (FIFO), by its reader or its writer (DET-090); anonymous pipes reopened through `/dev/fd` are left out in the kernel |
-| 22 DNS query | 22 | DNS watcher: every query sent over UDP port 53 with the name, type, answer and the process that sent it; not DNS over TCP, TLS or HTTPS ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) |
+| 22 DNS query | 22 | DNS watcher: every query sent over UDP or TCP port 53 with the name, type, answer and the process that sent it; DNS over TLS and HTTPS only as connections (DET-092, DET-093; [event-ids.md](event-ids.md#dns-queries-dns-watcher)) |
 | 25 ProcessTampering | 25 | `/proc/PID/mem` opened for writing (another process or itself), writes to a running executable refused with `ETXTBSY`, and (process watcher, every 5 s) a process whose program file was deleted or replaced by `rename`, or that runs from a memfd ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 26 FileDeleteDetected | 26 | file or directory deleted |
 | 29 FileExecutableDetected | 29 | a program (ELF `ET_EXEC`/`ET_DYN`) or `#!` script created in `/tmp`, `/var/tmp` or `/dev/shm`; the enricher reads the first bytes when it processes the event, and a file still empty then once more when the event is 1 s old, so content written more than a second after the file was created, and files in another mount namespace (PrivateTmp, containers), are not seen ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
@@ -38,13 +38,9 @@ module 51 for `socket` and `setsockopt` through `socketcall` (not `SO_ATTACH_BPF
 
 ## To do
 
-Planned, in this order. Nothing here is implemented; each item needs the measurements, sources and lab tests every
-detection needs ([detection-registry.md](detection-registry.md)) before it is added, and its row is removed from here
-when it is done.
-
-| # | Sysmon | Gap | Planned approach | Notes |
-| ---: | :--- | :--- | :--- | :--- |
-| 1 | 22 (fields) | the DNS watcher sees only UDP port 53: DNS over TCP, DNS over TLS (port 853) and DNS over HTTPS are not recorded ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) | TCP port 53: read the length-prefixed query in the same kernel filter. DoT and DoH are encrypted, so record only the connection to a known resolver (a list of addresses and port 853) with the process that made it, not the name | the content of DoT and DoH cannot be read from the host; say so in the event and the registry; measure the CPU of the TCP filter before it is added |
+Nothing is planned. The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`
+([event-ids.md](event-ids.md)), a DNS query over TCP split over segments and DNS over HTTPS to a resolver that is not in the
+list ([event-ids.md](event-ids.md#dns-queries-dns-watcher)), and the pipeline limits in [design.md](design.md#limitations).
 
 ## Left to other tools
 

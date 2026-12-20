@@ -16,8 +16,8 @@ pub(crate) struct SockFilter {
 const SKF_AD_PROTOCOL: u32 = 0xffff_f000;
 const SKF_AD_PKTTYPE: u32 = 0xffff_f004;
 
-/// Classic BPF for the packet socket: a query this host sends (UDP to port 53, packet type OUTGOING) or an answer it
-/// receives (UDP from port 53, type HOST), IPv4 (first fragment only) and IPv6 (no extension header). A packet on
+/// Classic BPF for the packet socket: a query this host sends (UDP or TCP to port 53, packet type OUTGOING) or an answer
+/// it receives (UDP or TCP from port 53, type HOST). TCP packets without data (SYN, ACK) pass too: user space drops them, IPv4 (first fragment only) and IPv6 (no extension header). A packet on
 /// loopback is seen twice, sent and received: only the copy needed passes. With SOCK_DGRAM the program sees the
 /// packet from the network header; the protocol comes from skb->protocol (SKF_AD_PROTOCOL, in host order).
 fn dns_filter() -> Vec<SockFilter> {
@@ -25,28 +25,30 @@ fn dns_filter() -> Vec<SockFilter> {
     vec![
         f(0x20, 0, 0, SKF_AD_PROTOCOL),        // 0  ld proto
         f(0x15, 1, 0, ETH_P_IP as u32),        // 1  ipv4 -> 3
-        f(0x15, 9, 20, ETH_P_IPV6 as u32),     // 2  ipv6 -> 12, else reject
+        f(0x15, 10, 22, ETH_P_IPV6 as u32),    // 2  ipv6 -> 13, else reject
         f(0x30, 0, 0, 9),                      // 3  ldb [9] protocol
-        f(0x15, 0, 18, 17),                    // 4  udp, else reject
-        f(0x28, 0, 0, 6),                      // 5  ldh [6] fragment
-        f(0x45, 16, 0, 0x1fff),                // 6  not the first fragment: reject
-        f(0xb1, 0, 0, 0),                      // 7  ldxb 4*([0]&0xf)
-        f(0x48, 0, 0, 0),                      // 8  ldh [x+0] source port
-        f(0x15, 8, 0, 53),                     // 9  -> 18 (answer)
-        f(0x48, 0, 0, 2),                      // 10 ldh [x+2] destination port
-        f(0x15, 8, 11, 53),                    // 11 -> 20 (query), else reject
-        f(0x30, 0, 0, 6),                      // 12 ldb [6] next header
-        f(0x15, 0, 9, 17),                     // 13 udp, else reject
-        f(0x28, 0, 0, 40),                     // 14 ldh [40] source port
-        f(0x15, 2, 0, 53),                     // 15 -> 18 (answer)
-        f(0x28, 0, 0, 42),                     // 16 ldh [42] destination port
-        f(0x15, 2, 5, 53),                     // 17 -> 20 (query), else reject
-        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 18 answer: ld pkttype
-        f(0x15, 2, 3, PACKET_HOST as u32),     // 19 received -> accept, else reject
-        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 20 query: ld pkttype
-        f(0x15, 0, 1, PACKET_OUTGOING as u32), // 21 sent -> accept, else reject
-        f(0x06, 0, 0, 0x40000),                // 22 accept
-        f(0x06, 0, 0, 0),                      // 23 reject
+        f(0x15, 1, 0, 17),                     // 4  udp -> 6
+        f(0x15, 0, 19, 6),                     // 5  tcp -> 6, else reject
+        f(0x28, 0, 0, 6),                      // 6  ldh [6] fragment
+        f(0x45, 17, 0, 0x1fff),                // 7  not the first fragment: reject
+        f(0xb1, 0, 0, 0),                      // 8  ldxb 4*([0]&0xf)
+        f(0x48, 0, 0, 0),                      // 9  ldh [x+0] source port (UDP and TCP alike)
+        f(0x15, 9, 0, 53),                     // 10 -> 20 (answer)
+        f(0x48, 0, 0, 2),                      // 11 ldh [x+2] destination port
+        f(0x15, 9, 12, 53),                    // 12 -> 22 (query), else reject
+        f(0x30, 0, 0, 6),                      // 13 ldb [6] next header
+        f(0x15, 1, 0, 17),                     // 14 udp -> 16
+        f(0x15, 0, 9, 6),                      // 15 tcp -> 16, else reject
+        f(0x28, 0, 0, 40),                     // 16 ldh [40] source port
+        f(0x15, 2, 0, 53),                     // 17 -> 20 (answer)
+        f(0x28, 0, 0, 42),                     // 18 ldh [42] destination port
+        f(0x15, 2, 5, 53),                     // 19 -> 22 (query), else reject
+        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 20 answer: ld pkttype
+        f(0x15, 2, 3, PACKET_HOST as u32),     // 21 received -> accept, else reject
+        f(0x20, 0, 0, SKF_AD_PKTTYPE),         // 22 query: ld pkttype
+        f(0x15, 0, 1, PACKET_OUTGOING as u32), // 23 sent -> accept, else reject
+        f(0x06, 0, 0, 0x40000),                // 24 accept
+        f(0x06, 0, 0, 0),                      // 25 reject
     ]
 }
 
@@ -210,9 +212,26 @@ mod tests {
         frag[6] = 0x00;
         frag[7] = 0x10; // a later fragment
         assert!(!pass(&frag, ETH_P_IP, PACKET_OUTGOING));
+        // TCP passes like UDP (the ports sit at the same place); other protocols do not
         let mut tcp = v4(40000, 53);
         tcp[9] = 6;
+        assert!(pass(&tcp, ETH_P_IP, PACKET_OUTGOING));
+        assert!(!pass(&tcp, ETH_P_IP, PACKET_HOST));
+        let mut tcp = v4(53, 40000);
+        tcp[9] = 6;
+        assert!(pass(&tcp, ETH_P_IP, PACKET_HOST));
+        let mut tcp = v4(40000, 443);
+        tcp[9] = 6;
         assert!(!pass(&tcp, ETH_P_IP, PACKET_OUTGOING));
+        let mut icmp = v4(40000, 53);
+        icmp[9] = 1;
+        assert!(!pass(&icmp, ETH_P_IP, PACKET_OUTGOING));
+        let mut tcp6 = v6(40000, 53);
+        tcp6[6] = 6;
+        assert!(pass(&tcp6, ETH_P_IPV6, PACKET_OUTGOING));
+        assert!(!pass(&tcp6, ETH_P_IPV6, PACKET_HOST));
+        tcp6[6] = 58;
+        assert!(!pass(&tcp6, ETH_P_IPV6, PACKET_OUTGOING));
         assert!(!pass(&v4(40000, 53)[..10], ETH_P_IP, PACKET_OUTGOING));
         assert!(!pass(&v4(40000, 53), 0x0806, PACKET_OUTGOING));
         // audit records: netlink header (type in host order), then the text
