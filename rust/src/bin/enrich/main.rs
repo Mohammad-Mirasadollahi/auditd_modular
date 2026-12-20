@@ -59,6 +59,7 @@ mod json;
 mod modes;
 mod module_load;
 mod module_sig;
+mod dns_enc;
 mod sockcall;
 mod output;
 mod procfs;

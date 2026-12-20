@@ -7,6 +7,7 @@ use crate::inject::inject_event;
 use crate::module_load::module_event;
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
 use crate::procfs::{comm_check, event_time, is_recent};
+use crate::dns_enc::network_det;
 use crate::sockcall::{sockcall_verdict, Verdict};
 use crate::tamper::tamper_event;
 use crate::web_exec::{web_exec, WEB_EXEC_DET};
@@ -144,7 +145,26 @@ impl Enricher {
             let sc = ev["SYSCALL"].as_object().unwrap();
             let p = process_fields(ev, sc);
             let nf = network_fields(ev, sc, n);
+            // an outbound connection to encrypted DNS: one more DET on the event (EventID stays 3)
+            let dns_det = if n == 3 { network_det(&nf) } else { None };
+            let det_mitre = dns_det.map(|d| self.t.det_mitre.get(d).cloned().unwrap_or_default());
             if let Some(evo) = ev.get_mut("EVENT").and_then(|e| e.as_object_mut()) {
+                if let (Some(d), Some(m)) = (dns_det, det_mitre) {
+                    let mut dets: Vec<Value> = evo.get("DET").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    if !dets.iter().any(|x| x.as_str() == Some(d)) {
+                        dets.push(Value::from(d));
+                    }
+                    evo.insert("DET".into(), Value::Array(dets));
+                    if !m.is_empty() {
+                        let mut mm: Vec<Value> = evo.get("MITRE").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                        for x in m {
+                            if !mm.iter().any(|y| y.as_str() == Some(x.as_str())) {
+                                mm.push(Value::from(x));
+                            }
+                        }
+                        evo.insert("MITRE".into(), Value::Array(mm));
+                    }
+                }
                 evo.insert("Process".into(), Value::Object(p));
                 evo.insert("Network".into(), Value::Object(nf));
             }

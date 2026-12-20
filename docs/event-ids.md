@@ -293,6 +293,12 @@ process they start; `laurel/config.toml`) and the program is not a web server it
 label). The `auid` is not looked at: for everything a service starts it is unset. The event keeps its other DETs
 (DET-001). The fast path leaves such a line to the reference path (a cheap pattern on the line).
 
+**After step 2: encrypted DNS.** An EventID 3 event from a `connect` gets DET-092 and T1071.004 added when the destination port
+is 853 (DNS over TLS, RFC 7858), and DET-093 when the destination is a public resolver of Cloudflare, Google or Quad9 on
+port 443 (DNS over HTTPS, RFC 8484; the addresses are in `rust/src/bin/enrich/dns_enc.rs`, each from the provider's own
+page). It is a lead, not proof: the content of such a connection cannot be read, and another resolver or a web request to
+the same address looks the same. The process, its command line and its user come from the event.
+
 **After step 2: executable files.** An event that step 2 gives EventID 11 and whose rule key is
 `tactic_exec_file_drop` (module 36: files created under `/tmp`, `/var/tmp` and `/dev/shm`; the kernel matches the
 directory, so a path through a symlink counts too) is looked at once more by the enricher. It takes the last `PATH`
