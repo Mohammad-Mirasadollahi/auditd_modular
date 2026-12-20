@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# Test 71: inbound connections (DET-082) from the process watcher.
+# Test 71: inbound connections (DET-082) from the process watcher, with the process that holds the socket.
 # Sourced by tests/acceptance/run.sh (uses its helpers and counters); not run on its own.
 # ---- Inbound connections (DET-082): the process watcher reads the kernel's socket diagnostics once a second.
 t71() { elog=/var/log/auditd-modular/audit.log
@@ -19,7 +19,7 @@ for s, to, port in srv:
     c = socket.create_connection((to, port)); a, _ = s.accept(); keep += [c, a]
 time.sleep(3.5)   # the watcher looks once a second
 ' &
-        wait $!
+        pp=$!; wait "$pp"
         sleep 3
         newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
@@ -39,8 +39,11 @@ r = [("48731" in got and got["48731"][0] == 3 and got["48731"][1] == ["DET-082"]
      ("48733" in got and got["48733"][2]["raddr"] == "127.0.0.1",
       "IPv4 client of a dual-stack listener: peer written as IPv4 (not ::ffff:127.0.0.1)"),
      (all(v[2]["rport"] not in ("48731", "48732", "48733") for v in got.values()),
-      "only the accepted side is recorded (the client socket is on an ephemeral port)")]
+      "only the accepted side is recorded (the client socket is on an ephemeral port)"),
+     (len(got) == 3 and all(v[2].get("pid") == sys.argv[2] and v[2].get("comm", "").strip("\"").startswith("python")
+                            and "python" in v[2].get("exe", "") for v in got.values()),
+      "the process that holds the accepted socket: pid, comm and exe in the record")]
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #71 " + t)
-sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test71.json"
-        tally 71 4; }
+sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test71.json" "$pp"
+        tally 71 5; }

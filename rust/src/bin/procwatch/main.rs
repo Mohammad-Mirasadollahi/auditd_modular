@@ -23,10 +23,12 @@
 //! linux/sock_diag.h, linux/inet_diag.h) for every TCP socket in state LISTEN or ESTABLISHED once a second. An
 //! ESTABLISHED socket whose local port is a listening port and that was not there at the previous look is an
 //! accepted connection. One USER record each:
-//!   auditd-modular-connwatch ACCEPT proto=tcp laddr=.. lport=.. raddr=.. rport=.. uid=.. inode=..
-//! uid is the owner of the socket (the server), not the peer. A connection that opens and closes between two looks
+//!   auditd-modular-connwatch ACCEPT proto=tcp laddr=.. lport=.. raddr=.. rport=.. uid=.. inode=.. pid=.. comm=.. exe=..
+//! uid is the owner of the socket (the server), not the peer. pid, comm and exe are of the process that holds the
+//! socket (sockowner.rs: /proc/PID/fd, highest pid first, at most 100 ms a second; `pid=unknown` when it is not found). A connection that opens and closes between two looks
 //! is not seen (audit's accept/accept4 records carry no peer address: docs/network.md). At most 200 records a
-//! second; the rest is counted in one `auditd-modular-procwatch ALERT inbound dropped=N`. Needs no capability.
+//! second; the rest is counted in one `auditd-modular-procwatch ALERT inbound dropped=N`. The process needs CAP_SYS_PTRACE
+//! and CAP_DAC_READ_SEARCH (the fd directory of another user's process).
 //!
 //! Executables deleted or replaced while they run (DET-086, EventID 25): a third thread looks at /proc/<pid>/exe of
 //! every process every 5 s. A program file with link count 0 (deleted, or replaced by rename: its name now points to
@@ -45,6 +47,7 @@ mod connwatch;
 mod exewatch;
 mod output;
 mod proc_info;
+mod sockowner;
 
 use std::time::Instant;
 use auditd_modular::{install_signals, stop_signal};

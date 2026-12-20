@@ -42,11 +42,12 @@ once a second for every TCP socket in LISTEN or ESTABLISHED, IPv4 and IPv6. An E
 a listening port and that was not there at the previous look is an accepted connection (DET-082, EventID 3):
 
 ```
-auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2 rport=40000 uid=0 inode=123456
+auditd-modular-connwatch ACCEPT proto=tcp laddr=10.0.0.1 lport=22 raddr=10.0.0.2 rport=40000 uid=0 inode=123456 pid=812 comm="sshd" exe="/usr/sbin/sshd"
 ```
 
-`uid` is the owner of the socket (the server), `inode` links it to `ss -p` / `/proc/net/tcp`; the pid is not given
-(finding it means reading the descriptors of every process, `/proc/PID/fd`, at each new connection; not done). Connections that exist when the watcher
+`uid` is the owner of the socket (the server), `inode` links it to `ss -p` / `/proc/net/tcp`; `pid`, `comm` and `exe` are the
+process that holds the socket, found in `/proc/PID/fd` (`pid=unknown` when none is found: the connection closed before the
+look, or the 100 ms a second the look may take were spent; it needs `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH`, see the unit). Connections that exist when the watcher
 starts are not reported. Limits: a connection that opens and closes within a second is not seen; UDP and other
 protocols are not covered; loopback connections are recorded too, so a database on the same host shows every client
 (drop them with an `[[exclude]]` on `USER.msg` with `contains = " raddr=127.0.0.1 "` if wanted). At most 200 records a second;

@@ -21,8 +21,10 @@ User=_laurel
 Group=_laurel
 # CAP_SYS_PTRACE: read /proc/PID/exe of every process (EventID 25, DET-086/087: a program deleted or replaced while it
 # runs). It is not used to trace: the watcher calls no ptrace(2) and does not open /proc/PID/mem.
-AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE
+# CAP_DAC_READ_SEARCH (with CAP_SYS_PTRACE): list /proc/PID/fd of other users' processes, to find the process that holds an
+# accepted connection (DET-082; the directory is mode 0500 and owned by the process's user; lab: without it "Permission denied"). dnswatch has both too.
+AmbientCapabilities=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_AUDIT_WRITE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 UMask=0027
 NoNewPrivileges=yes
 ProtectSystem=strict

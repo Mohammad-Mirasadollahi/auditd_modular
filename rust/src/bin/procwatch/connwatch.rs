@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 use auditd_modular::{Netlink, nlmsg, stop_signal};
-use crate::output::{emit, emit_as};
+use std::collections::{HashMap, HashSet};
+use crate::output::{emit, emit_as, enc, enc_cap};
+use crate::sockowner::{find_owners, Owner, BUDGET};
 
 const NETLINK_SOCK_DIAG: i32 = 4;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
@@ -107,9 +109,19 @@ fn accepted<'a>(before: &std::collections::HashSet<(String, u16, String, u16)>, 
     v
 }
 
+/// " pid=N comm=.. exe=.." of the process that holds the socket, " pid=unknown" when none was found (the connection
+/// closed before the look, the process ended, or the time budget was spent).
+fn owner_text(o: Option<&Owner>) -> String {
+    match o {
+        Some(o) => format!(" pid={} comm={} exe={}", o.pid, enc(&o.comm), enc_cap(&o.exe)),
+        None => " pid=unknown".to_string(),
+    }
+}
+
 pub(crate) fn conn_watch() {
     let mut before: Option<std::collections::HashSet<(String, u16, String, u16)>> = None;
     let mut warned = false;
+    let mut warned_owner = false;
     let mut last_alert: Option<Instant> = None;
     // connections over the cap not yet reported (the ALERT is sent at most once in 10 s, with the sum)
     let mut dropped = 0usize;
@@ -119,9 +131,16 @@ pub(crate) fn conn_watch() {
                 let known = before.take();
                 if let Some(k) = &known {
                     let new = accepted(k, &now);
+                    // the processes of the connections to be written: one look at /proc for the whole batch
+                    let wanted: HashSet<u32> = new.iter().take(MAX_PER_TICK).map(|s| s.inode).collect();
+                    let (owners, denied) = if wanted.is_empty() { (HashMap::new(), 0) } else { find_owners(std::path::Path::new("/proc"), &wanted, BUDGET) };
+                    if denied > 0 && !warned_owner {
+                        emit("WARN inbound connections without their process: cannot list /proc/PID/fd (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH)");
+                        warned_owner = true;
+                    }
                     for s in new.iter().take(MAX_PER_TICK) {
-                        emit_as(CONN_TAG, &format!("ACCEPT proto=tcp laddr={} lport={} raddr={} rport={} uid={} inode={}",
-                                                   s.laddr, s.lport, s.raddr, s.rport, s.uid, s.inode));
+                        emit_as(CONN_TAG, &format!("ACCEPT proto=tcp laddr={} lport={} raddr={} rport={} uid={} inode={}{}",
+                                                   s.laddr, s.lport, s.raddr, s.rport, s.uid, s.inode, owner_text(owners.get(&s.inode))));
                     }
                     dropped += new.len().saturating_sub(MAX_PER_TICK);
                     if dropped > 0 && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
@@ -161,6 +180,15 @@ mod tests {
         m[64..68].copy_from_slice(&uid.to_ne_bytes());
         m[68..72].copy_from_slice(&inode.to_ne_bytes());
         nlmsg(SOCK_DIAG_BY_FAMILY, 2, 1, &m)
+    }
+
+    #[test]
+    fn owner_fields() {
+        let o = Owner { pid: 42, comm: b"nginx".to_vec(), exe: b"/usr/sbin/nginx".to_vec() };
+        assert_eq!(owner_text(Some(&o)), " pid=42 comm=\"nginx\" exe=\"/usr/sbin/nginx\"");
+        assert_eq!(owner_text(None), " pid=unknown");
+        let sp = Owner { pid: 1, comm: b"a b".to_vec(), exe: b"/tmp/x y".to_vec() };
+        assert!(owner_text(Some(&sp)).starts_with(" pid=1 comm=612062 exe=2F746D702F782079"));
     }
 
     #[test]
