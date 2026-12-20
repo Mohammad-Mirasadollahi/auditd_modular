@@ -1,0 +1,1820 @@
+{
+ "name": "Auditd-Modular coverage",
+ "versions": {
+  "attack": "20",
+  "navigator": "5.1.0",
+  "layer": "4.5"
+ },
+ "domain": "enterprise-attack",
+ "description": "Techniques detected by Auditd-Modular (score = number of detections), generated from docs/detection-registry.md. Planned attacks from docs/roadmap.md in amber. https://mohammad-mirasadollahi.github.io/auditd_modular/attack/",
+ "filters": {
+  "platforms": [
+   "Linux"
+  ]
+ },
+ "sorting": 3,
+ "layout": {
+  "layout": "side",
+  "aggregateFunction": "max",
+  "showID": true,
+  "showName": true,
+  "showAggregateScores": false,
+  "countUnscored": false,
+  "expandedSubtechniques": "annotated"
+ },
+ "hideDisabled": false,
+ "techniques": [
+  {
+   "techniqueID": "T1003",
+   "enabled": true,
+   "showSubtechniques": true,
+   "color": "#f6d48b",
+   "comment": "Planned: Memory of credential processes read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1003.007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Memory of credential processes read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003.007"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1003.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-025 shadow/gshadow access",
+   "metadata": [
+    {
+     "name": "DET-025",
+     "value": "shadow/gshadow access (Lab tested (#31))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1014",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Hidden processes (kernel rootkit)",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1021",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1021"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1021.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1021.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1027.011",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-054 Execution from /tmp, /var/tmp, /dev/shm; DET-067 Unnamed temporary files (O_TMPFILE); DET-087 Process running from a memfd (process watcher)",
+   "metadata": [
+    {
+     "name": "DET-054",
+     "value": "Execution from /tmp, /var/tmp, /dev/shm (Lab tested (#43))"
+    },
+    {
+     "name": "DET-067",
+     "value": "Unnamed temporary files (O_TMPFILE) (Lab tested (#50))"
+    },
+    {
+     "name": "DET-087",
+     "value": "Process running from a memfd (process watcher) (Lab tested (#74))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1027.011"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-066 Process name change (PR_SET_NAME)",
+   "metadata": [
+    {
+     "name": "DET-066",
+     "value": "Process name change (PR_SET_NAME) (Lab tested (#49))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1036"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1037",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 2,
+   "comment": "DET-035 SysV init scripts, runlevel links, RHEL rc.local; DET-037 MOTD scripts",
+   "metadata": [
+    {
+     "name": "DET-035",
+     "value": "SysV init scripts, runlevel links, RHEL rc.local (Lab tested (#37))"
+    },
+    {
+     "name": "DET-037",
+     "value": "MOTD scripts (Lab tested (#37))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1037"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1037.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-035 SysV init scripts, runlevel links, RHEL rc.local",
+   "metadata": [
+    {
+     "name": "DET-035",
+     "value": "SysV init scripts, runlevel links, RHEL rc.local (Lab tested (#37))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1037.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1040",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET)",
+   "metadata": [
+    {
+     "name": "DET-031",
+     "value": "Raw socket creation (AF_INET, AF_INET6, AF_PACKET) (Lab tested (#35))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1040"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1053",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1053.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-036 at, anacron, cron access files",
+   "metadata": [
+    {
+     "name": "DET-036",
+     "value": "at, anacron, cron access files (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1053.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-016 Cron persistence; DET-036 at, anacron, cron access files",
+   "metadata": [
+    {
+     "name": "DET-016",
+     "value": "Cron persistence (Lab tested (#22))"
+    },
+    {
+     "name": "DET-036",
+     "value": "at, anacron, cron access files (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1053.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-033 systemd user units, runtime units, timers",
+   "metadata": [
+    {
+     "name": "DET-033",
+     "value": "systemd user units, runtime units, timers (Lab tested (#36))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1055",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 2,
+   "comment": "DET-005 ptrace: a process takes control of another; DET-008 Cross-process memory access",
+   "metadata": [
+    {
+     "name": "DET-005",
+     "value": "ptrace: a process takes control of another (Lab tested (#12, #76))"
+    },
+    {
+     "name": "DET-008",
+     "value": "Cross-process memory access (Lab tested (#15))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1055.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-005 ptrace: a process takes control of another; DET-089 ptrace: code or registers of another process written (Sysmon 8); DET-008 Cross-process memory access",
+   "metadata": [
+    {
+     "name": "DET-005",
+     "value": "ptrace: a process takes control of another (Lab tested (#12, #76))"
+    },
+    {
+     "name": "DET-089",
+     "value": "ptrace: code or registers of another process written (Sysmon 8) (Lab tested (#76))"
+    },
+    {
+     "name": "DET-008",
+     "value": "Cross-process memory access (Lab tested (#15))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1055.009",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-005 ptrace: a process takes control of another; DET-008 Cross-process memory access; DET-084 Another process's memory written through /proc/PID/mem",
+   "metadata": [
+    {
+     "name": "DET-005",
+     "value": "ptrace: a process takes control of another (Lab tested (#12, #76))"
+    },
+    {
+     "name": "DET-008",
+     "value": "Cross-process memory access (Lab tested (#15))"
+    },
+    {
+     "name": "DET-084",
+     "value": "Another process's memory written through /proc/PID/mem (Lab tested (#73))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.009"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1055.014",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-005 ptrace: a process takes control of another; DET-008 Cross-process memory access",
+   "metadata": [
+    {
+     "name": "DET-005",
+     "value": "ptrace: a process takes control of another (Lab tested (#12, #76))"
+    },
+    {
+     "name": "DET-008",
+     "value": "Cross-process memory access (Lab tested (#15))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1059",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-001 Process execution",
+   "metadata": [
+    {
+     "name": "DET-001",
+     "value": "Process execution (Lab tested (#1 #2 #7))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1059"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1059.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Reverse shell and bind shell",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1059.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1068",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 6,
+   "comment": "DET-009 io_uring use; DET-011 Namespace manipulation; DET-070 userfaultfd; DET-071 AF_ALG socket by a non-root user; DET-076 Native records (no rule): crash, file capabilities on exec, group changes; DET-077 Exploit environment variables",
+   "metadata": [
+    {
+     "name": "DET-009",
+     "value": "io_uring use (Lab tested (#16), telemetry only)"
+    },
+    {
+     "name": "DET-011",
+     "value": "Namespace manipulation (Lab tested (#17))"
+    },
+    {
+     "name": "DET-070",
+     "value": "userfaultfd (Lab tested (#56))"
+    },
+    {
+     "name": "DET-071",
+     "value": "AF_ALG socket by a non-root user (Lab tested (#56))"
+    },
+    {
+     "name": "DET-076",
+     "value": "Native records (no rule): crash, file capabilities on exec, group changes (Lab tested (#58))"
+    },
+    {
+     "name": "DET-077",
+     "value": "Exploit environment variables (Lab tested (#59))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1068"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070",
+   "enabled": true,
+   "showSubtechniques": true,
+   "color": "#f6d48b",
+   "comment": "Planned: System time changed",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-060 Shell history tampering",
+   "metadata": [
+    {
+     "name": "DET-060",
+     "value": "Shell history tampering (Lab tested (#45, #53))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-023 File delete / rename / truncate; DET-086 Process running from a deleted or replaced executable (process watcher)",
+   "metadata": [
+    {
+     "name": "DET-023",
+     "value": "File delete / rename / truncate (Lab tested (#4))"
+    },
+    {
+     "name": "DET-086",
+     "value": "Process running from a deleted or replaced executable (process watcher) (Lab tested (#74))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-022 Timestomping",
+   "metadata": [
+    {
+     "name": "DET-022",
+     "value": "Timestomping (Lab tested (#3))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1071",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-029 Outbound connection or datagram",
+   "metadata": [
+    {
+     "name": "DET-029",
+     "value": "Outbound connection or datagram (Lab tested (#5 #66))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1071"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1071.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-092 Outbound connection to port 853 (DNS over TLS); DET-093 Outbound connection to a public DNS resolver on port 443 (DNS over HTTPS, heuristic)",
+   "metadata": [
+    {
+     "name": "DET-092",
+     "value": "Outbound connection to port 853 (DNS over TLS) (Lab tested (#83))"
+    },
+    {
+     "name": "DET-093",
+     "value": "Outbound connection to a public DNS resolver on port 443 (DNS over HTTPS, heuristic) (Lab tested (#83))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1071.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1078",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-020 Account changes; DET-025 shadow/gshadow access",
+   "metadata": [
+    {
+     "name": "DET-020",
+     "value": "Account changes (Lab tested (#26))"
+    },
+    {
+     "name": "DET-025",
+     "value": "shadow/gshadow access (Lab tested (#31))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1078"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1082",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Discovery burst",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1082"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1083",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Discovery burst",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1083"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1087",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Discovery burst",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1087"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1095",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET)",
+   "metadata": [
+    {
+     "name": "DET-031",
+     "value": "Raw socket creation (AF_INET, AF_INET6, AF_PACKET) (Lab tested (#35))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1095"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1098",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 3,
+   "comment": "DET-020 Account changes; DET-025 shadow/gshadow access; DET-076 Native records (no rule): crash, file capabilities on exec, group changes",
+   "metadata": [
+    {
+     "name": "DET-020",
+     "value": "Account changes (Lab tested (#26))"
+    },
+    {
+     "name": "DET-025",
+     "value": "shadow/gshadow access (Lab tested (#31))"
+    },
+    {
+     "name": "DET-076",
+     "value": "Native records (no rule): crash, file capabilities on exec, group changes (Lab tested (#58))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1098.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-018 SSH config/keys; DET-044 SSH per-user keys and rc scripts",
+   "metadata": [
+    {
+     "name": "DET-018",
+     "value": "SSH config/keys (Lab tested (#24))"
+    },
+    {
+     "name": "DET-044",
+     "value": "SSH per-user keys and rc scripts (Lab tested (#42))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1098.007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-020 Account changes; DET-025 shadow/gshadow access; DET-076 Native records (no rule): crash, file capabilities on exec, group changes",
+   "metadata": [
+    {
+     "name": "DET-020",
+     "value": "Account changes (Lab tested (#26))"
+    },
+    {
+     "name": "DET-025",
+     "value": "shadow/gshadow access (Lab tested (#31))"
+    },
+    {
+     "name": "DET-076",
+     "value": "Native records (no rule): crash, file capabilities on exec, group changes (Lab tested (#58))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098.007"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1105",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Download and run",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1105"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1110",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1110.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1110.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1136",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1136.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-020 Account changes",
+   "metadata": [
+    {
+     "name": "DET-020",
+     "value": "Account changes (Lab tested (#26))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1136.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1190",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Exploited service starts a shell",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1190"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1205",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1205.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-006 eBPF program load; DET-064 Socket filters (classic BPF / eBPF on a socket)",
+   "metadata": [
+    {
+     "name": "DET-006",
+     "value": "eBPF program load (Lab tested (#13))"
+    },
+    {
+     "name": "DET-064",
+     "value": "Socket filters (classic BPF / eBPF on a socket) (Lab tested (#47))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1205.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1222",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1222.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 4,
+   "comment": "DET-027 Permission change (chmod/SUID); DET-052 File capabilities and other xattrs (setcap, setfacl, hidden data); DET-062 Ownership changes (chown family); DET-063 Inode flags (chattr +i / +a)",
+   "metadata": [
+    {
+     "name": "DET-027",
+     "value": "Permission change (chmod/SUID) (Lab tested (#33))"
+    },
+    {
+     "name": "DET-052",
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+    },
+    {
+     "name": "DET-062",
+     "value": "Ownership changes (chown family) (Lab tested (#46))"
+    },
+    {
+     "name": "DET-063",
+     "value": "Inode flags (chattr +i / +a) (Lab tested (#46))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1222.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1485",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Ransomware and data destruction",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1485"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1486",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Ransomware and data destruction",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1486"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1490",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Ransomware and data destruction",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1490"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1496",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Cryptomining",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1496"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1496.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Cryptomining",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1496.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1505",
+   "enabled": true,
+   "showSubtechniques": true,
+   "color": "#f6d48b",
+   "comment": "Planned: Exploited service starts a shell",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1505"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1505.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-091 Program started by a web service (web shell); DET-053 Web roots",
+   "metadata": [
+    {
+     "name": "DET-091",
+     "value": "Program started by a web service (web shell) (Lab tested (#80))"
+    },
+    {
+     "name": "DET-053",
+     "value": "Web roots (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1505.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1542",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-050 Boot chain: GRUB, initramfs, dracut, /boot",
+   "metadata": [
+    {
+     "name": "DET-050",
+     "value": "Boot chain: GRUB, initramfs, dracut, /boot (Lab tested (#38))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1542"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1543",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1543.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-015 systemd/init persistence; DET-033 systemd user units, runtime units, timers; DET-034 systemd generators",
+   "metadata": [
+    {
+     "name": "DET-015",
+     "value": "systemd/init persistence (Lab tested (#21))"
+    },
+    {
+     "name": "DET-033",
+     "value": "systemd user units, runtime units, timers (Lab tested (#36))"
+    },
+    {
+     "name": "DET-034",
+     "value": "systemd generators (Lab tested (#36))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1543.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1546",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1546.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-021 Shell profile modification; DET-043 Shell and login environment (system, root, per-user, skeleton)",
+   "metadata": [
+    {
+     "name": "DET-021",
+     "value": "Shell profile modification (Lab tested (#27))"
+    },
+    {
+     "name": "DET-043",
+     "value": "Shell and login environment (system, root, per-user, skeleton) (Lab tested (#38))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1546.005",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-021 Shell profile modification; DET-043 Shell and login environment (system, root, per-user, skeleton)",
+   "metadata": [
+    {
+     "name": "DET-021",
+     "value": "Shell profile modification (Lab tested (#27))"
+    },
+    {
+     "name": "DET-043",
+     "value": "Shell and login environment (system, root, per-user, skeleton) (Lab tested (#38))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.005"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1546.016",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-040 Package manager hooks (APT, DNF/YUM plugins); DET-041 Package maintainer scripts",
+   "metadata": [
+    {
+     "name": "DET-040",
+     "value": "Package manager hooks (APT, DNF/YUM plugins) (Lab tested (#40))"
+    },
+    {
+     "name": "DET-041",
+     "value": "Package maintainer scripts (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.016"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1546.017",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-038 udev rules",
+   "metadata": [
+    {
+     "name": "DET-038",
+     "value": "udev rules (Lab tested (#37))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.017"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1546.018",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-046 Python startup hooks",
+   "metadata": [
+    {
+     "name": "DET-046",
+     "value": "Python startup hooks (Lab tested (#41))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.018"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1547",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1547.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-004 Kernel module load/unload; DET-042 Kernel module autoload configuration; DET-072 kexec load/unload",
+   "metadata": [
+    {
+     "name": "DET-004",
+     "value": "Kernel module load/unload (Lab tested (#11, #78))"
+    },
+    {
+     "name": "DET-042",
+     "value": "Kernel module autoload configuration (Lab tested (#37))"
+    },
+    {
+     "name": "DET-072",
+     "value": "kexec load/unload (Lab tested (#56))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1547.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1547.013",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-039 XDG autostart",
+   "metadata": [
+    {
+     "name": "DET-039",
+     "value": "XDG autostart (Lab tested (#41))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1547.013"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1548",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 4,
+   "comment": "DET-028 UID/GID change; DET-052 File capabilities and other xattrs (setcap, setfacl, hidden data); DET-075 pam_cap capability grants; DET-076 Native records (no rule): crash, file capabilities on exec, group changes",
+   "metadata": [
+    {
+     "name": "DET-028",
+     "value": "UID/GID change (Lab tested (#34))"
+    },
+    {
+     "name": "DET-052",
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+    },
+    {
+     "name": "DET-075",
+     "value": "pam_cap capability grants (Lab tested (#57))"
+    },
+    {
+     "name": "DET-076",
+     "value": "Native records (no rule): crash, file capabilities on exec, group changes (Lab tested (#58))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1548.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-027 Permission change (chmod/SUID); DET-068 Setuid-root execution (real uid ≠ 0, effective uid = 0); DET-069 SUID/SGID bit set",
+   "metadata": [
+    {
+     "name": "DET-027",
+     "value": "Permission change (chmod/SUID) (Lab tested (#33))"
+    },
+    {
+     "name": "DET-068",
+     "value": "Setuid-root execution (real uid ≠ 0, effective uid = 0) (Lab tested (#54))"
+    },
+    {
+     "name": "DET-069",
+     "value": "SUID/SGID bit set (Lab tested (#55))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1548.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 4,
+   "comment": "DET-026 sudoers modification; DET-061 doas configuration; DET-068 Setuid-root execution (real uid ≠ 0, effective uid = 0); DET-074 sudo front-end configuration",
+   "metadata": [
+    {
+     "name": "DET-026",
+     "value": "sudoers modification (Lab tested (#32))"
+    },
+    {
+     "name": "DET-061",
+     "value": "doas configuration (Sources verified)"
+    },
+    {
+     "name": "DET-068",
+     "value": "Setuid-root execution (real uid ≠ 0, effective uid = 0) (Lab tested (#54))"
+    },
+    {
+     "name": "DET-074",
+     "value": "sudo front-end configuration (Lab tested (#57))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Credential files read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Credential files read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Credential files read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552.007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Credential files read",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.007"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1553",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1553.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-055 Root certificate stores",
+   "metadata": [
+    {
+     "name": "DET-055",
+     "value": "Root certificate stores (Lab tested (#44))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1553.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1554",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-051 System binary replacement; DET-085 Write to a running executable refused (ETXTBSY); DET-081 Trusted network program changed or hardlinked (filter bypass attempt)",
+   "metadata": [
+    {
+     "name": "DET-051",
+     "value": "System binary replacement (Lab tested (#39))"
+    },
+    {
+     "name": "DET-085",
+     "value": "Write to a running executable refused (ETXTBSY) (Lab tested (#73))"
+    },
+    {
+     "name": "DET-081",
+     "value": "Trusted network program changed or hardlinked (filter bypass attempt) (Lab tested (#66))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1554"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1556",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1556.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-019 PAM modification; DET-045 PAM module files",
+   "metadata": [
+    {
+     "name": "DET-019",
+     "value": "PAM modification (Lab tested (#25))"
+    },
+    {
+     "name": "DET-045",
+     "value": "PAM module files (Lab tested (#40))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1556.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1559",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-010 Named pipe / device node; DET-090 Named pipe opened (Sysmon 18)",
+   "metadata": [
+    {
+     "name": "DET-010",
+     "value": "Named pipe / device node (Lab tested (#6))"
+    },
+    {
+     "name": "DET-090",
+     "value": "Named pipe opened (Sysmon 18) (Lab tested (#77))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1559"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1563",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1563"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1563.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1563.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564",
+   "enabled": true,
+   "showSubtechniques": true,
+   "color": "#f6d48b",
+   "comment": "Planned: Hidden files and directories in temporary directories",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: Hidden files and directories in temporary directories",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.013",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-012 Mount manipulation",
+   "metadata": [
+    {
+     "name": "DET-012",
+     "value": "Mount manipulation (Lab tested (#18))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.013"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.014",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-052 File capabilities and other xattrs (setcap, setfacl, hidden data)",
+   "metadata": [
+    {
+     "name": "DET-052",
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1568",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: DNS tunneling and DGA domains",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1568"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1568.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "color": "#f6d48b",
+   "comment": "Planned: DNS tunneling and DGA domains",
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1568.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1571",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-030 Listening port (bind)",
+   "metadata": [
+    {
+     "name": "DET-030",
+     "value": "Listening port (bind) (Lab tested (#5))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1571"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1574",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1574.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-017 Dynamic linker hijacking; DET-077 Exploit environment variables",
+   "metadata": [
+    {
+     "name": "DET-017",
+     "value": "Dynamic linker hijacking (Lab tested (#23))"
+    },
+    {
+     "name": "DET-077",
+     "value": "Exploit environment variables (Lab tested (#59))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1574.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1611",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 5,
+   "comment": "DET-004 Kernel module load/unload; DET-011 Namespace manipulation; DET-012 Mount manipulation; DET-072 kexec load/unload; DET-073 chroot / pivot_root from sessions",
+   "metadata": [
+    {
+     "name": "DET-004",
+     "value": "Kernel module load/unload (Lab tested (#11, #78))"
+    },
+    {
+     "name": "DET-011",
+     "value": "Namespace manipulation (Lab tested (#17))"
+    },
+    {
+     "name": "DET-012",
+     "value": "Mount manipulation (Lab tested (#18))"
+    },
+    {
+     "name": "DET-072",
+     "value": "kexec load/unload (Lab tested (#56))"
+    },
+    {
+     "name": "DET-073",
+     "value": "chroot / pivot_root from sessions (Lab tested (#56))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1611"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1620",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-003 Fileless execution (memfd_create)",
+   "metadata": [
+    {
+     "name": "DET-003",
+     "value": "Fileless execution (memfd_create) (Lab tested (#10))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1620"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1685",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 5,
+   "comment": "DET-014 Signal sent to end or stop a process (sender side); DET-057 Mandatory access control policy (AppArmor, SELinux); DET-058 Kernel parameter configuration; DET-059 Logging configuration (journald, rsyslog); DET-080 Process killed by a signal (victim side, process watcher)",
+   "metadata": [
+    {
+     "name": "DET-014",
+     "value": "Signal sent to end or stop a process (sender side) (Lab tested (#20 #65))"
+    },
+    {
+     "name": "DET-057",
+     "value": "Mandatory access control policy (AppArmor, SELinux) (Lab tested (#51))"
+    },
+    {
+     "name": "DET-058",
+     "value": "Kernel parameter configuration (Lab tested (#44))"
+    },
+    {
+     "name": "DET-059",
+     "value": "Logging configuration (journald, rsyslog) (Lab tested (#44, #51))"
+    },
+    {
+     "name": "DET-080",
+     "value": "Process killed by a signal (victim side, process watcher) (Lab tested (#65))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1685.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-007 Audit/Laurel config tampering; DET-032 Telemetry watchdog (SIEM); DET-078 Audit configuration integrity check (hash baseline)",
+   "metadata": [
+    {
+     "name": "DET-007",
+     "value": "Audit/Laurel config tampering (Lab tested (#14 #67))"
+    },
+    {
+     "name": "DET-032",
+     "value": "Telemetry watchdog (SIEM) (Draft)"
+    },
+    {
+     "name": "DET-078",
+     "value": "Audit configuration integrity check (hash baseline) (Lab tested (#60))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1685.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-024 Log wipe; DET-065 Kernel ring buffer cleared",
+   "metadata": [
+    {
+     "name": "DET-024",
+     "value": "Log wipe (Lab tested (#29 #30))"
+    },
+    {
+     "name": "DET-065",
+     "value": "Kernel ring buffer cleared (Lab tested (#48))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1686",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-056 Firewall configuration and rule changes",
+   "metadata": [
+    {
+     "name": "DET-056",
+     "value": "Firewall configuration and rule changes (Lab tested (#51, #52))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1686"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1690",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-060 Shell history tampering",
+   "metadata": [
+    {
+     "name": "DET-060",
+     "value": "Shell history tampering (Lab tested (#45, #53))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1690"
+    }
+   ]
+  }
+ ],
+ "gradient": {
+  "colors": [
+   "#dbeafe",
+   "#1d4ed8"
+  ],
+  "minValue": 1,
+  "maxValue": 6
+ },
+ "legendItems": [
+  {
+   "label": "Detected (darker: more detections)",
+   "color": "#5b8def"
+  },
+  {
+   "label": "Planned (roadmap)",
+   "color": "#f6d48b"
+  }
+ ],
+ "metadata": [
+  {
+   "name": "source",
+   "value": "https://github.com/Mohammad-Mirasadollahi/auditd_modular"
+  }
+ ],
+ "links": [
+  {
+   "label": "Coverage page",
+   "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/"
+  }
+ ],
+ "showTacticRowBackground": false,
+ "selectTechniquesAcrossTactics": true,
+ "selectSubtechniquesWithParent": false,
+ "selectVisibleTechniques": false
+}

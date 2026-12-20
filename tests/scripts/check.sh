@@ -82,6 +82,11 @@ n=$(cat tests/acceptance/cases/*.sh | grep -c '^t[0-9]*()')
 grep -q "seq 1 $n)" README.md; res $? "README runs all $n acceptance tests (seq 1 $n)"
 grep -q '^\[ "$FAIL" -eq 0 \]' tests/acceptance/run.sh; res $? "run.sh exits non-zero when a test failed"
 
+echo "== ATT&CK coverage map"
+run 0 "up to date" "docs/attack and docs/attack-coverage.md match the registry (gen-attack-map.py --check)" \
+  python3 -I scripts/gen-attack-map.py --check
+run 1 "unknown option" "gen-attack-map.py: unknown option refused" python3 -I scripts/gen-attack-map.py --bogus
+
 if [ "$(id -u)" -eq 0 ]; then
   echo "== deploy.sh dry run (reads only)"
   run 0 "DRY-RUN" "deploy.sh --rules none: dry run, status 0" sh scripts/deploy.sh --rules none

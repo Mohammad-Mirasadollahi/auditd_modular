@@ -6,6 +6,9 @@ in the modular spirit of [sysmon-modular](https://github.com/olafhartong/sysmon-
 Rules target what an attacker has to do (execute from a service, persist, evade or impair defenses, escalate privileges, talk to C2),
 not specific exploits. Each rule module maps to MITRE ATT&CK techniques, and every detection is listed with its
 sources and test status in the [detection registry](docs/detection-registry.md).
+**Coverage map:** the [interactive ATT&CK matrix](https://mohammad-mirasadollahi.github.io/auditd_modular/attack/) (click a
+technique to see every detection behind it), the same as a [table](docs/attack-coverage.md), and a layer for the
+[ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/#layerURL=https://raw.githubusercontent.com/Mohammad-Mirasadollahi/auditd_modular/main/docs/attack/layer.json).
 
 ```
 kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laurel/audit.log (one JSON line per event) ──▶ your SIEM
@@ -356,6 +359,7 @@ key to its detection, MITRE technique and sources.
 | :--- | :--- |
 | [docs/design.md](docs/design.md) | Principles, pipeline, rule-writing rules, Laurel config, JSON fields, tested environments, limitations |
 | [docs/detection-registry.md](docs/detection-registry.md) | Every detection with its MITRE mapping, technical sources and test status |
+| [docs/attack-coverage.md](docs/attack-coverage.md) | ATT&CK coverage by tactic and technique, generated from the registry (`scripts/gen-attack-map.py`); interactive matrix in `docs/attack/` |
 | [docs/event-ids.md](docs/event-ids.md) | Sysmon-style event IDs (`EVENT`) of the enricher's log: numbers, how they are chosen, differences from Sysmon |
 | [docs/network.md](docs/network.md) | Network connections (EventID 3): what is recorded, the trusted list and the ways around it |
 | [docs/performance.md](docs/performance.md) | Load test results per module, pipeline capacity, findings |
