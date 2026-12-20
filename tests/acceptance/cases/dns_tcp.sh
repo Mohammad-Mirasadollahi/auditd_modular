@@ -34,8 +34,8 @@ a, b = got.get("t84a"), got.get("t84b")
 r = [(a is not None and a[1].get("proto") == "tcp" and a[1].get("type") == "A" and a[1].get("status") == "NXDOMAIN" and a[1].get("server") == "127.0.0.53"
       and a[0]["EVENT"]["EventID"] == 22, "query over TCP: EventID 22, proto=tcp, type A, answer status NXDOMAIN"),
      (b is not None and b[1].get("proto") == "tcp" and b[1].get("type") == "AAAA", "second query on the same connection: AAAA"),
-     (a is not None and a[1].get("pid") == pid and a[1].get("owner") in ("audit", "socket", "proc") and "python" in a[1].get("exe", ""),
-      "the process that sent it: pid and exe"),
+     (all(x is not None and x[1].get("pid") == pid and x[1].get("owner") != "gone" and "python" in x[1].get("exe", "") for x in (a, b)),
+      "the process that sent each query: pid and exe (also when the answer comes before the audit record)"),
      ("t84c" not in got, "a query whose length and message are in separate segments is not recorded (documented limit)")]
 for ok, t in r:
     print(("PASS" if ok else "FAIL") + "  #84 " + t)

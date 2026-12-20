@@ -7,7 +7,7 @@ use crate::{MAX_PER_SEC, RESOLVER_EXE, RESOLVER_USER};
 use crate::audit_trail::{sender_by_inode, sender_near, Senders};
 use crate::dns::{addr_text, Flow, Msg, rcode_name, type_name};
 use crate::output::emit;
-use crate::owner::{Owner, owner_of, pid_of_socket, udp_lookup};
+use crate::owner::{Owner, owner_of, pid_of_socket, tcp_lookup, udp_lookup};
 
 /// The user the local resolver runs as: the system user "systemd-resolve" (passwd(5)), not root. Only a process of
 /// that user is the resolver: the exe alone is not enough, any user can start /usr/lib/systemd/systemd-resolved with
@@ -72,7 +72,9 @@ pub(crate) fn settle(p: &mut Pending, f: &Flow, senders: &Senders, recent: &mut 
         return true;
     }
     // a socket that is already closed is in no process: no need to read every process's descriptors
-    if udp_lookup(&f.client, f.cport, &f.server).map(|x| x.0) != Some(ino) {
+    // (a TCP query's socket is looked up as TCP: as UDP it was never found, and every such query was "gone")
+    let now = if p.tcp { tcp_lookup(&f.client, f.cport, &f.server) } else { udp_lookup(&f.client, f.cport, &f.server) };
+    if now.map(|x| x.0) != Some(ino) {
         p.owner = Owner { pid: -1, ppid: -1, uid: uid as i64, how: "gone", ..Default::default() };
         return false;
     }
