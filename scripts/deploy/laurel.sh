@@ -1,7 +1,12 @@
 # shellcheck shell=sh
 # Laurel's config and plugin file, and the keys of auditd.conf.
 # Part of scripts/deploy.sh, sourced by it: uses and sets its variables; not run on its own.
-if [ "$DO_LAUREL" -eq 1 ] || ! laurel_filters_match; then
+if [ "$DO_HOST" -eq 1 ]; then
+  echo "== Server roles (Laurel labels)"
+  if [ "$APPLY" -eq 1 ]; then sh "$REPO/scripts/gen-laurel-roles.sh" --apply
+  else sh "$REPO/scripts/gen-laurel-roles.sh" | grep -c '^label' | sed 's/^/DRY-RUN: would write role lines: /'; fi
+fi
+if [ "$DO_LAUREL" -eq 1 ] || [ "$DO_HOST" -eq 1 ] || ! laurel_filters_match; then
   echo "== Laurel"
   [ "$DO_LAUREL" -eq 1 ] || echo "NOTE: Laurel's filter lists do not fit this host (enricher: $([ "$CFGMODE" -eq 1 ] && echo yes || echo no)): installing laurel/config.toml"
   [ -x /usr/local/sbin/laurel ] || echo "WARNING: /usr/local/sbin/laurel not found"
@@ -12,6 +17,7 @@ if [ "$DO_LAUREL" -eq 1 ] || ! laurel_filters_match; then
     echo "install: $dst"; [ -f "$dst" ] && diff -u "$dst" "$src" || true
     [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
     run install -D -m 0640 "$src" "$dst"
+    [ "$dst" = /etc/laurel/config.toml ] && [ "$APPLY" -eq 1 ] && echo "NOTE: Laurel reads its config at start: systemctl restart auditd (or the next reboot) applies it"
   done
   rm -f "$lc"
 fi

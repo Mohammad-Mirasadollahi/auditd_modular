@@ -82,10 +82,13 @@ label-exe.'^/usr/bin/(dockerd|containerd|containerd-shim-runc-v2)$' = 'container
 label-exe.'^/usr/sbin/(nginx|apache2|httpd|lighttpd)$' = 'web_server'
 label-exe.'^/usr/sbin/php-fpm[0-9.]*$' = 'web_server'
 label-exe.'^/usr/bin/caddy$' = 'web_server'
+# Servers installed elsewhere (/opt/nginx/..., Tomcat under java): scripts/gen-laurel-roles.sh writes their lines here
+# (deploy.sh --host-rules).
+# @host-roles@
 # Examples for other server roles (not present on the lab host):
 # label-exe.'^/usr/lib/jvm/.*/bin/java$' = 'app_server'
 # label-exe.'^/usr/lib/postgresql/.*/bin/postgres$' = 'db_server'
-# label-argv.'^(?:\S+/)?java .* -Dcatalina\.base=' = 'tomcat_server'
+# label-argv.'^(?:\S+/)?java(?: .*)? -Dcatalina\.base=' = 'tomcat_server'
 label-argv-count = 32
 label-argv-bytes = 4096
 

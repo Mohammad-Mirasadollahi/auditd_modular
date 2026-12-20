@@ -181,6 +181,9 @@ fills or records are lost ([details](docs/performance.md#knowing-when-a-host-goe
 `--host-rules` runs `scripts/gen-host-rules.sh`, which writes `32-persistence-host.rules` for this host's users and
 installed components. Re-run it after adding users or packages. On a production server you may prefer to add the
 modules one at a time (`--rules 00,10`, then `11`, `20`, …) and check the noise after each.
+`--host-rules` also runs `scripts/gen-laurel-roles.sh`: it looks at the running web servers (nginx, Apache, lighttpd, Caddy,
+OpenResty, php-fpm, Tomcat, Jetty) and writes a Laurel label line for each one that runs from a path the shipped config does not
+name (`/etc/auditd-modular/laurel-roles.conf`, merged into Laurel's config), so DET-091 sees what they start. Restart auditd to apply.
 
 ### 6. Verify
 
@@ -189,7 +192,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 80)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 81)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -322,6 +325,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/discover.sh` | Read-only host discovery (kernel, arch, auditd, NSS, MAC, services) |
 | `scripts/deploy.sh` | Install rules/Laurel config on the host; dry run unless `--apply` (its steps are in `scripts/deploy/`) |
 | `scripts/gen-host-rules.sh` | Generate the host-specific persistence rules (module 32) |
+| `scripts/gen-laurel-roles.sh` | Label the web servers running on this host for Laurel (DET-091) |
 | `ima/ima-policy` | IMA policy `audit func=MODULE_CHECK`: the hash of every kernel module loaded from a file, in EventID 6 (`deploy.sh --ima`) |
 | `rust/` | The host programs in Rust ([design](docs/design.md#implementation-rust)); `rust/tables.json` holds the EventID tables |
 | `rust/src/bin/enrich/` | Optional enricher `auditd-modular-enrich`: parent command lines, EventIDs (`deploy.sh --enrich`) |

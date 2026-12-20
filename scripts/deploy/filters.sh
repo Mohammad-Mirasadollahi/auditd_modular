@@ -11,7 +11,11 @@ if [ "$NO_ENRICH" -eq 0 ]; then
 fi
 LAUREL_CONF=/etc/laurel/config.toml
 NETF=/etc/audit/rules.d/49-network-trusted.rules
-laurel_conf_render() {  # laurel/config.toml as this host needs it: with the enricher, without the two filter lists
+ROLES=${AMOD_ROLES_OUT:-/etc/auditd-modular/laurel-roles.conf}   # written by scripts/gen-laurel-roles.sh (--host-rules)
+laurel_conf_render() {  # laurel/config.toml as this host needs it, with this host's server roles at the marker line
+  laurel_conf_base | awk -v roles="$ROLES" '/^# @host-roles@/ { print; while ((getline l < roles) > 0) print l; next } { print }'
+}
+laurel_conf_base() {  # laurel/config.toml: with the enricher, without the two filter lists
   if [ "$CFGMODE" -eq 1 ]; then
     awk '/^filter-keys *=/ { print "filter-keys = [ ]   # with the enricher: config file, builtin-fork-tracking"; next }
          /^filter-sockaddr *=/ { print "filter-sockaddr = [ ]   # with the enricher: config file, builtin-loopback-*"

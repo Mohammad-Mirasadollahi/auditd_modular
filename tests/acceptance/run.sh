@@ -22,7 +22,7 @@ start_line=$(wc -l < "$LOG")
 start_ino=$(stat -c %i "$LOG")
 
 . "$REPO/tests/acceptance/lib.sh"
-# The tests, t1 ... t80, by topic (tests/acceptance/cases/)
+# The tests, t1 ... t81, by topic (tests/acceptance/cases/)
 . "$REPO/tests/acceptance/cases/core.sh"
 . "$REPO/tests/acceptance/cases/syscalls.sh"
 . "$REPO/tests/acceptance/cases/persistence.sh"
@@ -49,6 +49,7 @@ start_ino=$(stat -c %i "$LOG")
 . "$REPO/tests/acceptance/cases/module.sh"
 . "$REPO/tests/acceptance/cases/arch32.sh"
 . "$REPO/tests/acceptance/cases/webshell.sh"
+. "$REPO/tests/acceptance/cases/roles.sh"
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do

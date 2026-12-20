@@ -55,6 +55,7 @@ if [ -d /sys/block ] && sh scripts/gen-host-rules.sh 2>/dev/null | grep -q 'tact
 run 2 "unknown option" "noise-install.sh --bogus refused"      env PATH="$SAFE" /bin/sh scripts/noise-install.sh --bogus
 run 2 "unknown option" "gen-skip-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-skip-rules.sh --aply
 run 2 "unknown option" "gen-host-rules.sh --aply refused"      env PATH="$SAFE" /bin/sh scripts/gen-host-rules.sh --aply
+run 2 "unknown option" "gen-laurel-roles.sh --aply refused"    env PATH="$SAFE" /bin/sh scripts/gen-laurel-roles.sh --aply
 run 2 "whole number" "measure.sh abc refused"                  env PATH="$SAFE" /bin/sh scripts/measure.sh abc
 run 2 "whole number" "measure.sh 0 refused"                    env PATH="$SAFE" /bin/sh scripts/measure.sh 0
 run 2 "unknown option" "deploy.sh --bogus refused"             env PATH="$SAFE" /bin/sh scripts/deploy.sh --bogus
