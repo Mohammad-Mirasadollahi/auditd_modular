@@ -26,14 +26,21 @@ def wait_lines(path, n, secs=20):
 
 def step_reload(d, inp):
     print("== 5. reload with SIGHUP (running enricher, not --once)")
-    lines = [ln for ln in open(inp, "rb")][:6000]
+    o = d + "/reload"
+    os.mkdir(o)
+    # only lines the enricher writes without a config: it drops some itself (a 32-bit socketcall that is none of its
+    # cases, rust/src/bin/enrich/sockcall.rs), and those would make every count below too high
+    with open(o + "/all.log", "wb") as f:
+        f.writelines([ln for ln in open(inp, "rb")][:8000])
+    enriched_all, _ = run(o, "base", ["--config", "none"], o + "/all.log")
+    ids = {json.loads(ln).get("ID") for ln in enriched_all}
+    lines = [ln for ln in open(o + "/all.log", "rb") if json.loads(ln).get("ID") in ids][:6000]
+    enriched = enriched_all[:6000]
     evs = [json.loads(ln) for ln in lines]
     # the most common exe of part 1: part 1 drops it (rule A), part 2 nothing (rule B), part 3 keeps B
     exes = Counter(e["SYSCALL"]["exe"] for e in evs[:2000]
                    if isinstance(e.get("SYSCALL"), dict) and isinstance(e["SYSCALL"].get("exe"), str))
     exe = exes.most_common(1)[0][0]
-    o = d + "/reload"
-    os.mkdir(o)
     src = o + "/in.log"
     open(src, "wb").close()
     with open(o + "/state.json", "w") as f:
@@ -47,9 +54,6 @@ def step_reload(d, inp):
     err = open(o + "/err", "w")
     p = subprocess.Popen([BIN, "--input", src, "--output", o + "/out.log", "--state", o + "/state.json",
                           "--proc-max-age", "0", "--config", tun], stderr=err)
-    with open(o + "/all.log", "wb") as f:
-        f.writelines(lines)
-    enriched, _ = run(o, "base", ["--config", "none"], o + "/all.log")
     rule_a = [{"name": "reload-a", "eventid": eids, "match": {"SYSCALL.exe": {"is": exe}}}]
     try:
         parts = [lines[0:2000], lines[2000:4000], lines[4000:6000]]
