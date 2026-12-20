@@ -13,7 +13,17 @@ LAUREL_CONF=/etc/laurel/config.toml
 NETF=/etc/audit/rules.d/49-network-trusted.rules
 ROLES=${AMOD_ROLES_OUT:-/etc/auditd-modular/laurel-roles.conf}   # written by scripts/gen-laurel-roles.sh (--host-rules)
 laurel_conf_render() {  # laurel/config.toml as this host needs it, with this host's server roles at the marker line
-  laurel_conf_base | awk -v roles="$ROLES" '/^# @host-roles@/ { print; while ((getline l < roles) > 0) print l; next } { print }'
+  # a generated line whose key the config already has is left out: TOML refuses a key twice, and Laurel would not start
+  # (lab: label-exe.'^/usr/bin/caddy$' is in the shipped config and is what the generator writes for a running Caddy)
+  laurel_conf_base | awk -v roles="$ROLES" '
+    { line[NR] = $0; k = $0; sub(/ = .*/, "", k); if ($0 !~ /^[ \t]*#/ && $0 ~ /=/) have[k] = 1 }
+    END { for (i = 1; i <= NR; i++) {
+            print line[i]
+            if (line[i] ~ /^# @host-roles@/) while ((getline l < roles) > 0) {
+              k = l; sub(/ = .*/, "", k)
+              if (l ~ /^[ \t]*#/ || !(k in have)) { print l; have[k] = 1 }
+            }
+          } }'
 }
 laurel_conf_base() {  # laurel/config.toml: with the enricher, without the two filter lists
   if [ "$CFGMODE" -eq 1 ]; then

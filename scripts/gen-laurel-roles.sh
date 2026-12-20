@@ -44,7 +44,7 @@ for d in "$PROC"/[0-9]*; do
     r=$(rx "$exe") && echo "label-exe.'$r' = 'web_server'" >> "$tmp"
   elif [ "$base" = java ]; then
     # Tomcat and Jetty are started by java: told apart by their properties
-    cl=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-4096)
+    cl=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline" | cut -c1-4096)
     case "$cl" in
       *" -Dcatalina.base="*|*" -Dcatalina.home="*) echo "label-argv.'^(?:\\S+/)?java(?: .*)? -Dcatalina\\.(?:base|home)=' = 'web_server'" >> "$tmp" ;;
       *" -Djetty.base="*|*" -Djetty.home="*) echo "label-argv.'^(?:\\S+/)?java(?: .*)? -Djetty\\.(?:base|home)=' = 'web_server'" >> "$tmp" ;;
