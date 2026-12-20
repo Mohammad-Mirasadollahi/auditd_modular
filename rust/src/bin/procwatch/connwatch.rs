@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 use auditd_modular::{Netlink, nlmsg, stop_signal};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use crate::output::{emit, emit_as, enc, enc_cap};
 use crate::sockowner::{find_owners, Owner, BUDGET};
 
@@ -132,7 +132,7 @@ pub(crate) fn conn_watch() {
                 if let Some(k) = &known {
                     let new = accepted(k, &now);
                     // the processes of the connections to be written: one look at /proc for the whole batch
-                    let wanted: HashSet<u32> = new.iter().take(MAX_PER_TICK).map(|s| s.inode).collect();
+                    let wanted: HashMap<u32, u32> = new.iter().take(MAX_PER_TICK).map(|s| (s.inode, s.uid)).collect();
                     let (owners, denied) = if wanted.is_empty() { (HashMap::new(), 0) } else { find_owners(std::path::Path::new("/proc"), &wanted, BUDGET) };
                     if denied > 0 && !warned_owner {
                         emit("WARN inbound connections without their process: cannot list /proc/PID/fd (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH)");

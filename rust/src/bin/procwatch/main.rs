@@ -25,7 +25,7 @@
 //! accepted connection. One USER record each:
 //!   auditd-modular-connwatch ACCEPT proto=tcp laddr=.. lport=.. raddr=.. rport=.. uid=.. inode=.. pid=.. comm=.. exe=..
 //! uid is the owner of the socket (the server), not the peer. pid, comm and exe are of the process that holds the
-//! socket (sockowner.rs: /proc/PID/fd, highest pid first, at most 100 ms a second; `pid=unknown` when it is not found). A connection that opens and closes between two looks
+//! socket (sockowner.rs: /proc/PID/fd, the processes of the socket's user first, highest pid first, at most 50 ms a second; `pid=unknown` when it is not found). A connection that opens and closes between two looks
 //! is not seen (audit's accept/accept4 records carry no peer address: docs/network.md). At most 200 records a
 //! second; the rest is counted in one `auditd-modular-procwatch ALERT inbound dropped=N`. The process needs CAP_SYS_PTRACE
 //! and CAP_DAC_READ_SEARCH (the fd directory of another user's process).
