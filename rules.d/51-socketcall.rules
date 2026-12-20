@@ -1,0 +1,16 @@
+## 51-socketcall.rules — socket and setsockopt of 32-bit programs through socketcall(2). Installed only with the enricher.
+##
+# A 32-bit program may call socket(2) and setsockopt(2) through the one system call socketcall(2), whose arguments
+# (family, type, level, option) are in memory: audit cannot filter on them, so the rules of modules 34, 45 and 50 do not
+# see such a call. https://man7.org/linux/man-pages/man2/socketcall.2.html (SYS_SOCKET 1, SYS_SETSOCKOPT 14: linux/net.h)
+# The kernel copies the arguments into a SOCKETCALL record (type 1304; kernel/auditsc.c `audit_socketcall`
+# https://github.com/torvalds/linux/blob/master/kernel/auditsc.c, audit_log_exit), which Laurel writes as SOCKETCALL.
+# These two rules record every such call; the enricher (rust/src/bin/enrich/sockcall.rs) reads the arguments, gives the
+# event the EventID and DET of the direct call it stands for (raw socket 126 / DET-031, AF_ALG by a non-root user
+# 116 / DET-071, SO_ATTACH_FILTER 123 / DET-064) and drops the rest, so nothing else is written. Without the enricher
+# they would write every 32-bit socket and setsockopt call: deploy.sh does not install this module then.
+# Cost: only 32-bit programs reach them (CONFIG_IA32_EMULATION; rare on a server); lab numbers in docs/performance.md.
+# SO_ATTACH_BPF (50) is not found: its argument looks like SO_REUSEADDR (2) once auditd has decoded it
+# (docs/event-ids.md, "32-bit socketcall").
+-a always,exit -F arch=b32 -S socketcall -F a0=1 -k auditd_modular_sockcall
+-a always,exit -F arch=b32 -S socketcall -F a0=14 -k auditd_modular_sockcall

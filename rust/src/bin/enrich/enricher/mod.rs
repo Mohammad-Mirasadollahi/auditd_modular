@@ -29,6 +29,8 @@ pub(crate) struct Enricher {
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
+    /// set by the reference path for a line the enricher itself drops (a 32-bit socketcall that is none of the cases)
+    pub(crate) drop_line: bool,
     /// First start, learning the command lines of the old log: no file of an old event is opened (EventID 29)
     pub(crate) learning: bool,
 }
@@ -59,6 +61,7 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            drop_line: false,
             learning: false,
         }
     }

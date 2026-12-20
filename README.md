@@ -192,7 +192,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 81)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 82)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -308,6 +308,7 @@ Notes:
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
 | `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |
+| `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)` (with the enricher only) |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
 group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys

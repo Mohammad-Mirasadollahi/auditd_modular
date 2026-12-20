@@ -7,6 +7,7 @@ use crate::inject::inject_event;
 use crate::module_load::module_event;
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
 use crate::procfs::{comm_check, event_time, is_recent};
+use crate::sockcall::{sockcall_verdict, Verdict};
 use crate::tamper::tamper_event;
 use crate::web_exec::{web_exec, WEB_EXEC_DET};
 use super::{Enricher, Lazy};
@@ -23,7 +24,20 @@ impl Enricher {
             // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29), the module of a
             // module load (6)
             let mut extra: Option<(&str, Map<String, Value>)> = None;
-            if let Some(o) = inject_event(ev) {
+            // a 32-bit socket or setsockopt through socketcall(2): the EventID of the direct call, or dropped
+            let sockcall = sockcall_verdict(ev);
+            if let Some(v) = sockcall {
+                match v {
+                    Verdict::Det(eid, det) => {
+                        c = (eid, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
+                    }
+                    Verdict::Noise => {
+                        self.drop_line = true;
+                        *self.stats.entry("sockcall_dropped".into()).or_insert(0) += 1;
+                        return false;
+                    }
+                }
+            } else if let Some(o) = inject_event(ev) {
                 extra = Some(("Injection", o)); // EventID 8 and DET-089 come from the tables (step 2, by key)
             } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());

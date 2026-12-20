@@ -118,6 +118,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
+| `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)`; installed only with the enricher, which sorts them | DET-031, 064, 071 |
 
 ### Rule-writing rules learned in the lab
 1. **The first matching exit rule wins.** An event gets the key of the first rule that matches it. Consequences:
@@ -267,9 +268,9 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 2. **Detection only.** Nothing is blocked and deleted files are not archived. Complement with `noexec,nosuid,nodev` on
    `/tmp`, `/var/tmp`, `/dev/shm`, and fapolicyd or Tetragon enforcement.
 3. **32-bit syscalls:** every syscall rule has an `arch=b32` twin (watches have no arch and see both), so a 32-bit
-   program or `int 0x80` does not escape the rules ([detection-registry.md](detection-registry.md#registry)). Left:
-   `socket` and `setsockopt` through `socketcall(2)`, whose arguments are in memory: raw sockets, `AF_ALG` and socket
-   filters of a 32-bit program that uses `socketcall` are not recorded.
+   program or `int 0x80` does not escape the rules ([detection-registry.md](detection-registry.md#registry)). `socket` and
+   `setsockopt` through `socketcall(2)` have their arguments in memory: module 51 records them and the enricher sorts them
+   (raw sockets, `AF_ALG`, `SO_ATTACH_FILTER`; `SO_ATTACH_BPF` is not found, [event-ids.md](event-ids.md)).
    **A watch on a directory that does not exist yet** is a watch of that name only: auditctl makes a directory watch
    when the directory is there at load time. Files created below it later are not recorded until the rules are loaded
    again (`/etc/zsh/` on a host without zsh). The integrity check records which watched directories exist

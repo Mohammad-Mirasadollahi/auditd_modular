@@ -218,6 +218,20 @@ pid, and the address written (`POKETEXT`/`POKEDATA`: in the target's memory; `PO
 which holds the registers; `SETREGSET`: the register set; `null` for `SETREGS` and `SETFPREGS`). Failed requests are
 recorded too (`SYSCALL.success`). In the reference path only; `--classify` answers 8 without the object.
 
+**After step 2: 32-bit socketcall.** A 32-bit program may call `socket` and `setsockopt` through `socketcall(2)` (calls 1 and
+14), whose arguments are in memory, so no audit rule can test them. Module 51 (`rules.d/51-socketcall.rules`, installed
+only with the enricher) records every such call with the key `auditd_modular_sockcall`; the kernel copies the arguments into
+a `SOCKETCALL` record (type 1304), which Laurel writes as `"SOCKETCALL": [{"nargs": 3, "a0": "%11", "a1": "3", "a2": "0"}]`.
+The enricher (`rust/src/bin/enrich/sockcall.rs`, reference path) then gives the event the EventID and DET of the direct call:
+a raw socket (`AF_INET` 2, `AF_INET6` 10 or `AF_PACKET` 17 with `type & 3 == 3`) is 126 / DET-031, `AF_ALG` (38) by a user
+other than root is 116 / DET-071, `setsockopt` at level 1 with option 26 (`SO_ATTACH_FILTER`) is 123 / DET-064; every other
+call is dropped, so nothing else is written (`sockcall_dropped` in the stop statistics). Auditd writes an argument in
+hexadecimal and, like Laurel, decodes a value that looks like hex-encoded bytes: 38 is `a0=26`, shown as `"&"`, 17 is `"%11"`,
+255 `"%ff"`; a value of an odd number of digits is kept (`"3"`, `"a"`, `"80003"`). The enricher undoes this. A decoded
+one-byte value that is a digit cannot be told from the plain number: `"2"` is 2 or 0x32 (50), so `SO_ATTACH_BPF` (50)
+looks like `SO_REUSEADDR` (2) and is not found; families and socket types are not affected (none above 46 or 5 exists).
+Lab (kernel 7.0): 11 cases of test 82; cost: 1 500 dropped calls added 2 CPU ticks (about 13 µs each) to the enricher.
+
 **After step 2: kernel module loads.** An `init_module` or `finit_module` event (EventID 6, DET-004) gets
 `EVENT.Module` = `{"Name": "cordic", "Path": "/usr/lib/modules/.../cordic.ko.zst", "Hashes": "SHA256=...", "Signature": {...}}`:
 - `Name`: the `KERN_MODULE` record, the name the kernel read from the module

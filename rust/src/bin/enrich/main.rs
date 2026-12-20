@@ -59,6 +59,7 @@ mod json;
 mod modes;
 mod module_load;
 mod module_sig;
+mod sockcall;
 mod output;
 mod procfs;
 mod tables;
@@ -243,6 +244,7 @@ fn main() {
             line_out.clear();
             // config decision after enrichment (docs/config.md section 2); Keep = write line_out as it is
             let mut decision = Decision::Keep;
+            let mut continue_drop = false; // the enricher drops this line itself (sockcall.rs)
             match res {
                 Res::New(v) => {
                     let mut done = false;
@@ -286,6 +288,9 @@ fn main() {
                     match serde_json::from_slice::<Value>(ln) {
                         Ok(Value::Object(mut ev)) => {
                             let changed = en.enrich(&mut ev);
+                            if std::mem::take(&mut en.drop_line) {
+                                continue_drop = true;
+                            }
                             if let Some(t) = &tun {
                                 if let Some(eid) = config::event_id(&ev).filter(|&e| t.covers(e)) {
                                     decision = t.decide(eid, &ev);
@@ -313,7 +318,7 @@ fn main() {
             if let Some(t) = tun.as_mut() {
                 t.count(&decision);
             }
-            if !matches!(decision, Decision::Drop(_)) {
+            if !matches!(decision, Decision::Drop(_)) && !continue_drop {
                 line_out.push(b'\n');
                 if let Err(e) = out.write(&line_out) {
                     werr = Some(e);

@@ -412,6 +412,13 @@ CPU seconds (user + system), best of 5, the build before DET-091 against the one
 
 On a host whose web server starts programs rarely, the cost is the first row.
 
+## 32-bit socketcall (module 51)
+Every 32-bit `socket` and `setsockopt` through `socketcall(2)` takes the reference path (a full parse; `socketcall` always
+did) and is dropped unless it is a raw socket, `AF_ALG` by a non-root user or `SO_ATTACH_FILTER`. Lab, 2026-12-20 (2 vCPU,
+kernel 7.0): enricher CPU ticks (1/100 s) for 1 500 runs of `/bin/true`: 17; for 1 500 runs of a static 32-bit program that
+makes one TCP `socket` call through `socketcall` (an exec each, plus the dropped call): 19. So a dropped call costs about
+13 µs of the enricher. Only 32-bit programs reach the rules; a 64-bit host with none has no cost.
+
 ## Executable files dropped (EventID 29)
 Module 36 audits successful file creations under `/tmp`, `/var/tmp` and `/dev/shm`, and the enricher reads the
 first 18 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (2 vCPU, kernel 7.0):

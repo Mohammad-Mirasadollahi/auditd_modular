@@ -5,7 +5,7 @@ use crate::module_sig::{file_signature, Signature};
 
 /// A record of the event by its type: Laurel writes one record as an object, several of a type as a list (the first
 /// object of the list that has `field`).
-fn record<'a>(ev: &'a Map<String, Value>, typ: &str, field: &str) -> Option<&'a Map<String, Value>> {
+pub(crate) fn record<'a>(ev: &'a Map<String, Value>, typ: &str, field: &str) -> Option<&'a Map<String, Value>> {
     match ev.get(typ)? {
         Value::Object(o) => Some(o),
         Value::Array(a) => a.iter().filter_map(|v| v.as_object()).find(|o| o.contains_key(field)),

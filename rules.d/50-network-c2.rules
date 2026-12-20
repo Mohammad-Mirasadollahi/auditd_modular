@@ -42,8 +42,8 @@
 # socket(2) https://man7.org/linux/man-pages/man2/socket.2.html : type may carry SOCK_NONBLOCK/SOCK_CLOEXEC;
 # &= is bit test, so a1&=3 matches SOCK_RAW with any flags.
 -a always,exit -F arch=b64 -S socket -F a0=17 -F a1&=3 -k tactic_collection_raw_socket
-# 32-bit: the direct socket syscall only. Through socketcall(2) (SYS_SOCKET 1) family and type are in memory, which
-# audit cannot filter, and every socket of such a program would be recorded: a raw socket made that way is not.
+# 32-bit: the direct socket syscall. Through socketcall(2) (SYS_SOCKET 1) family and type are in memory, which audit
+# cannot filter: module 51 records those calls and the enricher sorts them.
 -a always,exit -F arch=b32 -S socket -F a0=17 -F a1&=3 -k tactic_collection_raw_socket
 -a always,exit -F arch=b64 -S socket -F a0=2 -F a1&=3 -k tactic_collection_raw_socket
 -a always,exit -F arch=b32 -S socket -F a0=2 -F a1&=3 -k tactic_collection_raw_socket

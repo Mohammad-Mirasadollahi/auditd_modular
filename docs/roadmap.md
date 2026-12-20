@@ -33,8 +33,8 @@ namespaces, mounts, exploit primitives, module unload, kexec, eBPF, socket filte
 `/dev/mem`, kernel log clear, account changes, crashes, firewall changes, service state, and the pipeline's own
 status (140-143).
 
-32-bit programs (and `int 0x80` from 64-bit ones) are covered by every syscall rule (an `arch=b32` twin each), except
-`socket` and `setsockopt` through `socketcall` ([design.md](design.md#limitations)).
+32-bit programs (and `int 0x80` from 64-bit ones) are covered by every syscall rule (an `arch=b32` twin each) and by
+module 51 for `socket` and `setsockopt` through `socketcall` (not `SO_ATTACH_BPF`: [event-ids.md](event-ids.md)).
 
 ## To do
 
@@ -44,8 +44,7 @@ when it is done.
 
 | # | Sysmon | Gap | Planned approach | Notes |
 | ---: | :--- | :--- | :--- | :--- |
-| 1 | — | `socket` and `setsockopt` called through `socketcall(2)` by a 32-bit program are not recorded (arguments in memory) | measure a rule on `socketcall` itself (`a0` = 1 for `socket`, 14 for `setsockopt`) and its noise; if too noisy, keep the limit and say so | raw sockets (DET-031), `AF_ALG` (DET-071) and socket filters (DET-064) of a 32-bit program |
-| 2 | 22 (fields) | the DNS watcher sees only UDP port 53: DNS over TCP, DNS over TLS (port 853) and DNS over HTTPS are not recorded ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) | TCP port 53: read the length-prefixed query in the same kernel filter. DoT and DoH are encrypted, so record only the connection to a known resolver (a list of addresses and port 853) with the process that made it, not the name | the content of DoT and DoH cannot be read from the host; say so in the event and the registry; measure the CPU of the TCP filter before it is added |
+| 1 | 22 (fields) | the DNS watcher sees only UDP port 53: DNS over TCP, DNS over TLS (port 853) and DNS over HTTPS are not recorded ([event-ids.md](event-ids.md#dns-queries-dns-watcher)) | TCP port 53: read the length-prefixed query in the same kernel filter. DoT and DoH are encrypted, so record only the connection to a known resolver (a list of addresses and port 853) with the process that made it, not the name | the content of DoT and DoH cannot be read from the host; say so in the event and the registry; measure the CPU of the TCP filter before it is added |
 
 ## Left to other tools
 
