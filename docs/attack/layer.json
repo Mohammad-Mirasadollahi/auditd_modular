@@ -27,22 +27,20 @@
   {
    "techniqueID": "T1003",
    "enabled": true,
-   "showSubtechniques": true,
-   "color": "#f6d48b",
-   "comment": "Planned: Memory of credential processes read",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1003"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1003.007",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Memory of credential processes read",
+   "score": 1,
+   "comment": "DET-114 Memory of a credential process read",
+   "metadata": [
+    {
+     "name": "DET-114",
+     "value": "Memory of a credential process read (Lab tested (#88, #92))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -73,8 +71,14 @@
    "techniqueID": "T1014",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Hidden processes (kernel rootkit)",
+   "score": 1,
+   "comment": "DET-108 Hidden process (rootkit, process watcher)",
+   "metadata": [
+    {
+     "name": "DET-108",
+     "value": "Hidden process (rootkit, process watcher) (Lab tested (#92))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -85,22 +89,20 @@
   {
    "techniqueID": "T1021",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: SSH lateral movement and agent hijacking",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1021"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1021.004",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "score": 1,
+   "comment": "DET-112 Outbound SSH",
+   "metadata": [
+    {
+     "name": "DET-112",
+     "value": "Outbound SSH (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -205,12 +207,16 @@
    "techniqueID": "T1040",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET)",
+   "score": 2,
+   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET); DET-110 Network interface in promiscuous mode",
    "metadata": [
     {
      "name": "DET-031",
      "value": "Raw socket creation (AF_INET, AF_INET6, AF_PACKET) (Lab tested (#35))"
+    },
+    {
+     "name": "DET-110",
+     "value": "Network interface in promiscuous mode (Lab tested (#93))"
     }
    ],
    "links": [
@@ -389,13 +395,17 @@
   {
    "techniqueID": "T1059",
    "enabled": true,
-   "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-001 Process execution",
+   "showSubtechniques": true,
+   "score": 2,
+   "comment": "DET-001 Process execution; DET-107 Download and run",
    "metadata": [
     {
      "name": "DET-001",
      "value": "Process execution (Lab tested (#1 #2 #7))"
+    },
+    {
+     "name": "DET-107",
+     "value": "Download and run (Lab tested (#88))"
     }
    ],
    "links": [
@@ -409,8 +419,14 @@
    "techniqueID": "T1059.004",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Reverse shell and bind shell",
+   "score": 1,
+   "comment": "DET-097 Shell or interpreter on a network connection (reverse and bind shell, process watcher)",
+   "metadata": [
+    {
+     "name": "DET-097",
+     "value": "Shell or interpreter on a network connection (reverse and bind shell, process watcher) (Lab tested (#92))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -461,8 +477,14 @@
    "techniqueID": "T1070",
    "enabled": true,
    "showSubtechniques": true,
-   "color": "#f6d48b",
-   "comment": "Planned: System time changed",
+   "score": 1,
+   "comment": "DET-116 System time changed",
+   "metadata": [
+    {
+     "name": "DET-116",
+     "value": "System time changed (Lab tested (#93))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -558,8 +580,8 @@
    "techniqueID": "T1071.004",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 2,
-   "comment": "DET-092 Outbound connection to port 853 (DNS over TLS); DET-093 Outbound connection to a public DNS resolver on port 443 (DNS over HTTPS, heuristic)",
+   "score": 3,
+   "comment": "DET-092 Outbound connection to port 853 (DNS over TLS); DET-093 Outbound connection to a public DNS resolver on port 443 (DNS over HTTPS, heuristic); DET-104 DNS tunnel and generated domain names",
    "metadata": [
     {
      "name": "DET-092",
@@ -568,6 +590,10 @@
     {
      "name": "DET-093",
      "value": "Outbound connection to a public DNS resolver on port 443 (DNS over HTTPS, heuristic) (Lab tested (#83))"
+    },
+    {
+     "name": "DET-104",
+     "value": "DNS tunnel and generated domain names (Lab tested (#90))"
     }
    ],
    "links": [
@@ -604,8 +630,14 @@
    "techniqueID": "T1082",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Discovery burst",
+   "score": 1,
+   "comment": "DET-111 Discovery burst",
+   "metadata": [
+    {
+     "name": "DET-111",
+     "value": "Discovery burst (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -617,8 +649,14 @@
    "techniqueID": "T1083",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Discovery burst",
+   "score": 1,
+   "comment": "DET-111 Discovery burst",
+   "metadata": [
+    {
+     "name": "DET-111",
+     "value": "Discovery burst (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -630,8 +668,14 @@
    "techniqueID": "T1087",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Discovery burst",
+   "score": 1,
+   "comment": "DET-111 Discovery burst",
+   "metadata": [
+    {
+     "name": "DET-111",
+     "value": "Discovery burst (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -739,8 +783,14 @@
    "techniqueID": "T1105",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Download and run",
+   "score": 1,
+   "comment": "DET-107 Download and run",
+   "metadata": [
+    {
+     "name": "DET-107",
+     "value": "Download and run (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -751,22 +801,20 @@
   {
    "techniqueID": "T1110",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1110"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1110.001",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
+   "score": 1,
+   "comment": "DET-103 Password guessing, spraying, and a success after failures",
+   "metadata": [
+    {
+     "name": "DET-103",
+     "value": "Password guessing, spraying, and a success after failures (Lab tested (#89))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -778,8 +826,14 @@
    "techniqueID": "T1110.003",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Brute force and password spraying (SSH, su, sudo)",
+   "score": 1,
+   "comment": "DET-103 Password guessing, spraying, and a success after failures",
+   "metadata": [
+    {
+     "name": "DET-103",
+     "value": "Password guessing, spraying, and a success after failures (Lab tested (#89))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -815,8 +869,14 @@
    "techniqueID": "T1190",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Exploited service starts a shell",
+   "score": 1,
+   "comment": "DET-100 Application or database server starts a shell or download tool",
+   "metadata": [
+    {
+     "name": "DET-100",
+     "value": "Application or database server starts a shell or download tool (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -892,8 +952,14 @@
    "techniqueID": "T1485",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Ransomware and data destruction",
+   "score": 1,
+   "comment": "DET-105 Mass delete or rename (ransomware, data destruction)",
+   "metadata": [
+    {
+     "name": "DET-105",
+     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -905,8 +971,14 @@
    "techniqueID": "T1486",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Ransomware and data destruction",
+   "score": 1,
+   "comment": "DET-105 Mass delete or rename (ransomware, data destruction)",
+   "metadata": [
+    {
+     "name": "DET-105",
+     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -918,8 +990,14 @@
    "techniqueID": "T1490",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Ransomware and data destruction",
+   "score": 1,
+   "comment": "DET-106 Snapshots, volumes or backups removed",
+   "metadata": [
+    {
+     "name": "DET-106",
+     "value": "Snapshots, volumes or backups removed (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -930,22 +1008,20 @@
   {
    "techniqueID": "T1496",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Cryptomining",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1496"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1496.001",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Cryptomining",
+   "score": 1,
+   "comment": "DET-098 Cryptomining",
+   "metadata": [
+    {
+     "name": "DET-098",
+     "value": "Cryptomining (Lab tested (#88, #90))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -957,8 +1033,14 @@
    "techniqueID": "T1505",
    "enabled": true,
    "showSubtechniques": true,
-   "color": "#f6d48b",
-   "comment": "Planned: Exploited service starts a shell",
+   "score": 1,
+   "comment": "DET-100 Application or database server starts a shell or download tool",
+   "metadata": [
+    {
+     "name": "DET-100",
+     "value": "Application or database server starts a shell or download tool (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1265,8 +1347,8 @@
    "techniqueID": "T1548.003",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 4,
-   "comment": "DET-026 sudoers modification; DET-061 doas configuration; DET-068 Setuid-root execution (real uid ≠ 0, effective uid = 0); DET-074 sudo front-end configuration",
+   "score": 5,
+   "comment": "DET-026 sudoers modification; DET-061 doas configuration; DET-068 Setuid-root execution (real uid ≠ 0, effective uid = 0); DET-074 sudo front-end configuration; DET-115 Shell started from a program run with sudo",
    "metadata": [
     {
      "name": "DET-026",
@@ -1283,6 +1365,10 @@
     {
      "name": "DET-074",
      "value": "sudo front-end configuration (Lab tested (#57))"
+    },
+    {
+     "name": "DET-115",
+     "value": "Shell started from a program run with sudo (Lab tested (#88))"
     }
    ],
    "links": [
@@ -1295,22 +1381,20 @@
   {
    "techniqueID": "T1552",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Credential files read",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1552.001",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Credential files read",
+   "score": 1,
+   "comment": "DET-099 Credential file read",
+   "metadata": [
+    {
+     "name": "DET-099",
+     "value": "Credential file read (Lab tested (#93))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1322,8 +1406,14 @@
    "techniqueID": "T1552.004",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Credential files read",
+   "score": 1,
+   "comment": "DET-099 Credential file read",
+   "metadata": [
+    {
+     "name": "DET-099",
+     "value": "Credential file read (Lab tested (#93))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1335,8 +1425,14 @@
    "techniqueID": "T1552.007",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Credential files read",
+   "score": 1,
+   "comment": "DET-099 Credential file read",
+   "metadata": [
+    {
+     "name": "DET-099",
+     "value": "Credential file read (Lab tested (#93))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1449,22 +1545,20 @@
   {
    "techniqueID": "T1563",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: SSH lateral movement and agent hijacking",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1563"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1563.001",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: SSH lateral movement and agent hijacking",
+   "score": 1,
+   "comment": "DET-113 Use of another user's SSH agent",
+   "metadata": [
+    {
+     "name": "DET-113",
+     "value": "Use of another user's SSH agent (Lab tested (#88))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1475,22 +1569,20 @@
   {
    "techniqueID": "T1564",
    "enabled": true,
-   "showSubtechniques": true,
-   "color": "#f6d48b",
-   "comment": "Planned: Hidden files and directories in temporary directories",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1564.001",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: Hidden files and directories in temporary directories",
+   "score": 1,
+   "comment": "DET-117 Hidden name in a temporary directory",
+   "metadata": [
+    {
+     "name": "DET-117",
+     "value": "Hidden name in a temporary directory (Lab tested (#91))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1539,22 +1631,20 @@
   {
    "techniqueID": "T1568",
    "enabled": true,
-   "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: DNS tunneling and DGA domains",
-   "links": [
-    {
-     "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1568"
-    }
-   ]
+   "showSubtechniques": true
   },
   {
    "techniqueID": "T1568.002",
    "enabled": true,
    "showSubtechniques": false,
-   "color": "#f6d48b",
-   "comment": "Planned: DNS tunneling and DGA domains",
+   "score": 1,
+   "comment": "DET-104 DNS tunnel and generated domain names",
+   "metadata": [
+    {
+     "name": "DET-104",
+     "value": "DNS tunnel and generated domain names (Lab tested (#90))"
+    }
+   ],
    "links": [
     {
      "label": "Detections on the coverage page",
@@ -1566,12 +1656,16 @@
    "techniqueID": "T1571",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-030 Listening port (bind)",
+   "score": 2,
+   "comment": "DET-030 Listening port (bind); DET-097 Shell or interpreter on a network connection (reverse and bind shell, process watcher)",
    "metadata": [
     {
      "name": "DET-030",
      "value": "Listening port (bind) (Lab tested (#5))"
+    },
+    {
+     "name": "DET-097",
+     "value": "Shell or interpreter on a network connection (reverse and bind shell, process watcher) (Lab tested (#92))"
     }
    ],
    "links": [
@@ -1613,8 +1707,8 @@
    "techniqueID": "T1611",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 5,
-   "comment": "DET-004 Kernel module load/unload; DET-011 Namespace manipulation; DET-012 Mount manipulation; DET-072 kexec load/unload; DET-073 chroot / pivot_root from sessions",
+   "score": 7,
+   "comment": "DET-004 Kernel module load/unload; DET-011 Namespace manipulation; DET-012 Mount manipulation; DET-072 kexec load/unload; DET-073 chroot / pivot_root from sessions; DET-101 Program that the kernel starts as root changed (container escape); DET-102 Connection to a container runtime's socket",
    "metadata": [
     {
      "name": "DET-004",
@@ -1635,6 +1729,14 @@
     {
      "name": "DET-073",
      "value": "chroot / pivot_root from sessions (Lab tested (#56))"
+    },
+    {
+     "name": "DET-101",
+     "value": "Program that the kernel starts as root changed (container escape) (Lab tested (#92))"
+    },
+    {
+     "name": "DET-102",
+     "value": "Connection to a container runtime's socket (Lab tested (#93))"
     }
    ],
    "links": [
@@ -1667,8 +1769,8 @@
    "techniqueID": "T1685",
    "enabled": true,
    "showSubtechniques": true,
-   "score": 5,
-   "comment": "DET-014 Signal sent to end or stop a process (sender side); DET-057 Mandatory access control policy (AppArmor, SELinux); DET-058 Kernel parameter configuration; DET-059 Logging configuration (journald, rsyslog); DET-080 Process killed by a signal (victim side, process watcher)",
+   "score": 6,
+   "comment": "DET-014 Signal sent to end or stop a process (sender side); DET-057 Mandatory access control policy (AppArmor, SELinux); DET-058 Kernel parameter configuration; DET-059 Logging configuration (journald, rsyslog); DET-080 Process killed by a signal (victim side, process watcher); DET-109 Security or logging service stopped",
    "metadata": [
     {
      "name": "DET-014",
@@ -1689,6 +1791,10 @@
     {
      "name": "DET-080",
      "value": "Process killed by a signal (victim side, process watcher) (Lab tested (#65))"
+    },
+    {
+     "name": "DET-109",
+     "value": "Security or logging service stopped (Lab tested (#88))"
     }
    ],
    "links": [

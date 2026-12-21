@@ -203,7 +203,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 87)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 93)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -315,9 +315,10 @@ Notes:
 | `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' shell and program history |
 | `34-privesc.rules` | SUID/SGID bits, exploit primitives (userfaultfd, AF_ALG), kexec, chroot, sudo.conf, pam_cap, nsswitch.conf |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
-| `36-file-drop.rules` | files created in `/tmp`, `/var/tmp`, `/dev/shm` (input of EventID 29) |
+| `36-file-drop.rules` | files and directories created in `/tmp`, `/var/tmp`, `/dev/shm` (input of EventID 29 and of hidden names, DET-117) |
 | `40-cred-privesc.rules` | chmod, setuid family (the shadow and sudoers watches are in `34-privesc.rules`) |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
+| `46-clock.rules` | the system clock set or adjusted, except adjustments by the time services (EventID 129) |
 | `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
 | `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |
 | `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)` (with the enricher only) |

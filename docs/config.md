@@ -411,6 +411,10 @@ section of their own:
 | loopback addresses `127.0.0.1`, `::1` | Laurel `filter-sockaddr`, with `keep-first-per-process` | `builtin-loopback`: EventID 3 `EVENT.Network.DestinationIp`, EventID 125 `EVENT.Network.LocalIp`, `cidr` `127.0.0.1` and `::1`, `keep_first_per_process = true` | same addresses; `cidr` also matches `::ffff:127.0.0.1`, which Laurel's filter does not (section 7) |
 | trusted network programs (`auditd/network-trusted.conf`, 25 programs) | kernel `never` rules generated into `49-network-trusted.rules` | one rule per program, `builtin-net-NAME`: EventIDs 3 and 125, `SYSCALL.SYSCALL` in `connect`, `sendto`, `sendmsg`, `sendmmsg`, `socketcall`; `SYSCALL.exe` the program; `SYSCALL.AUID` = `unset`; `SYSCALL.UID` the listed user(s) | the same three conditions as the kernel rule (exactly this file, started by a service, as the listed user) and the same syscalls; snap revisions (`/snap/snapd/*/...`) are a `regex` on the revision number |
 
+Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-tools` (a credential file read by the
+program it belongs to), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
+runtime on its own socket). They belong to DET-099 and DET-102 ([detection-registry.md](detection-registry.md)).
+
 What changes:
 
 - **Cost.** These events are now created by the kernel, written by auditd and Laurel and read by the enricher before

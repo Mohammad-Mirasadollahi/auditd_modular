@@ -25,7 +25,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
                    │                                                         (the only copy on disk)
                    └──> /var/log/audit/audit.log (raw; off by default: write_logs = no; per host: --raw-log yes)
 (optional) auditd-modular-capacity: reads Laurel's log rate and the kernel queue ──> /var/log/auditd-modular/capacity.log
-(optional) auditd-modular-procwatch: kernel process events (killed processes) ──> USER records ──> kernel audit
+(optional) auditd-modular-procwatch: kernel process events (killed processes), host state read from /proc ──> USER records ──> kernel audit
 (optional) auditd-modular-dnswatch: DNS packets (UDP 53) + sending process ──> USER records ──> kernel audit
 (optional) auditd-modular-shellwatch: bash's readline() (uprobe, tracefs) ──> USER records ──> kernel audit
 ```
@@ -69,7 +69,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | Binary (installed in `/usr/local/sbin`) | Source | Job |
 | :--- | :--- | :--- |
 | `auditd-modular-enrich` | `rust/src/bin/enrich/` | the enricher: command lines, EVENT, EVENT.Process/Network |
-| `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087) |
+| `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087; shells on a network connection, changed kernel helpers, hidden processes, opens of credential processes' memory, DET-097/101/108/114) |
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
 | `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (each line typed into bash at once, EventID 134, DET-094/095/096; `deploy.sh --tty-audit`) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
@@ -115,9 +115,10 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |
 | `34-privesc.rules` | shadow and sudoers watches (before 35: an edit by rename keeps their key), SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-025, DET-026, DET-069..075 |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
-| `36-file-drop.rules` | files created in `/tmp`, `/var/tmp`, `/dev/shm` | DET-083 |
+| `36-file-drop.rules` | files and directories created in `/tmp`, `/var/tmp`, `/dev/shm` | DET-083, DET-117 |
 | `40-cred-privesc.rules` | chmod/SUID, setuid family | DET-027..028 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
+| `46-clock.rules` | the system clock set or adjusted | DET-116 |
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
 | `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)`; installed only with the enricher, which sorts them | DET-031, 064, 071 |
@@ -286,7 +287,10 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
    that exits within about 1 ms can lose `EXECVE.ENV` (2 of 40 runs of `/bin/true`). `/etc/ld.so.preload` is watched separately.
 7. **`PROCTITLE` is truncated** at 128 bytes; use `EXECVE.ARGV_STR`.
 8. **Local retention is short** without off-host shipping (10 × 50 MB ≈ 11 h at 1.1 GB/day). Ship logs to the SIEM.
-9. **The enricher is outside the kernel and Laurel.** If it stops, the SIEM stops receiving events (Laurel's log keeps
+9. **Correlated detections count with fixed limits and in memory** (`rust/src/bin/enrich/detect/`): slower attacks stay below
+   them, a restart of the enricher forgets the counts, and what the process watcher finds in `/proc` is seen every 2 s only
+   ([detection-registry.md](detection-registry.md), DET-097 to DET-117).
+10. **The enricher is outside the kernel and Laurel.** If it stops, the SIEM stops receiving events (Laurel's log keeps
    them); the integrity check and the heartbeat watchdog alert on it. Its `/proc` fallback can miss processes that
    exited before it ran, and it cannot verify a parent whose comm is not in the event against pid reuse.
-10. Device paths are written per host (`gen-host-rules.sh`, DET-013); the syscall number 452 in the rules is architecture-specific (x86_64).
+11. Device paths are written per host (`gen-host-rules.sh`, DET-013); the syscall number 452 in the rules is architecture-specific (x86_64).

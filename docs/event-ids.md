@@ -58,7 +58,8 @@ connection. The original records stay unchanged next to `EVENT`.
    the same thing as the Sysmon event of that number ([Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)).
    Where the meaning differs, the event gets its own number from rule 2, never a Sysmon number.
 2. **100–199: Linux events that Sysmon has no number for.** Grouped by tens: 100 files, 110 processes and
-   privileges, 120 kernel and network, 130 native audit records, 140 this project's own messages.
+   privileges, 120 kernel and network, 130 native audit records, 140 this project's own
+   messages, 150 states of the host that the process watcher finds.
 3. **0: Other.** An event that no row below matches (for example an AppArmor `AVC` or a `USER` message from another
    program). Its record types are still in the event; `0` shows the SIEM which events are not classified yet.
 4. Numbers are never reused or renumbered. A new kind of event gets a new number, and this file is changed first.
@@ -76,7 +77,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
 | 8 | ProcessInjection | a process wrote into another process with `ptrace`: a word of its memory or code (`PTRACE_POKETEXT`, `PTRACE_POKEDATA`), or its registers (`PTRACE_POKEUSER`, `PTRACE_SETREGS`, `PTRACE_SETFPREGS`, `PTRACE_SETREGSET`); the request, target and address are in `EVENT.Injection` | 8 CreateRemoteThread; see "Differences" |
 | 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
-| 10 | ProcessAccess | a process took control of another (`ptrace` attach: `PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`) or read or wrote its memory (`process_vm_readv/writev`) | 10 ProcessAccess |
+| 10 | ProcessAccess | a process took control of another (`ptrace` attach: `PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`) or read or wrote its memory (`process_vm_readv/writev`); or `/proc/PID/mem` of a process that holds credentials was opened (process watcher, `auditd-modular-hostwatch MEMORY_OPEN`) | 10 ProcessAccess |
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
@@ -94,6 +95,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 106 | FileRead | a watched sensitive file was opened for reading | — |
 | 107 | MemoryFileCreate | an anonymous in-memory or unnamed file was created (`memfd_create`, `O_TMPFILE`) | — |
 | 108 | DeviceNodeCreate | a device node or other special file (not a FIFO) was created (`mknod`) | — |
+| 109 | LocalSocketConnect | a process connected to a watched Unix socket: the control socket of a container runtime (`docker.sock`, `containerd.sock`, ...) | — |
 | 110 | ProcessFork | a process forked (process-tree support, not an alert) | — |
 | 111 | PrivilegeChange | a process changed its user or group IDs (`setuid` family) | — |
 | 112 | ProcessSignal | a process sent a signal that ends or stops a process (every signal except 0, `SIGCHLD`, `SIGCONT`, `SIGURG`, `SIGWINCH` and glibc's internal 32 and 33) | — |
@@ -110,15 +112,21 @@ connection. The original records stay unchanged next to `EVENT`.
 | 126 | RawSocketCreate | a raw or packet socket was created | — |
 | 127 | RawMemoryAccess | `/dev/mem` was opened | — |
 | 128 | KernelLogClear | the kernel ring buffer was cleared (`syslog` clear actions) | — |
+| 129 | SystemTimeChange | the system clock was set or adjusted (`clock_settime`, `settimeofday`, `adjtimex`, `clock_adjtime`) by a program other than the time service; `EVENT.Clock` has `Action` (`set` or `adjust`) and, when the kernel gives it, `OffsetSeconds` | — |
 | 130 | AccountChange | a user or group was added, deleted or changed | — |
 | 131 | ProcessCrash | a process ended abnormally (core-dumping signal) | — |
+| 132 | UserAuthentication | an authentication or a login attempt, with its result (PAM and sshd records: `su`, `sudo`, SSH, console) | — |
 | 133 | FirewallConfigChange | the kernel firewall (netfilter) configuration changed | — |
 | 134 | TerminalInput | what was typed in an interactive session: the kernel's TTY audit records (`TTY`, `pam_tty_audit`, `deploy.sh --tty-audit`) and, as soon as Enter is pressed, each line of bash (shell watcher, `USER` record `auditd-modular-shellwatch LINE`), with the lines in `EVENT.Terminal` and the lines that hide or clear the shell history (section "Terminal input") | — |
 | 135 | ServiceStateChange | another systemd service started or stopped | — (Sysmon 4 covers only Sysmon itself) |
+| 136 | InterfacePromiscuous | a network interface entered (`prom` not 0) or left (`prom` 0) promiscuous mode | — |
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS and shell watchers gives the version that runs from then on | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); its start with its version, the deployed version and git commit (`INFO started version=X deployed=X commit=GIT config=PATH`); config file loaded with its SHA-256, time and revision label, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
+| 150 | SocketShell | a shell or interpreter runs with a network connection as its standard input or output (process watcher, `USER` record `auditd-modular-hostwatch SOCKET_SHELL`) | — |
+| 151 | HiddenProcess | a process answers a system call but is not listed in `/proc` (process watcher, `auditd-modular-hostwatch HIDDEN_PROCESS`) | — |
+| 152 | KernelHelperChange | a value that names a program the kernel starts as root on the host (`core_pattern`, `modprobe`, `release_agent`, ...) was opened for writing (audit) or has changed (process watcher, `auditd-modular-hostwatch KERNEL_HELPER`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -137,6 +145,8 @@ event also has a `SYSCALL` record:
 | `NETFILTER_CFG` | 133 | — |
 | `ANOM_ABEND` | 131 | — |
 | `ADD_USER`, `DEL_USER`, `USER_MGMT`, `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | 130 | — |
+| `USER_AUTH`, `USER_LOGIN` | 132 | — |
+| `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
 | `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch` or `auditd-modular-shellwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
@@ -150,6 +160,10 @@ event also has a `SYSCALL` record:
 | `USER` | 134 | text starts with `auditd-modular-shellwatch LINE` |
 | `USER` | 142 | text starts with `auditd-modular-shellwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
+| `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
+| `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
+| `USER` | 152 | text starts with `auditd-modular-hostwatch KERNEL_HELPER` |
+| `USER` | 10 | text starts with `auditd-modular-hostwatch MEMORY_OPEN` |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
 | `TTY` | 134 | — |
@@ -166,9 +180,9 @@ others are in the table (`chown32`, `truncate64`, ...):
 | :--- | ---: |
 | `execve`, `execveat` | 1 |
 | `utime`, `utimes`, `utimensat`, `futimesat`, `utimensat_time64` | 2 |
-| `connect` | 3 |
+| `connect` | 109 with key `tactic_privesc_runtime_socket`, else 3 |
 | `sendto`, `sendmsg`, `sendmmsg` | 3 with key `tactic_c2_network_out`, else 0 |
-| `socketcall` | 3 with key `tactic_c2_network_out`, 125 with key `tactic_c2_network_bind`, else 0 |
+| `socketcall` | 3 with key `tactic_c2_network_out`, 125 with key `tactic_c2_network_bind`, 109 with key `tactic_privesc_runtime_socket`, else 0 |
 | `init_module`, `finit_module` | 6 |
 | `ptrace` | 8 with key `tactic_evasion_inject_write`, else 10 |
 | `process_vm_readv`, `process_vm_writev` | 10 |
@@ -198,6 +212,7 @@ others are in the table (`chown32`, `truncate64`, ...):
 | `setsockopt` | 123 |
 | `io_uring_setup` | 124 |
 | `bind` | 125 |
+| `settimeofday`, `clock_settime`, `clock_settime64`, `stime`, `adjtimex`, `clock_adjtime`, `clock_adjtime64` | 129 |
 | `syslog` | 128 |
 | any other | 0 |
 
@@ -388,6 +403,9 @@ only the matching one is listed.
 | `tactic_c2_network_bind` | DET-030 | |
 | `tactic_collection_raw_socket` | DET-031 | |
 | `tactic_evasion_net_filter` | DET-081 | |
+| `tactic_cred_files` | DET-099 | |
+| `tactic_privesc_runtime_socket` | DET-102 | |
+| `tactic_evasion_clock` | DET-116 | |
 | `tactic_persistence_generator` | DET-034 | |
 | `tactic_persistence_motd` | DET-037 | |
 | `tactic_persistence_udev` | DET-038 | |
@@ -434,6 +452,11 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-connwatch` | DET-082 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-exewatch DELETED` | DET-086 | from the registry |
 | `USER` `auditd-modular-exewatch MEMFD` | DET-087 | from the registry |
+| `ANOM_PROMISCUOUS` | DET-110 | from the registry |
+| `USER` `auditd-modular-hostwatch SOCKET_SHELL` | DET-097 | from the registry |
+| `USER` `auditd-modular-hostwatch KERNEL_HELPER` | DET-101 | from the registry |
+| `USER` `auditd-modular-hostwatch HIDDEN_PROCESS` | DET-108 | from the registry |
+| `USER` `auditd-modular-hostwatch MEMORY_OPEN` | DET-114 | from the registry |
 | `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-shellwatch LINE` | DET-094 | from the registry (none: hunting telemetry) |
 | `TTY` | DET-094 | from the registry (none: hunting telemetry) |
@@ -441,6 +464,40 @@ Records of step 1 add (before the key's entries):
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
 left out when its sub-technique is listed), except for DET-076, which is narrowed per record as above. A key that
 is not in this table (a new rule) gives no `DET`; its EventID still comes from step 2.
+
+## After step 2: correlated detections
+Some detections need more than the rule key: the command line, the parent, or a count over time. The enricher adds them
+to the event that completes them, after its EventID is chosen: the DET and its techniques join `EVENT.DET` and
+`EVENT.MITRE`, and an object says why. The EventID does not change. Times are those of the events, not of the clock.
+
+| DET | On EventID | Object in `EVENT` | Fields |
+| :--- | :--- | :--- | :--- |
+| DET-098 | 1, 3, 22 | `Mining` | `Indicator` (`Arguments`, `StratumPort`, `PoolDomain`), `Value` |
+| DET-100 | 1 | `Service` | `Role` (`app_server`, `db_server`), `ParentProgram` |
+| DET-103 | 132 | `Burst` | `Type` (`PasswordGuessing`, `PasswordSpraying`, `SuccessAfterFailures`), `Count`, `WindowSeconds`, `CountedBy` (`source`, `account`), `Accounts`, `Account`, `SourceIp` |
+| DET-104 | 22 | `Burst` | `Type` (`DnsLongNames`, `DnsTxtQueries`, `DnsNxDomains`), `Count`, `WindowSeconds`, `Domain` or `ProcessId` |
+| DET-105 | 26, 100 | `Burst` | `Type` (`MassDelete`, `MassRename`, `MassRenameExtension`), `Count`, `WindowSeconds`, `ProcessId`, `Extension` |
+| DET-106 | 1 | — | |
+| DET-107 | 1 | `Download` | `Type` (`CommandLine`, `Pipe`, `File`), `Tool`, `Path`, `DownloadEvent` (the `ID` of the download's event) |
+| DET-109 | 1 | `Service` | `Action` (`stop`, `disable`, `mask`, `kill`), `Units` |
+| DET-111 | 1 | `Burst` | `Type` (`Discovery`), `Count` (different commands), `Commands` (all of them), `WindowSeconds` |
+| DET-112 | 1 | `Ssh` | `Destination`, `User` |
+| DET-113 | 1 | `SshAgent` | `Socket`, `OwnerUid` |
+| DET-114 | 1 | `Memory` | `Tool`, `TargetProcessId` |
+| DET-115 | 1 | `Sudo` | `Program` |
+| DET-117 | 11, 29, 100 | — | |
+
+- A burst is reported once when it reaches its limit, on the event that reaches it, and again only after a full window:
+  `Count` is the number at that moment, not the final one. The limits and windows: [detection-registry.md](detection-registry.md).
+- The counters have a fixed size (at most 8 192 keys each; the oldest go first) and start empty when the enricher starts;
+  the old log that is replayed at its first start is not counted.
+- An `[[exclude]]` rule of `config.toml` can match these fields; an event is counted before it is excluded.
+
+DET-101 and DET-116 are chosen by the event itself: an open for writing (key `tactic_evasion_proc_mem`) of
+`core_pattern`, `modprobe`, `hotplug` or `poweroff_cmd` under `/proc/sys/kernel/` is EventID 152 with
+`EVENT.KernelHelper` {`Name`, `Source` = `audit`}, not 11 or 25. EventID 129 has `EVENT.Clock` {`Action`: `set`, `adjust`;
+`OffsetSeconds`: the step, from the kernel's `TIME_INJOFFSET` record}; `adjtimex` and `clock_adjtime` calls that only read
+the clock's state (no `TIME_` record) are dropped.
 
 ## Differences from Sysmon
 - **2:** Sysmon records a change of a file's *creation* time. Linux has no call that sets the creation (birth) time;
@@ -535,6 +592,26 @@ inode number is reused once the file is gone). A process that ends within 5 s of
 upgrades replace the files of running services: one record per such program until it is restarted. Reading the link
 of another user's process needs `CAP_SYS_PTRACE` (proc_pid_exe(5)); without it the watcher writes `WARN exe watch
 cannot read ...` once (EventID 142). At most 100 records a scan; the rest is counted in `ALERT exe watch dropped=N`.
+
+### State of the host (process watcher)
+Every two seconds the process watcher looks for what no audit rule can record. Each finding is one `USER` record:
+
+```
+auditd-modular-hostwatch SOCKET_SHELL pid=4242 ppid=4240 uid=33 via=socket fd=0 proto=tcp local=192.0.2.10:51000 peer=198.51.100.7:4444 comm="sh" cmdline=7368202D69
+auditd-modular-hostwatch KERNEL_HELPER name=core_pattern old="core" new=7C2F746D702F78202570
+auditd-modular-hostwatch HIDDEN_PROCESS pid=4242 uid=0 proc=yes comm="x" cmdline="/tmp/x"
+auditd-modular-hostwatch MEMORY_OPEN target_pid=900 target=sshd pid=4242 uid=0 comm="dd" cmdline=...
+```
+
+| Record | EventID | Fields |
+| :--- | ---: | :--- |
+| `SOCKET_SHELL` | 150, DET-097 | `via`: `socket` (`fd` is the descriptor), `parent` or `pipe` (`carrier` is the pid of nc, socat, ... that holds the connection); `proto`, `local`, `peer` |
+| `KERNEL_HELPER` | 152, DET-101 | `name`: `core_pattern`, `modprobe`, `hotplug`, `poweroff_cmd`, `uevent_helper`, or `release_agent:` with the controllers of the cgroup v1 hierarchy; `old`, `new` |
+| `HIDDEN_PROCESS` | 151, DET-108 | `proc`: whether `/proc/PID` can be opened by name |
+| `MEMORY_OPEN` | 10, DET-114 | `target_pid`, `target`: whose memory; `pid`: who opened it, `unknown` when it was already gone |
+
+`comm`, `cmdline`, `old` and `new` are quoted or hex as in the `KILLED` record. More than 50 findings in one look are
+counted in `ALERT host watch dropped=N` (EventID 141).
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any
@@ -737,6 +814,9 @@ Events with `EVENT.Process`/`EVENT.Network` (3, 125) are parsed instead of patch
 - Unclassified events, to extend this table: `EVENT.EventID = 0`, grouped by record type.
 - Commands kept out of the shell history or history cleared: `EVENT.DET IN ("DET-095", "DET-096")`; what was
   typed: `EVENT.Terminal.Lines` of `EVENT.EventID = 134`.
+
+- Attacks found by correlation: `EVENT.Burst.Type` (counts), `EVENT.Download`, `EVENT.Mining`, `EVENT.Sudo`, `EVENT.SshAgent`.
+- Reverse and bind shells: `EVENT.EventID = 150`, joined with the 1 event of the same `pid`.
 
 ## Keeping code and document in step
 `rust/tables.json` holds these tables as data (built into `auditd-modular-enrich`). `tests/event-ids/check.py`

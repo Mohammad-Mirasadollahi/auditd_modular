@@ -440,6 +440,17 @@ Lab, 2026-12-16, 229 processes: the whole watcher (killed processes, inbound con
 used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used about 0.5 s a minute
 (17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.
 
+## Process watcher: host state every two seconds (EventIDs 150-152)
+Lab (2026-12-21, about 250 processes, rules loaded): the thread uses about 1.6 % of one core, the whole watcher about 2.2 %
+and 3.5 MB of memory. Most of it is the search for hidden processes: one `getpgid` for each possible pid (4 194 304)
+spread over 15 minutes; all at once (`--hidden-scan`) it takes 4 s. A shell whose standard input is a Unix socket is asked
+for a network connection only every 30 s: each question makes the kernel walk its whole connection table.
+
+## Correlated detections in the enricher
+Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two runs each): 1.17 s of CPU before (1.4.1), 1.64 s
+with the detections (1.5.0), about 30 and 41 microseconds a line. Program starts, connections, DNS queries, renames and
+created files are parsed once more; deletes are counted on the raw line.
+
 ## DNS watcher (EventID 22)
 The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
 when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:
