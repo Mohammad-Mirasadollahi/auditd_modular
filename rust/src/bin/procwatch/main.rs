@@ -80,7 +80,7 @@ fn main() {
         }
     };
     let mut table = scan();
-    emit(&format!("INFO started tracked={}", table.len()));
+    emit(&format!("INFO started version={} tracked={}", auditd_modular::version(), table.len()));
     std::thread::spawn(conn_watch);
     std::thread::spawn(exe_watch);
     let mut lost = 0u64;

@@ -7,6 +7,7 @@
 
 mod encoding;
 mod netlink;
+mod sha256;
 mod signals;
 mod time;
 
@@ -14,6 +15,7 @@ pub use encoding::{audit_text, laurel_decode, laurel_encode};
 pub use netlink::{ack_status, audit_status, audit_user, nlmsg, AuditStatus, Netlink, AUDIT_GET, AUDIT_USER, NETLINK_AUDIT,
                   NLM_F_ACK, NLM_F_REQUEST};
 pub use signals::{install_reload_signal, install_signals, reload_pending, stop_signal, take_reload};
+pub use sha256::sha256_hex;
 pub use time::{now_s, sleep_s, strftime};
 
 pub mod config;
@@ -22,6 +24,11 @@ pub mod config;
 /// by mistake would be a second copy of a running service).
 /// The ";" ends it: string constants lie next to each other in the binary, with nothing between them.
 pub const VERSION_MARK: &str = concat!("auditd-modular-version=", env!("CARGO_PKG_VERSION"), ";");
+
+/// The version of this build ("1.4.1").
+pub fn version() -> &'static str {
+    VERSION_MARK.split(['=', ';']).nth(1).unwrap_or("")
+}
 
 /// `--version` or `-V` anywhere in the arguments: print "NAME VERSION" and exit, before the program opens or
 /// starts anything. Every binary calls it first.

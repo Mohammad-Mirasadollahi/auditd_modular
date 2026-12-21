@@ -96,7 +96,7 @@ fn main() {
     };
     let (mut backlog, mut limit, mut lost) = (st.backlog as i64, st.backlog_limit as i64, st.lost as i64);
     em.emit("INFO", &["started"], &[
-        ("ceiling", opt(conf.ceiling)), ("warn_pct", json!(conf.warn_pct)), ("queue_pct", json!(conf.queue_pct)),
+        ("version", json!(auditd_modular::version())), ("ceiling", opt(conf.ceiling)), ("warn_pct", json!(conf.warn_pct)), ("queue_pct", json!(conf.queue_pct)),
         ("window_s", json!(if window_override != 0 { window_override } else { conf.window })),
         ("backlog_limit", json!(limit)),
         ("note", if conf.ceiling != 0 { Value::Null } else {

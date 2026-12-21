@@ -38,6 +38,10 @@ impl Emitter {
         // numbers only: free text with spaces or colons would be split into odd fields by the USER record parsers
         let mut kv: Vec<String> = stats.iter().filter(|(_, v)| v.is_i64() || v.is_u64())
             .map(|(k, v)| format!("{}={}", k, v)).collect();
+        // the version (a token without spaces) goes in the start record too
+        if let Some(v) = stats.iter().find(|(k, _)| *k == "version").and_then(|(_, v)| v.as_str()) {
+            kv.insert(0, format!("version={}", token(v)));
+        }
         for (i, (e, k, n, _)) in top.iter().enumerate() {
             kv.push(format!("top{}_exe={} top{}_key={} top{}_events={}", i + 1, token(e), i + 1, token(k), i + 1, n));
         }

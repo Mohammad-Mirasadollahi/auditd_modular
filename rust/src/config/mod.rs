@@ -196,6 +196,10 @@ pub struct Config {
     pub warnings: Vec<String>,
     /// Events dropped or marked per rule since the last report.
     pub counts: Vec<u64>,
+    /// `revision = "..."`: the operator's own label for this version of the file (written in the load record).
+    pub revision: Option<String>,
+    /// SHA-256 of the file as read (load(): the same value as sha256sum), empty for parse() alone.
+    pub sha256: String,
 }
 
 #[derive(Debug, PartialEq)]

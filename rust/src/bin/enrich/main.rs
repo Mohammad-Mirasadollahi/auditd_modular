@@ -78,7 +78,7 @@ use auditd_modular::config::{self, Decision};
 use serde_json::{Map, Value};
 use crate::cli::parse_args;
 use crate::enricher::{Enricher, Res};
-use crate::filter::{config_report, head_records, line_eventid, load_config};
+use crate::filter::{config_report, head_records, line_eventid, load_config, start_text};
 use crate::follower::Follower;
 use crate::json::js_val;
 use crate::modes::{classify_mode, config_check_mode, dry_run_mode, explain_mode, watch_rules_mode};
@@ -123,6 +123,9 @@ fn main() {
     }
     install_signals();
     install_reload_signal();
+    if !a.once {
+        alert(&start_text(&a.config));
+    }
     let known = known_eventids();
     let mut tun = load_config(&a.config, &known, None, a.once);
     let mut last_report = Instant::now();

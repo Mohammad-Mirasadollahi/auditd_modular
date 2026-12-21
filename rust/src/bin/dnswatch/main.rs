@@ -89,7 +89,7 @@ fn main() {
         let s = senders.clone();
         std::thread::spawn(move || audit_senders(s));
     }
-    emit("INFO started");
+    emit(&format!("INFO started version={}", auditd_modular::version()));
     let mut pending: HashMap<Flow, Pending> = HashMap::new();
     let mut recent: VecDeque<i32> = VecDeque::new();
     let mut lim = Limit { sec: Instant::now(), n: 0, dropped: 0, last_alert: None };

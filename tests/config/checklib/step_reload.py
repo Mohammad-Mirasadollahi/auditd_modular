@@ -1,4 +1,5 @@
 """Step 5: a running enricher reloads the file on SIGHUP and keeps the old rules for a broken one."""
+import hashlib
 import json
 import os
 import re
@@ -49,8 +50,9 @@ def step_reload(d, inp):
     rule = 'version = 1\n[[exclude]]\nname = "%s"\neventid = %s\n[exclude.match]\n"SYSCALL.exe" = { is = %s }\n'
     known = json.load(open(os.path.join(REPO, "rust/tables.json")))["event_names"]
     eids = [int(k) for k in known if int(k) not in PROTECTED]
+    text_a = rule % ("reload-a", json.dumps(eids), json.dumps(exe))
     with open(tun, "w") as f:
-        f.write(rule % ("reload-a", json.dumps(eids), json.dumps(exe)))
+        f.write(text_a)
     err = open(o + "/err", "w")
     p = subprocess.Popen([BIN, "--input", src, "--output", o + "/out.log", "--state", o + "/state.json",
                           "--proc-max-age", "0", "--config", tun], stderr=err)
@@ -60,8 +62,11 @@ def step_reload(d, inp):
         kept = 0
         for k, part in enumerate(parts):
             if k == 1:
+                # with the operator's label: the load record must carry it
+                text_b = (rule % ("reload-b", json.dumps(eids), json.dumps("/nonexistent/x"))).replace(
+                    "version = 1\n", "version = 1\nrevision = \"reload test B\"\n", 1)
                 with open(tun, "w") as f:
-                    f.write(rule % ("reload-b", json.dumps(eids), json.dumps("/nonexistent/x")))
+                    f.write(text_b)
                 os.kill(p.pid, signal.SIGHUP)
             if k == 2:
                 with open(tun, "w") as f:
@@ -84,5 +89,11 @@ def step_reload(d, inp):
         err.close()
     e = open(o + "/err").read()
     check(e.count("INFO config_loaded") == 2, "two loads reported (start, first reload)")
+    sums = re.findall(r"INFO config_loaded .* sha256=([0-9a-f]{64}) modified=\S+", e)
+    check(sums == [hashlib.sha256(text_a.encode()).hexdigest(), hashlib.sha256(text_b.encode()).hexdigest()],
+          "each load reports the SHA-256 of the file it read (as sha256sum prints it) and its time")
+    check('revision="reload test B"' in e and e.count("revision=") == 1, "the revision label of the file is reported")
+    check(re.search(r"INFO started version=\d+\.\d+\.\d+ deployed=\S+ commit=\S+ config=\S+", e) is not None,
+          "start record with the enricher's version, the deploy and the config file")
     check("ALERT config_invalid" in e and "rules loaded before stay in use" in e, "broken file reported, old rules kept")
     check(re.search(r"config_stats total=\d+ rules=reload-a:\d+", e) is not None, "counters of rule A reported at reload")

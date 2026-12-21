@@ -18,8 +18,12 @@ pub fn load(path: &str, known: &HashSet<i64>) -> Result<Option<Config>, String> 
         return Err(format!("{} is larger than {} bytes", path, MAX_FILE));
     }
     let text = std::fs::read(path).map_err(|e| format!("cannot read {}: {}", path, e))?;
+    let sum = crate::sha256_hex(&text);
     let text = String::from_utf8(text).map_err(|_| format!("{} is not UTF-8 text", path))?;
-    parse(&text, known).map(Some)
+    parse(&text, known).map(|mut c| {
+        c.sha256 = sum;
+        Some(c)
+    })
 }
 
 /// Parses and checks the text of a config file (section 11). `known`: the EventIDs of docs/event-ids.md.
@@ -37,21 +41,21 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
     let root: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         Problems::render(vec![syntax_problem(text, &e)])
     })?;
-    let mut t = Config { rules: Vec::new(), watches: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new() };
+    let mut t = Config { rules: Vec::new(), watches: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new(), revision: None, sha256: String::new() };
     if root.is_empty() {
         return Ok(t); // nothing but comments: no rules
     }
     let mut pr = Problems::new(text, doc.get_ref());
     for k in root.keys() {
-        if ["version", "mode", "exclude", "watch"].contains(&k.as_str()) {
+        if ["version", "revision", "mode", "exclude", "watch"].contains(&k.as_str()) {
             continue;
         }
         let msg = if k == "match" || k == "name" || k == "eventid" {
             format!("'{}' is outside any rule: write [[exclude]] first, then name, eventid and [exclude.match]{}", k,
                     if k == "match" { " (not [match])" } else { "" })
         } else {
-            format!("unknown key '{}' at the top{} (known: version, mode, exclude, watch)", k,
-                    did_you_mean(k, &["version", "mode", "exclude", "watch"]))
+            format!("unknown key '{}' at the top{} (known: version, revision, mode, exclude, watch)", k,
+                    did_you_mean(k, &["version", "revision", "mode", "exclude", "watch"]))
         };
         pr.add(&keys(&[k]), msg);
     }
@@ -59,6 +63,14 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
         Some(toml::Value::Integer(1)) => {}
         Some(v) => pr.add(&keys(&["version"]), format!("version = {} is not supported; write version = 1", v)),
         None => pr.add(&[], "'version = 1' is missing: write it on the first line of the file".into()),
+    }
+    match root.get("revision") {
+        None => {}
+        Some(toml::Value::String(s)) if !s.is_empty() && s.chars().count() <= 100 && !s.chars().any(char::is_control) => {
+            t.revision = Some(s.clone())
+        }
+        Some(_) => pr.add(&keys(&["revision"]), "revision must be a text of 1 to 100 characters on one line, \
+                                                for example revision = \"2026-12-21 web servers\"".into()),
     }
     if let Some(m) = root.get("mode") {
         match mode_of(m, "the top") {

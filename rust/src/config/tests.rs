@@ -380,3 +380,30 @@ fn report_and_rule_from() {
     let t3 = parse(&format!("version = 1\n{}", r3), &known()).unwrap();
     assert_eq!(t3.decide(3, &ev(NET)), Decision::Mark(0));
 }
+
+#[test]
+fn revision_label() {
+    let t = parse("version = 1\nrevision = \"2026-12-21 web servers\"\n", &known()).unwrap();
+    assert_eq!(t.revision.as_deref(), Some("2026-12-21 web servers"));
+    assert_eq!(parse("version = 1\n", &known()).unwrap().revision, None);
+    for bad in ["revision = 3", "revision = \"\"", "revision = \"a\\nb\""] {
+        let e = parse(&format!("version = 1\n{}\n", bad), &known()).err().unwrap();
+        assert!(e.contains("revision must be a text"), "{}: {}", bad, e);
+    }
+    let long = format!("version = 1\nrevision = \"{}\"\n", "x".repeat(101));
+    assert!(parse(&long, &known()).is_err());
+    assert!(parse("version = 1\nrevison = \"x\"\n", &known()).err().unwrap().contains("did you mean 'revision'"));
+}
+
+#[test]
+fn load_gives_the_file_hash() {
+    let dir = std::env::temp_dir().join(format!("amod-cfg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("c.toml");
+    std::fs::write(&f, "version = 1\n").unwrap();
+    let t = super::load::load(f.to_str().unwrap(), &known()).unwrap().unwrap();
+    // sha256sum of "version = 1\n"
+    assert_eq!(t.sha256, crate::sha256_hex(b"version = 1\n"));
+    assert_eq!(t.sha256.len(), 64);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
