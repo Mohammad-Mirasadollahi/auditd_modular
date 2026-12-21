@@ -37,6 +37,10 @@
 //! (MEMFD instead of DELETED for a memfd; at=start for what was there when the watcher started). Reading the exe link
 //! of another user's process is a ptrace access check: needs CAP_SYS_PTRACE (proc_pid_exe(5)).
 //!
+//! Shells on a network connection, programs the kernel starts as root, hidden processes and opens of credential
+//! processes' memory (DET-097, 101, 108, 114): a fourth thread, hostwatch.rs. `--hidden-scan` looks for hidden processes
+//! once and exits.
+//!
 //! Spec: docs/event-ids.md, "Killed processes". Needs CAP_NET_ADMIN (connector), CAP_AUDIT_WRITE (USER
 //! record) and CAP_SYS_PTRACE (exe links); see the systemd unit.
 //! Sources: linux/cn_proc.h, linux/connector.h https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h
@@ -45,15 +49,21 @@
 mod connector;
 mod connwatch;
 mod exewatch;
+mod helpers;
+mod hidden;
+mod hostwatch;
+mod memopen;
 mod output;
 mod proc_info;
 mod sockowner;
+mod stdio;
 
 use std::time::Instant;
 use auditd_modular::{install_signals, stop_signal};
 use crate::connector::{connector, i32at, signame, u32at};
 use crate::connwatch::conn_watch;
 use crate::exewatch::exe_watch;
+use crate::hostwatch::host_watch;
 use crate::output::{emit, enc, enc_cap};
 use crate::proc_info::{read_proc, scan};
 
@@ -70,6 +80,9 @@ const TAG: &str = "auditd-modular-procwatch";
 
 fn main() {
     auditd_modular::version_flag("auditd-modular-procwatch");
+    if std::env::args().nth(1).as_deref() == Some("--hidden-scan") {
+        std::process::exit(hidden::scan_once());
+    }
     install_signals();
     // listen first, then scan: no process falls between the two
     let sock = match connector(PROC_CN_MCAST_LISTEN) {
@@ -83,6 +96,7 @@ fn main() {
     emit(&format!("INFO started version={} tracked={}", auditd_modular::version(), table.len()));
     std::thread::spawn(conn_watch);
     std::thread::spawn(exe_watch);
+    std::thread::spawn(host_watch);
     let mut lost = 0u64;
     let mut last_alert: Option<Instant> = None;
     let mut last_scan = Instant::now();
