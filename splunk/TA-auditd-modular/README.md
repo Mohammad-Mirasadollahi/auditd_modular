@@ -179,8 +179,13 @@ process, `amod_dns_owner` of a DNS query).
   is not recovered. `ADD_USER`, `DEL_USER` and `USER_MGMT` are mapped like `ADD_GROUP` (lab-observed) and are
   inferred: the lab has none.
 - `transport` is unknown for `connect` (tcp or udp) and for bind; `start_mode` of services is not recorded.
-- Checked offline: the regexes on 132 438 lab events (`auditd_event_id` = `EVENT.EventID` on every line of the
-  enricher's log; every watcher record parsed). Not yet tested in a Splunk instance.
+- Checked offline, not yet in a Splunk instance: `tests/splunk/check.py` parses the add-on's files and runs them on a
+  log with a small simulator of the Splunk features it uses (the index-time transform, JSON fields as `KV_MODE = json`
+  names them, `EXTRACT`, the calculated fields in parallel with the eval functions as the SPL reference describes them,
+  the event types and tags). On 123 920 lab events: no error, `auditd_event_id` = `EVENT.EventID` on every line, every
+  watcher record parsed, every `action`, `status`, `severity`, `message_type` within the CIM's values. A real Splunk
+  can still differ where the documentation is silent (JSON `null` values and repeated keys, a regex group that matches
+  nothing).
 
 ## Sources
 

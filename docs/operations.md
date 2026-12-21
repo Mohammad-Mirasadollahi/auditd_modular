@@ -78,6 +78,7 @@ python3 -I tests/config/check.py             # the config file on Laurel's curre
 sh tests/enrich/compare.sh                   # fast path = reference path on Laurel's current log
 python3 -I tests/enrich/follower.py          # following Laurel's rotations
 sh tests/scripts/check.sh                    # the shell scripts: syntax, options, exit status
+python3 -I tests/splunk/check.py             # the Splunk add-on on the enricher's log (no Splunk needed)
 ```
 
 ```sh

@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Offline check of the Splunk add-on splunk/TA-auditd-modular on a log of the enricher (no Splunk needed).
+
+A small simulator of the Splunk features the add-on uses: conf files (no line continuation, no duplicate keys), the
+index-time transform, JSON fields named as KV_MODE = json names them, EXTRACT on _raw, the calculated fields (EVAL-,
+run in parallel) with a subset of SPL eval as the SPL reference describes it (case() skips a null condition; if()
+with a null predicate, an escape other than \\\\ or \\" in a string, or a boolean result are errors), the event types
+and the tags. It checks that auditd_event_id equals EVENT.EventID, that every watcher record is parsed, and that
+action, status, severity, type and message_type are values the CIM 6.4 data models list; it prints the share of
+events of each event type that have each CIM field.
+
+Usage: python3 -I tests/splunk/check.py [LOG ...]     (default: /var/log/auditd-modular/audit.log*)
+Exit status 1 when a check fails.
+"""
+
+import json, re, sys, glob, collections, urllib.parse
+
+# ---------------------------------------------------------------- conf files
+def conf(path):
+    out = collections.OrderedDict(); st = None
+    for line in open(path):
+        line = line.rstrip('\n')
+        s = line.strip()
+        if not s or s.startswith('#'): continue
+        if line.endswith('\\'): raise SystemExit(f'{path}: line continuation: {line[:60]}')
+        m = re.match(r'^\[(.*)\]$', s)
+        if m: st = m.group(1); out.setdefault(st, collections.OrderedDict()); continue
+        k, _, v = line.partition('=')
+        k = k.strip()
+        if k in out[st]: raise SystemExit(f'{path}: duplicate {st}/{k}')
+        out[st][k] = v.strip()
+    return out
+
+# ---------------------------------------------------------------- JSON flattening (KV_MODE = json)
+def pairs(kv):
+    d = {}
+    for k, v in kv:
+        if k in d:
+            d[k] = d[k] + [v] if isinstance(d[k], list) and getattr(d[k], 'dup', False) else Dup([d[k], v])
+        else: d[k] = v
+    return d
+class Dup(list): dup = True
+def jsval(v):
+    if isinstance(v, bool): return 'true' if v else 'false'
+    return str(v)
+def flatten(o, p, acc):
+    if isinstance(o, Dup):
+        for v in o: flatten(v, p, acc)
+    elif isinstance(o, dict):
+        for k, v in o.items(): flatten(v, (p + '.' if p else '') + k, acc)
+    elif isinstance(o, list):
+        for v in o: flatten(v, p + '{}', acc)
+    elif o is not None:
+        acc.setdefault(p, []).append(jsval(o))
+
+# ---------------------------------------------------------------- eval
+TOK = re.compile(r"""\s*(?:(?P<num>\d+(?:\.\d+)?)|(?P<str>"(?:[^"\\]|\\.)*")|(?P<fld>'[^']+')|(?P<id>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|[(),.=<>+*/-]))""")
+def tokenize(s):
+    pos = 0; out = []
+    while pos < len(s):
+        if s[pos:].strip() == '': break
+        m = TOK.match(s, pos)
+        if not m: raise SyntaxError(f'bad token at {s[pos:pos+30]!r}')
+        pos = m.end()
+        kind = m.lastgroup; val = m.group(kind)
+        if kind == 'str':
+            body = val[1:-1]
+            for esc in re.findall(r'\\(.)', body):
+                if esc not in '\\"': raise SyntaxError(f'undocumented escape \\{esc} in {val}')
+            val = re.sub(r'\\(.)', r'\1', body)
+        elif kind == 'fld': val = val[1:-1]
+        elif kind == 'id' and val in ('AND', 'OR', 'NOT'): kind = 'kw'
+        out.append((kind, val))
+    return out
+
+class P:
+    def __init__(s, toks): s.t = toks; s.i = 0
+    def peek(s): return s.t[s.i] if s.i < len(s.t) else (None, None)
+    def eat(s, v=None):
+        k, x = s.peek()
+        if v is not None and x != v: raise SyntaxError(f'expected {v}, got {x}')
+        s.i += 1; return k, x
+    def expr(s):
+        n = s.and_()
+        while s.peek() == ('kw', 'OR'): s.eat(); n = ('or', n, s.and_())
+        return n
+    def and_(s):
+        n = s.not_()
+        while s.peek() == ('kw', 'AND'): s.eat(); n = ('and', n, s.not_())
+        return n
+    def not_(s):
+        if s.peek() == ('kw', 'NOT'): s.eat(); return ('not', s.not_())
+        return s.cmp()
+    def cmp(s):
+        n = s.cat()
+        while s.peek()[1] in ('==', '=', '!=', '<', '>', '<=', '>='):
+            op = s.eat()[1]; n = ('cmp', op, n, s.cat())
+        return n
+    def cat(s):
+        n = s.add()
+        while s.peek() == ('op', '.'): s.eat(); n = ('cat', n, s.add())
+        return n
+    def add(s):
+        n = s.mul()
+        while s.peek()[1] in ('+', '-'): op = s.eat()[1]; n = ('arith', op, n, s.mul())
+        return n
+    def mul(s):
+        n = s.atom()
+        while s.peek()[1] in ('*', '/'): op = s.eat()[1]; n = ('arith', op, n, s.atom())
+        return n
+    def atom(s):
+        k, v = s.eat()
+        if k == 'num': return ('lit', float(v) if '.' in v else int(v))
+        if k == 'str': return ('lit', v)
+        if k == 'fld': return ('field', v)
+        if k == 'op' and v == '-':
+            n = s.atom(); return ('arith', '-', ('lit', 0), n)
+        if k == 'op' and v == '(':
+            n = s.expr(); s.eat(')'); return n
+        if k == 'id':
+            if s.peek() == ('op', '('):
+                s.eat(); args = []
+                if s.peek() != ('op', ')'):
+                    args.append(s.expr())
+                    while s.peek() == ('op', ','): s.eat(); args.append(s.expr())
+                s.eat(')'); return ('call', v, args)
+            return ('field', v)
+        raise SyntaxError(f'unexpected {v}')
+
+def parse(src):
+    p = P(tokenize(src)); n = p.expr()
+    if p.i != len(p.t): raise SyntaxError(f'trailing tokens {p.t[p.i:]}')
+    return n
+
+def num(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool): return v
+    if isinstance(v, str) and re.fullmatch(r'-?\d+(\.\d+)?', v): return float(v) if '.' in v else int(v)
+    return None
+def scalar(v): return v[0] if isinstance(v, list) else v
+FUNCS = set('coalesce case if in match replace urldecode mvindex mvcount mvjoin split tonumber round substr lower isnull isnotnull null true'.split())
+def ev(n, f):
+    t = n[0]
+    if t == 'lit': return n[1]
+    if t == 'field':
+        v = f.get(n[1]); return None if v is None else (v[0] if len(v) == 1 else list(v))
+    if t == 'or':
+        a, b = ev(n[1], f), ev(n[2], f); return True if a is True or b is True else (False if a is False and b is False else None)
+    if t == 'and':
+        a, b = ev(n[1], f), ev(n[2], f); return False if a is False or b is False else (True if a is True and b is True else None)
+    if t == 'not':
+        a = ev(n[1], f); return None if a is None else not a
+    if t == 'cmp':
+        a, b = scalar(ev(n[2], f)), scalar(ev(n[3], f))
+        if a is None or b is None: return None
+        na, nb = num(a), num(b)
+        if isinstance(a, (int, float)) or isinstance(b, (int, float)):
+            if na is None or nb is None: return False
+            a, b = na, nb
+        elif isinstance(a, str) and isinstance(b, str):
+            pass
+        op = n[1]
+        return {'==': a == b, '=': a == b, '!=': a != b, '<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b}[op]
+    if t == 'cat':
+        a, b = scalar(ev(n[1], f)), scalar(ev(n[2], f))
+        if a is None or b is None: return None
+        return str(a) + str(b)
+    if t == 'arith':
+        a, b = num(scalar(ev(n[2], f))), num(scalar(ev(n[3], f)))
+        if a is None or b is None: return None
+        return {'+': a + b, '-': a - b, '*': a * b, '/': a / b}[n[1]]
+    if t == 'call':
+        name, args = n[1], n[2]
+        if name not in FUNCS: raise SyntaxError(f'function {name} not simulated')
+        if name == 'case':
+            if len(args) % 2: raise SyntaxError('case() needs pairs')
+            for i in range(0, len(args), 2):
+                c = ev(args[i], f)
+                if c is not None and not isinstance(c, bool): raise TypeError(f'case condition not boolean: {c!r}')
+                if c is True: return ev(args[i + 1], f)
+            return None
+        if name == 'if':
+            c = ev(args[0], f)
+            if c is None: raise TypeError('if() with a null predicate (undocumented)')
+            return ev(args[1] if c else args[2], f)
+        if name == 'coalesce':
+            for a in args:
+                v = ev(a, f)
+                if v is not None: return v
+            return None
+        if name == 'null': return None
+        if name == 'true': return True
+        a = [ev(x, f) for x in args]
+        if name == 'isnull': return a[0] is None
+        if name == 'isnotnull': return a[0] is not None
+        if name == 'in':
+            if a[0] is None: return None
+            for x in a[1:]:
+                if not isinstance(x, str): raise TypeError('in(): list values must be quoted strings')
+            return str(scalar(a[0])) in a[1:]
+        if name == 'match':
+            if a[0] is None: return None
+            return re.search(a[1], str(scalar(a[0]))) is not None
+        if name == 'replace':
+            if a[0] is None: return None
+            rep = lambda s: re.sub(a[1], a[2], str(s))
+            return [rep(x) for x in a[0]] if isinstance(a[0], list) else rep(a[0])
+        if name == 'urldecode': return None if a[0] is None else urllib.parse.unquote(str(scalar(a[0])))
+        if name == 'lower': return None if a[0] is None else (str(a[0]).lower() if not isinstance(a[0], list) else [x.lower() for x in a[0]])
+        if name == 'mvcount':
+            if a[0] is None: return None
+            return len(a[0]) if isinstance(a[0], list) else 1
+        if name == 'mvindex':
+            if a[0] is None: return None
+            L = a[0] if isinstance(a[0], list) else [a[0]]
+            i = a[1]
+            return L[i] if -len(L) <= i < len(L) else None
+        if name == 'mvjoin':
+            if a[0] is None: return None
+            return a[1].join(a[0]) if isinstance(a[0], list) else str(a[0])
+        if name == 'split':
+            if a[0] is None: return None
+            parts = str(a[0]).split(a[1]); return parts if len(parts) > 1 else parts[0]
+        if name == 'tonumber': return None if a[0] is None else num(str(scalar(a[0])))
+        if name == 'round': return None if a[0] is None else round(a[0], a[1] if len(a) > 1 else 0)
+        if name == 'substr':
+            if a[0] is None: return None
+            s = str(a[0]); st = a[1]
+            st = st - 1 if st > 0 else len(s) + st
+            return s[st:] if len(a) < 3 else s[st:st + a[2]]
+    raise SyntaxError(f'node {t}')
+
+def as_field(v):
+    if v is None: return None
+    if isinstance(v, bool): raise TypeError('an EVAL returned a boolean')
+    if isinstance(v, float) and v.is_integer() and False: v = int(v)
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)]
+
+# ---------------------------------------------------------------- the app
+class App:
+    def __init__(s, d):
+        props = conf(d + '/default/props.conf')['auditd_modular:json']
+        tr = conf(d + '/default/transforms.conf')
+        s.idx = [(re.compile(tr[v.strip()]['REGEX']), tr[v.strip()]['FORMAT']) for k, v in props.items() if k.startswith('TRANSFORMS-')]
+        s.extracts = []
+        for k, v in props.items():
+            if k.startswith('EXTRACT-'):
+                s.extracts.append((k, re.compile(v.replace('(?<', '(?P<'))))
+        s.evals = [(k[5:], parse(v), v) for k, v in props.items() if k.startswith('EVAL-')]
+        s.et = conf(d + '/default/eventtypes.conf')
+        s.tags = conf(d + '/default/tags.conf')
+    def index(s, raw):
+        out = {}
+        for rx, fmt in s.idx:
+            m = rx.search(raw[:4096])
+            if m:
+                k, _, v = fmt.partition('::'); out[k] = [m.expand(v.replace('$', '\\'))]
+        return out
+    def fields(s, raw, st='auditd_modular:json', host='lab-host'):
+        f = {'_raw': [raw], 'host': [host], 'sourcetype': [st]}
+        f.update(s.index(raw))
+        for k, rx in s.extracts:               # EXTRACT on _raw
+            m = rx.search(raw)
+            if m:
+                for g, v in m.groupdict().items():
+                    if v: f[g] = [v]
+        try:
+            d = json.loads(raw, object_pairs_hook=pairs)
+            acc = {}; flatten(d, '', acc)
+            for k, v in acc.items(): f.setdefault(k, v)
+        except ValueError: pass
+        base = dict(f); out = {}
+        for name, tree, src in s.evals:        # in parallel: each sees only the fields before EVAL
+            v = as_field(ev(tree, base))
+            out[name] = v
+        for k, v in out.items():
+            if v is None: f.pop(k, None)
+            else: f[k] = v
+        f['eventtype'] = [n for n, st_ in s.et.items() if s.match_et(st_['search'], f)]
+        f['tag'] = sorted({t for e in f['eventtype'] for t, on in s.tags.get('eventtype=' + e, {}).items() if on == 'enabled'})
+        return f
+    def match_et(s, q, f):
+        q = q.replace('sourcetype="auditd_modular:json"', '').strip()
+        def has(k, val):
+            vs = f.get(k)
+            if vs is None: return False
+            if val == '*': return True
+            return any(x == val for x in vs)
+        conds = re.findall(r'(\S+) IN \(([^)]*)\)|\(([^()]*)\)|(\S+?)=(\S+)', q)
+        for in_f, in_v, grp, k, v in conds:
+            if in_f:
+                vals = [x.strip().strip('"') for x in in_v.split(',')]
+                if not any(has(in_f, x) for x in vals): return False
+            elif grp:
+                words = [w for w in grp.split(' OR ')]
+                low = f['_raw'][0]
+                if not any(re.search(r'(?<![A-Za-z0-9])' + re.escape(w) + r'(?![A-Za-z0-9])', low, re.I) for w in words): return False
+            else:
+                if not has(k, v): return False
+        return True
+
+
+REQ = {
+    'auditd_modular_process': 'action dest parent_process_id parent_process_name parent_process process process_exec process_id process_name process_path process_guid user',
+    'auditd_modular_filesystem': 'action dest file_name file_path user process_id process_guid',
+    'auditd_modular_listening_port': 'dest dest_port state user process_id',
+    'auditd_modular_service': 'dest service service_name status',
+    'auditd_modular_network_traffic': 'action dest dest_ip dest_port src direction user process_id',
+    'auditd_modular_dns': 'message_type query query_type record_type dest src src_port transport answer_count',
+    'auditd_modular_change_audit': 'action status change_type object_category object dest',
+    'auditd_modular_change_account': 'action status change_type object_category object user src_user dest command',
+    'auditd_modular_change_network': 'action status change_type object_category object user dest command',
+    'auditd_modular_change_endpoint': 'action status change_type object_category user dest command',
+    'auditd_modular_alert': 'severity type app dest id signature signature_id description',
+}
+CHANGE_ACTIONS = {'acl_modified', 'cleared', 'created', 'deleted', 'modified', 'stopped', 'lockout', 'read', 'logoff',
+                  'updated', 'started', 'restarted', 'unlocked'}
+ALLOWED = {  # CIM 6.4 prescribed values
+    'auditd_modular_filesystem': {'action': {'acl_modified', 'created', 'deleted', 'modified', 'read'}},
+    'auditd_modular_network_traffic': {'action': {'allowed', 'blocked', 'teardown'}, 'direction': {'inbound', 'outbound'},
+                                       'transport': {'icmp', 'tcp', 'udp'}},
+    'auditd_modular_dns': {'message_type': {'Query', 'Response'}},
+    'auditd_modular_service': {'status': {'critical', 'started', 'stopped', 'warning'}},
+    'auditd_modular_alert': {'severity': {'critical', 'high', 'medium', 'low', 'informational', 'unknown'},
+                             'type': {'alarm', 'alert', 'event', 'task', 'warning', 'unknown'}},
+    'auditd_modular_change_audit': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
+    'auditd_modular_change_account': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
+    'auditd_modular_change_network': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
+    'auditd_modular_change_endpoint': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
+}
+WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular-connwatch ACCEPT', 'amod_conn_raddr'),
+            ('auditd-modular-procwatch KILLED', 'amod_signal'))
+
+def main():
+    repo = __import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__))))
+    app = App(repo + '/splunk/TA-auditd-modular')
+    logs = sys.argv[1:] or sorted(glob.glob('/var/log/auditd-modular/audit.log*'))
+    n = 0; fails = collections.Counter(); cnt = collections.Counter(); cover = collections.defaultdict(collections.Counter)
+    for p in logs:
+        for raw in open(p, errors='replace'):
+            raw = raw.rstrip('\n')
+            if not raw: continue
+            n += 1
+            try: f = app.fields(raw)
+            except Exception as e:
+                fails['error: ' + repr(e)[:120]] += 1; continue
+            eid = (f.get('EVENT.EventID') or [None])[0]
+            if raw.startswith('{"ID":"') and (f.get('auditd_event_id') or [None])[0] != eid:
+                fails['auditd_event_id differs from EVENT.EventID'] += 1
+            msg = (f.get('USER.msg.text') or f.get('USER.msg') or [''])[0]
+            for prefix, field in WATCHERS:
+                if msg.startswith(prefix) and field not in f: fails['watcher record not parsed: ' + prefix] += 1
+            for et in f['eventtype']:
+                cnt[et] += 1
+                for r in REQ[et].split():
+                    if r in f: cover[et][r] += 1
+                for k, ok in ALLOWED.get(et, {}).items():
+                    for v in f.get(k, []):
+                        if v not in ok: fails[f'{et}: {k}={v} is not a CIM value'] += 1
+    print(f'{n} lines, {len(app.evals)} calculated fields, {len(app.extracts)} extractions, {len(app.et)} event types')
+    for et in REQ:
+        c = cnt[et]
+        line = ', '.join(f'{r} {100 * cover[et][r] // c}%' for r in REQ[et].split()) if c else ''
+        print(f'{et}: {c} events  {line}')
+    for k, v in fails.items(): print(f'FAIL {k}: {v}')
+    print('FAIL' if fails else 'OK')
+    return 1 if fails else 0
+
+if __name__ == '__main__':
+    sys.exit(main())
