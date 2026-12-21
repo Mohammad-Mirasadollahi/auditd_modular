@@ -58,7 +58,10 @@ main { padding: 12px 24px 40px; }
    in a column to its right, the technique centred beside them and the bar between them to open and close them */
 .matrix { display: flex; align-items: stretch; overflow-x: auto; background: var(--panel); border: 1px solid var(--line);
   font-family: Roboto, "Helvetica Neue", Arial, system-ui, sans-serif; }
-.col { flex: 0 0 auto; padding: 0 4px 10px; }
+.col { flex: 0 0 auto; padding: 0 6px 10px; display: flex; flex-direction: column; align-items: center; }
+.col h2 { align-self: stretch; }
+/* the techniques of a tactic: one block, centred under the tactic's name, its rows aligned on the left */
+.tlist { width: max-content; }
 .col:nth-child(odd) { background: var(--colbg); }
 .col h2 { margin: 0 0 6px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2; }
 .col h2 small { display: block; font-size: 12.5px; font-weight: 400; color: var(--ink); padding: 2px 0 4px; }
@@ -66,11 +69,12 @@ main { padding: 12px 24px 40px; }
 /* an open technique and its sub-techniques form a group: more room above and below it (the margins of two groups
    side by side collapse into one 14 px gap) */
 .trow.open { margin: 14px 0; }
-.col h2 + .trow.open { margin-top: 0; }
+.tlist > .trow.open:first-child { margin-top: 0; }
 .cell { display: flex; align-items: center; gap: 4px; width: 130px; text-align: left; font: inherit; font-size: 13px;
   line-height: 1.1; color: var(--tink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
   padding: 3px 3px 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
 .trow > .cell { width: 132px; }
+.trow:not(.has-subs) > .cell { width: 141px; } /* as wide as a technique and its bar: the right edges line up */
 .cell .name { flex: 1; min-width: 0; }
 .cell .cnt { color: var(--tink); font-size: 10px; white-space: nowrap; }
 .cell .tid { display: none; color: var(--muted); font-size: 10.5px; }
@@ -319,7 +323,7 @@ function drawMatrix() {
     const cov = ts.filter((t) => detsOf(t, true).length).length;
     const shown = ts.filter((t) => !state.only || detsOf(t, true).length || (state.plan && anyOf(planBy, t, true)) || anyOf(siemBy, t, true));
     cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${ts.length} techniques · ${cov} covered</small></h2>` +
-      shown.map(techRow).join("") + "</div>");
+      `<div class="tlist">${shown.map(techRow).join("")}</div></div>`);
   }
   $("matrix").innerHTML = cols.join("");
   $("matrix").classList.toggle("show-ids", !!state.ids);
