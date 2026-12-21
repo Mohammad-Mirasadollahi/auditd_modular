@@ -12,7 +12,7 @@
   --c0: #ffffff; --c1: #dbe7fb; --c2: #a9c6f5; --c3: #6d9eea; --c4: #2f6fd6; --c4ink: #ffffff;
   --plan: #d99a1e; --plan-bg: #fdf3dd; --siem: #7c5cc4; --ok: #1f7a4d; --ok-bg: #e2f4ea; --warn: #9a5b00; --warn-bg: #fdf0d8;
   --focus: #2f6fd6; --shadow: 0 10px 30px rgba(20, 30, 50, .18);
-  --cline: #c9ced6; --bar: #9aa1ab; --bar-open: #5f6670;
+  --cline: #555555; --bar: #b3b3b3; --bar-open: #5a5a5a; --colbg: #e2e2e2; --tink: #2b4f8e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -20,7 +20,7 @@
     --c0: #1a1e25; --c1: #1d3050; --c2: #24477a; --c3: #2f62ad; --c4: #4a86e8; --c4ink: #0b1220;
     --plan: #e0a93a; --plan-bg: #3a2f17; --siem: #a68cf0; --ok: #5fd39a; --ok-bg: #173527; --warn: #f0b75a; --warn-bg: #3a2c14;
     --focus: #7fb0ff; --shadow: 0 10px 30px rgba(0, 0, 0, .5);
-    --cline: #3a414c; --bar: #4b525d; --bar-open: #7a828e;
+    --cline: #59616c; --bar: #4b525d; --bar-open: #8a929e; --colbg: #20252d; --tink: #a9c4f0;
   }
 }
 * { box-sizing: border-box; }
@@ -55,39 +55,43 @@ label.tg { display: inline-flex; gap: 6px; align-items: center; color: var(--mut
   border: 1px solid var(--line); }
 main { padding: 12px 24px 40px; }
 /* the matrix, laid out like the ATT&CK matrix (attack.mitre.org): a column per tactic, a technique's sub-techniques
-   in a column to its right, opened and closed with the bar between them */
-.matrix { display: flex; align-items: flex-start; overflow-x: auto; background: var(--panel); border: 1px solid var(--line);
-  padding: 0 6px 10px; }
-.col { flex: 0 0 auto; padding: 0 4px; }
-.col h2 { margin: 0 0 4px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2;
-  background: var(--panel); }
-.col h2 small { display: block; font-size: 12px; font-weight: 400; color: var(--ink); padding: 2px 0 5px;
-  border-bottom: 1px solid var(--ink); }
-.trow { display: flex; align-items: stretch; margin-top: 3px; }
-.cell { display: flex; align-items: center; gap: 4px; width: 162px; text-align: left; font: inherit; font-size: 12.5px;
-  line-height: 1.22; color: var(--ink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
-  padding: 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
-.trow.has-subs > .cell { width: 150px; }
-.cell .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.cell .cnt { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+   in a column to its right, the technique centred beside them and the bar between them to open and close them */
+.matrix { display: flex; align-items: stretch; overflow-x: auto; background: var(--panel); border: 1px solid var(--line);
+  font-family: Roboto, "Helvetica Neue", Arial, system-ui, sans-serif; }
+.col { flex: 0 0 auto; padding: 0 4px 10px; }
+.col:nth-child(odd) { background: var(--colbg); }
+.col h2 { margin: 0 0 6px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2; }
+.col h2 small { display: block; font-size: 12.5px; font-weight: 400; color: var(--ink); padding: 2px 0 4px; }
+.trow { display: flex; align-items: center; margin-bottom: 6px; }
+.cell { display: flex; align-items: center; gap: 4px; width: 130px; text-align: left; font: inherit; font-size: 13px;
+  line-height: 1.1; color: var(--tink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
+  padding: 3px 3px 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
+.trow > .cell { width: 132px; }
+.cell .name { flex: 1; min-width: 0; }
+.cell .cnt { color: var(--tink); font-size: 10px; white-space: nowrap; }
 .cell .tid { display: none; color: var(--muted); font-size: 10.5px; }
 .show-ids .cell .tid { display: block; }
-.cell .n { align-self: flex-start; font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 5px;
-  border-radius: 999px; background: rgba(255, 255, 255, .7); color: #1b1f24; }
-.cell:hover { outline: 1px solid var(--focus); z-index: 1; }
+.cell .n { align-self: flex-start; font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 4px;
+  border-radius: 999px; background: rgba(255, 255, 255, .75); color: #1b1f24; }
+.cell:hover { text-decoration: underline; }
 .cell:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
-.cell.l1 { background: var(--c1); } .cell.l2 { background: var(--c2); } .cell.l3 { background: var(--c3); }
+.cell.l1 { background: var(--c1); } .cell.l2 { background: var(--c2); } .cell.l3 { background: var(--c3); color: #0b1f3f; }
 .cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .cnt, .cell.l4 .tid { color: inherit; opacity: .85; }
 .cell.plan { box-shadow: inset 4px 0 0 var(--plan); }
 .cell.siem:not(.l1):not(.l2):not(.l3):not(.l4) { border-style: dashed; border-color: var(--siem); }
 .cell.dim { opacity: .28; }
 .cell.sel { outline: 2px solid var(--focus); z-index: 2; }
-.sidebar { flex: 0 0 12px; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar); color: #fff;
-  font-size: 10px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+/* the technique and its sub-techniques: the bar is as tall as the column of sub-techniques */
+.trow.has-subs { align-items: center; }
+.trow.has-subs.open { align-items: stretch; }
+.trow.has-subs.open > .cell { align-self: center; }
+.sidebar { flex: 0 0 9px; align-self: stretch; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar);
+  display: flex; align-items: center; justify-content: center; min-height: 28px; }
+.sidebar::before { content: ""; width: 3px; height: 8px; border-left: 1px solid #fff; border-right: 1px solid #fff; opacity: .9; }
 .sidebar:hover, .sidebar.open { background: var(--bar-open); }
 .sidebar:focus-visible { outline: 2px solid var(--focus); }
 .subs { display: flex; flex-direction: column; }
-.subs .cell { width: 196px; border-top-width: 0; }
+.subs .cell { width: auto; min-width: 150px; white-space: nowrap; border-top-width: 0; }
 .subs .cell:first-child { border-top-width: 1px; }
 /* detections tab */
 table.dets { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -146,7 +150,7 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
     <button role="tab" id="tab-dets" aria-selected="false">Detections</button>
   </div>
   <input type="search" id="q" placeholder="Search: T1059, DET-091, sudo, cron…" aria-label="Search">
-  <label class="tg" data-for="matrix"><input type="checkbox" id="subs"> Sub-techniques</label>
+  <label class="tg" data-for="matrix"><input type="checkbox" id="subs" checked> Sub-techniques</label>
   <label class="tg" data-for="matrix"><input type="checkbox" id="only"> Only covered</label>
   <label class="tg" data-for="matrix"><input type="checkbox" id="plan" checked> Planned</label>
   <div class="links" id="links"></div>
@@ -227,7 +231,7 @@ $("foot").innerHTML = 'MITRE ATT&amp;CK® data from <a href="' + esc(DATA.attack
   '<a href="https://attack.mitre.org/resources/legal-and-branding/terms-of-use/">terms of use</a>.';
 
 // matrix
-const state = {subs: false, only: false, plan: true, q: "", open: new Set(), sel: null};
+const state = {subs: true, only: false, plan: true, q: "", open: new Set(), sel: null};
 function matches(t) {
   const q = state.q;
   if (!q) return true;
@@ -258,8 +262,8 @@ function techRow(t) {
   if (!subs.length) return `<div class="trow">${cellHtml(t, false)}</div>`;
   const open = state.subs || state.open.has(t);
   const shown = subs.filter((s) => !state.only || direct[s] || (state.plan && planBy[s]) || siemBy[s]);
-  return `<div class="trow has-subs">${cellHtml(t, false)}<button class="sidebar${open ? " open" : ""}" data-tog="${t}" ` +
-    `aria-expanded="${open}" title="${open ? "Hide" : "Show"} the ${subs.length} sub-techniques of ${t}">${open ? "◂" : "▸"}</button>` +
+  return `<div class="trow has-subs${open && shown.length ? " open" : ""}">${cellHtml(t, false)}<button class="sidebar${open ? " open" : ""}" data-tog="${t}" ` +
+    `aria-expanded="${open}" title="${open ? "Hide" : "Show"} the ${subs.length} sub-techniques of ${t}"></button>` +
     (open && shown.length ? `<div class="subs">${shown.map((s) => cellHtml(s, true)).join("")}</div>` : "") + "</div>";
 }
 function drawMatrix() {
