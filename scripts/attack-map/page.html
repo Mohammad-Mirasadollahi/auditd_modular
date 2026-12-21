@@ -82,15 +82,20 @@ main { padding: 12px 24px 40px; }
 .cell.dim { opacity: .28; }
 .cell.sel { outline: 2px solid var(--focus); z-index: 2; }
 /* the technique and its sub-techniques: the bar is as tall as the column of sub-techniques */
-.trow.has-subs { align-items: center; }
-.trow.has-subs.open { align-items: stretch; }
-.trow.has-subs.open > .cell { align-self: center; }
+.trow.has-subs { align-items: stretch; }
+.trow.has-subs > .cell { align-self: center; }
+/* opening and closing slide: the column of sub-techniques grows from nothing to its own width and height (setOpen) */
+.subwrap { overflow: hidden; transition: width .3s ease, height .3s ease, opacity .25s ease; }
+.trow:not(.open) .subwrap { width: 0; height: 0; opacity: 0; }
+.sidebar::before { transition: transform .3s ease; }
+.trow:not(.open) .sidebar::before { transform: scaleY(.6); }
+@media (prefers-reduced-motion: reduce) { .subwrap, .sidebar::before { transition: none; } }
 .sidebar { flex: 0 0 9px; align-self: stretch; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar);
   display: flex; align-items: center; justify-content: center; min-height: 28px; }
 .sidebar::before { content: ""; width: 3px; height: 8px; border-left: 1px solid #fff; border-right: 1px solid #fff; opacity: .9; }
 .sidebar:hover, .sidebar.open { background: var(--bar-open); }
 .sidebar:focus-visible { outline: 2px solid var(--focus); }
-.subs { display: flex; flex-direction: column; }
+.subs { display: flex; flex-direction: column; width: max-content; }
 .subs .cell { width: auto; min-width: 150px; white-space: nowrap; border-top-width: 0; }
 .subs .cell:first-child { border-top-width: 1px; }
 /* detections tab */
@@ -260,12 +265,46 @@ const visibleSubs = (t) => (subsOf[t] || []).filter((s) => T[s].platforms.includ
 function techRow(t) {
   const subs = visibleSubs(t);
   if (!subs.length) return `<div class="trow">${cellHtml(t, false)}</div>`;
-  const open = state.subs || state.open.has(t);
+  const open = state.open.has(t);
   const shown = subs.filter((s) => !state.only || direct[s] || (state.plan && planBy[s]) || siemBy[s]);
-  return `<div class="trow has-subs${open && shown.length ? " open" : ""}">${cellHtml(t, false)}<button class="sidebar${open ? " open" : ""}" data-tog="${t}" ` +
-    `aria-expanded="${open}" title="${open ? "Hide" : "Show"} the ${subs.length} sub-techniques of ${t}"></button>` +
-    (open && shown.length ? `<div class="subs">${shown.map((s) => cellHtml(s, true)).join("")}</div>` : "") + "</div>";
+  // the sub-techniques are always there, folded away when closed, so that opening and closing can slide
+  return `<div class="trow has-subs${open && shown.length ? " open" : ""}" data-row="${t}">${cellHtml(t, false)}` +
+    `<button class="sidebar${open ? " open" : ""}" data-tog="${t}" aria-expanded="${open}" ` +
+    `title="${open ? "Hide" : "Show"} the ${subs.length} sub-techniques of ${t}"></button>` +
+    (shown.length ? `<div class="subwrap"${open ? "" : " inert"}><div class="subs">${shown.map((s) => cellHtml(s, true)).join("")}</div></div>` : "") +
+    "</div>";
 }
+/** open or close one technique in place (no redraw), so that the change slides */
+function setOpen(t, open) {
+  open ? state.open.add(t) : state.open.delete(t);
+  const slide = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // a technique of several tactics has a row in each
+  for (const row of document.querySelectorAll(`.trow[data-row="${t}"]`)) {
+    const wrap = row.querySelector(".subwrap"), bar = row.querySelector(".sidebar");
+    bar.classList.toggle("open", open);
+    bar.setAttribute("aria-expanded", open);
+    bar.title = `${open ? "Hide" : "Show"} the ${visibleSubs(t).length} sub-techniques of ${t}`;
+    if (!wrap) continue;
+    wrap.inert = !open;
+    if (row.classList.contains("open") === open) continue;
+    const inner = wrap.firstElementChild;
+    if (slide) {
+      // from the size it has now to the size it will have, in pixels, then back to its own size
+      const from = [wrap.offsetWidth, wrap.offsetHeight];
+      const to = open ? [inner.offsetWidth, inner.offsetHeight] : [0, 0];
+      wrap.style.width = from[0] + "px"; wrap.style.height = from[1] + "px";
+      row.classList.toggle("open", open);
+      wrap.offsetWidth; // apply the start size before the end size
+      wrap.style.width = to[0] + "px"; wrap.style.height = to[1] + "px";
+      const done = (e) => { if (e && e.target !== wrap) return; wrap.style.width = wrap.style.height = ""; wrap.removeEventListener("transitionend", done); };
+      wrap.addEventListener("transitionend", done);
+      setTimeout(done, 450);
+    } else {
+      row.classList.toggle("open", open);
+    }
+  }
+}
+const parents = () => Object.keys(T).filter((t) => !t.includes(".") && visibleSubs(t).length);
 function drawMatrix() {
   const cols = [];
   for (const ta of DATA.attack.tactics) {
@@ -379,7 +418,7 @@ function closeDrawer() {
 // events
 document.addEventListener("click", (e) => {
   const tog = e.target.closest("[data-tog]");
-  if (tog) { e.stopPropagation(); const t = tog.dataset.tog; state.open.has(t) ? state.open.delete(t) : state.open.add(t); drawMatrix(); return; }
+  if (tog) { e.stopPropagation(); const t = tog.dataset.tog; setOpen(t, !state.open.has(t)); return; }
   const tEl = e.target.closest("[data-t]");
   if (tEl) { openTech(tEl.dataset.t); return; }
   const dEl = e.target.closest("[data-d]");
@@ -388,7 +427,8 @@ document.addEventListener("click", (e) => {
 $("scrim").onclick = closeDrawer; $("close").onclick = closeDrawer;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("open")) closeDrawer(); });
 $("q").addEventListener("input", (e) => { state.q = e.target.value.trim().toLowerCase(); drawMatrix(); drawDets(); });
-$("subs").onchange = (e) => { state.subs = e.target.checked; drawMatrix(); };
+$("subs").onchange = (e) => { state.subs = e.target.checked; for (const t of parents()) setOpen(t, state.subs); };
+if (state.subs) for (const t of parents()) state.open.add(t);
 $("only").onchange = (e) => { state.only = e.target.checked; drawMatrix(); };
 $("plan").onchange = (e) => { state.plan = e.target.checked; drawMatrix(); };
 function tab(which) {
