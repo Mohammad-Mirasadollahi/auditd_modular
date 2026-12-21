@@ -11,7 +11,7 @@ use it like Sysmon or Windows data. Fields that no data model has are left as th
 | :--- | :--- |
 | Sourcetype | `auditd_modular:json` |
 | Input | `/var/log/auditd-modular/audit.log` (and its rotated files), example in `default/inputs.conf` (disabled) |
-| Indexed field | `auditd_event_id` = `EVENT.EventID` (`auditd_event_id::1`) |
+| Indexed field | `auditd_event_id` = `EVENT.EventID` (`auditd_event_id=1`; `fields.conf` declares it indexed) |
 | Data models | Endpoint (Processes, Filesystem, Ports, Services), Network_Traffic, Network_Resolution (DNS), Change (Auditing, Account_Management, Network_Changes, Endpoint_Changes), Alerts |
 | Needs | the enricher (`deploy.sh --enrich`, part of `--all`): Laurel's own log has no `EVENT` and is not mapped |
 
@@ -76,7 +76,7 @@ Common to every event (when the event has the data):
 | `dest`, `dvc` | `host` (the Linux host); for 3 and 22 `dest` is the remote side (below) |
 | `vendor_product` | `auditd-modular` |
 | `mitre_technique_id` | `EVENT.MITRE{}` |
-| `user` | `EVENT.Process.User`, `SYSCALL.UID` (Laurel's name of the real uid), `EVENT.Terminal.User`, or the uid of a watcher record; for 130 the account that was changed |
+| `user` | `EVENT.Process.User`, `SYSCALL.UID` (Laurel's name of the real uid), `EVENT.Terminal.User`, or the uid of a watcher record; for 130 the account or group that was changed (`msg.acct`, else its uid or gid) |
 | `user_id` | `SYSCALL.uid`, or the watcher's `uid` |
 | `process_id`, `process_guid` | `EVENT.Process.ProcessId`/`SYSCALL.pid`; `EVENT.Process.ProcessGuid`/`SYSCALL.PID.EVENT_ID` (the `ID` of the process's exec event) |
 | `process_path`, `process_name`, `process_exec` | `EVENT.Process.Image`/`SYSCALL.exe` and its file name (watchers: `exe`, else `comm`) |
@@ -149,17 +149,21 @@ process, `amod_dns_owner` of a DNS query).
 - **Timestamp**: read from `ID` at a fixed place (`TIME_PREFIX`, `MAX_TIMESTAMP_LOOKAHEAD = 14`): no date search in the
   line.
 - **`auditd_event_id` is indexed**, from the first ~50 bytes of the line (the enricher writes `EVENT` right after
-  `ID`). Every event type selects its EventIDs from the index (`auditd_event_id::N`), so a data model search or its
+  `ID`). Every event type selects its EventIDs with `auditd_event_id=N` or `IN (...)`; `fields.conf` declares the field
+  `INDEXED = true`, so the value is looked up in the index and a data model search or its
   acceleration reads only the events of that model, not the whole sourcetype. Cost: one small term per event in the
   index. `| tstats count where sourcetype=auditd_modular:json by auditd_event_id` counts the events without reading
   them.
 - **`KV_MODE = json` only**: no `key=value` scan of the line (a command line such as `--effort=high` makes no field);
   `ANNOTATE_PUNCT = false` (the `punct` of a JSON line has no use).
-- **`[kv] maxchars = 65536`** (`default/limits.conf`): Splunk extracts JSON fields from the first 10 240 characters of an
-  event by default; about 8% of the lab's events are longer (long command lines), and their last records (`EXECVE`,
-  `CWD`, `PATH`) would have no fields. The setting is global (every sourcetype); lower it only if the events are short.
+- **`default/limits.conf`**: automatic JSON extraction reads only the start of an event, `[kv] maxchars` (default 10 240
+  characters) and `[spath] extraction_cutoff` (default 5 000 bytes, which the limits.conf spec says "applies both the
+  auto kv extraction and the spath command"). 18% of the lab's events are longer than 5 000 bytes and 8% longer than
+  10 240 (long command lines), and their last records (`EXECVE`, `CWD`, `PATH`) would have no fields: both are set to
+  65 536. `[kv] limit` (fields one auto kv extraction may make, default 100) is 200; lab events have up to 90 JSON
+  fields. These settings are global (every sourcetype of the search head); on Splunk Cloud they need an app review.
 - **The watcher regexes** start with a fixed text (`auditd-modular-dnswatch QUERY `, ...), so other events fail at once.
-- **The CIM fields are calculated fields** (`EVAL-`), computed only for the events and fields a search needs; none
+- **The CIM fields are calculated fields** (`EVAL-`); none
   needs a lookup.
 
 ## Limits
@@ -175,8 +179,8 @@ process, `amod_dns_owner` of a DNS query).
   is not recovered. `ADD_USER`, `DEL_USER` and `USER_MGMT` are mapped like `ADD_GROUP` (lab-observed) and are
   inferred: the lab has none.
 - `transport` is unknown for `connect` (tcp or udp) and for bind; `start_mode` of services is not recorded.
-- Lab-tested: the regexes on 132 438 lab events (`auditd_event_id` = `EVENT.EventID` on every line of the enricher's
-  log; every watcher record parsed). Not yet tested in a Splunk instance.
+- Checked offline: the regexes on 132 438 lab events (`auditd_event_id` = `EVENT.EventID` on every line of the
+  enricher's log; every watcher record parsed). Not yet tested in a Splunk instance.
 
 ## Sources
 
@@ -186,6 +190,9 @@ process, `amod_dns_owner` of a DNS query).
   [Network Resolution (DNS)](https://help.splunk.com/en/data-management/common-information-model/6.4/data-models/network-resolution-dns),
   [Change](https://help.splunk.com/en/data-management/common-information-model/6.4/data-models/change),
   [Alerts](https://help.splunk.com/en/data-management/common-information-model/6.4/data-models/alerts).
+- Splunk configuration (10.0 spec files): [props.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/props.conf), [transforms.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/transforms.conf), [fields.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/fields.conf), [limits.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/limits.conf), [eventtypes.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/eventtypes.conf), [tags.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/tags.conf), [app.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/app.conf), [default.meta.conf](https://help.splunk.com/en/splunk-enterprise/administer/admin-manual/10.0/configuration-file-reference/10.0.10-configuration-file-reference/default.meta.conf).
+- Search time: [the sequence of search-time operations](https://help.splunk.com/en/splunk-enterprise/manage-knowledge-objects/knowledge-management-manual/10.0/get-started-with-knowledge-objects/the-sequence-of-search-time-operations) (EXTRACT, automatic KV, aliases, calculated fields, lookups, event types, tags; each may use only the fields made before it), [calculated fields](https://help.splunk.com/en/splunk-enterprise/manage-knowledge-objects/knowledge-management-manual/10.0/calculated-fields) (processed in parallel, cannot be chained, replace a field of the same name even when null).
+- SPL 10.2 evaluation functions: [comparison and conditional](https://help.splunk.com/en/splunk-enterprise/search/spl-search-reference/10.2/evaluation-functions/comparison-and-conditional-functions) (`case` returns NULL when no condition is true; `in` only inside another function, quoted values), [text](https://help.splunk.com/en/splunk-enterprise/search/spl-search-reference/10.2/evaluation-functions/text-functions) (`replace` with `"\\1"`, `substr` from 1), [multivalue](https://help.splunk.com/en/splunk-enterprise/search/spl-search-reference/10.2/evaluation-functions/multivalue-eval-functions) (`mvindex` -1 = last, `mvcount` NULL for a missing field); [date and time format variables](https://help.splunk.com/en/splunk-enterprise/search/spl-search-reference/10.2/time-format-variables-and-modifiers/date-and-time-format-variables) (`%s`, `%3N`).
 - The events: [docs/event-ids.md](../../docs/event-ids.md) (EventIDs, `EVENT.Process`, `EVENT.Network`, the watcher
   records), [docs/network.md](../../docs/network.md).
 - DNS reply codes: [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) section 4.1.1.
