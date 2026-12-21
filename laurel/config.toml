@@ -46,6 +46,8 @@ exe-hash-size-limit = 10_000_000
 exe-hash-cache-entries = 2048
 # HIST*: exported history settings (HISTFILE=/dev/null, HISTSIZE=0...) — T1690 / DET-060. Source: Elastic "Shell
 # History Clearing via Environment Variables" (process.env_vars). Only exported variables reach child processes.
+# The same for other programs' history files (MYSQL_HISTFILE=/dev/null...): MySQL mysql-logging.html, psql app-psql.html,
+# Node.js repl.html, redis-cli docs, less(1), Python cmdline.html (sources in docs/detection-registry.md, DET-060).
 # GLIBC_TUNABLES: CVE-2023-4911 "Looney Tunables" (setuid programs, DET-068) — Qualys advisory
 #   https://blog.qualys.com/vulnerabilities-threat-research/2023/10/03/cve-2023-4911-looney-tunables-local-privilege-escalation-in-the-glibcs-ld-so
 # GCONV_PATH: CVE-2021-4034 "PwnKit" (pkexec) — https://seclists.org/oss-sec/2022/q1/80
@@ -55,7 +57,8 @@ execve-env = [
     "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
     "BASH_ENV", "ENV", "PROMPT_COMMAND",
     "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",
-    "HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE"
+    "HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE",
+    "MYSQL_HISTFILE", "PSQL_HISTORY", "NODE_REPL_HISTORY", "REDISCLI_HISTFILE", "LESSHISTFILE", "PYTHON_HISTORY"
 ]
 container = true
 systemd = true

@@ -48,6 +48,29 @@
 -a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.bash_history -k tactic_evasion_history
 -a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.zsh_history -k tactic_evasion_history
 -a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.zsh_history -k tactic_evasion_history
+# History files of other programs (same syscalls). The default names, each from the program's own documentation:
+#   Python .python_history https://docs.python.org/3/using/cmdline.html (PYTHON_HISTORY)
+#   MySQL .mysql_history https://dev.mysql.com/doc/refman/8.4/en/mysql-logging.html (MYSQL_HISTFILE)
+#   psql .psql_history https://www.postgresql.org/docs/current/app-psql.html (PSQL_HISTORY)
+#   Node.js .node_repl_history https://nodejs.org/api/repl.html (NODE_REPL_HISTORY)
+#   redis-cli .rediscli_history https://redis.io/docs/latest/develop/tools/cli/ (REDISCLI_HISTFILE)
+#   less .lesshst https://man7.org/linux/man-pages/man1/less.1.html (LESSHISTFILE; newer less uses
+#     ~/.local/state/lesshst first: "$XDG_STATE_HOME/lesshst" or "$HOME/.local/state/lesshst" ... or "$HOME/.lesshst")
+# fish's ~/.local/share/fish/fish_history (https://fishshell.com/docs/current/interactive.html) and less's
+# ~/.local/state/lesshst are generated per host (module 32): their directories may not exist.
+# Lab (Python 3.14, less 668): both write the file in place when they save, which these rules do not record.
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.python_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.python_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.mysql_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.mysql_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.psql_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.psql_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.node_repl_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.node_repl_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.rediscli_history -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.rediscli_history -k tactic_evasion_history
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=/root/.lesshst -k tactic_evasion_history
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate,truncate64 -F path=/root/.lesshst -k tactic_evasion_history
 
 # DET-061 doas configuration — T1548.003 https://attack.mitre.org/techniques/T1548/003/
 # doas.conf(5) https://manpages.debian.org/bookworm/opendoas/doas.conf.5.en.html

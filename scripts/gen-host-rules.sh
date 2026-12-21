@@ -201,7 +201,7 @@ if [ -d /var/lib/auditd-modular ]; then w /var/lib/auditd-modular/integrity.base
 echo; echo "# Per-user files: accounts with a login shell and an existing home (root is in modules 26/30/31)."
 echo "# DET-043 shell rc — T1546.004; DET-044 SSH — T1098.004; DET-033 user units — T1543.002;"
 echo "# DET-039 autostart — T1547.013; DET-048 user D-Bus services; DET-046 user site-packages — T1546.018;"
-echo "# DET-060 shell history tampering — T1070.003 / T1690. Sources as in modules 26 and 31 and above:"
+echo "# DET-060 shell and program history tampering — T1070.003 / T1690. Sources as in modules 26 and 31 and above:"
 src "bash(1) https://man7.org/linux/man-pages/man1/bash.1.html ; sshd_config(5) https://man7.org/linux/man-pages/man5/sshd_config.5.html"
 src "T1546.004 https://attack.mitre.org/techniques/T1546/004/ ; T1070.003 https://attack.mitre.org/techniques/T1070/003/"
 uid_min=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null); uid_min=${uid_min:-1000}
@@ -219,8 +219,12 @@ while IFS=: read -r user home; do
   wp "$home/.config/autostart" tactic_persistence_autostart
   wp "$home/.local/share/dbus-1/services" tactic_persistence_dbus
   for p in "$home"/.local/lib/python3*/site-packages; do [ -d "$p" ] && w "$p/" tactic_persistence_python; done
-  hist "$home/.bash_history"; hist "$home/.zsh_history"
+  for f in .bash_history .zsh_history .python_history .mysql_history .psql_history .node_repl_history \
+           .rediscli_history .lesshst .local/state/lesshst .local/share/fish/fish_history; do hist "$home/$f"; done
 done
+echo "# DET-060 root's fish and less histories (module 26 has root's other history files; these directories may not exist)"
+hist /root/.local/share/fish/fish_history
+hist /root/.local/state/lesshst
 return 0
 }
 
