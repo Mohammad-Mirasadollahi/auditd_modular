@@ -62,7 +62,11 @@ main { padding: 12px 24px 40px; }
 .col:nth-child(odd) { background: var(--colbg); }
 .col h2 { margin: 0 0 6px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2; }
 .col h2 small { display: block; font-size: 12.5px; font-weight: 400; color: var(--ink); padding: 2px 0 4px; }
-.trow { display: flex; align-items: center; margin-bottom: 6px; }
+.trow { display: flex; align-items: center; margin: 0 0 6px; transition: margin .3s ease; }
+/* an open technique and its sub-techniques form a group: more room above and below it (the margins of two groups
+   side by side collapse into one 14 px gap) */
+.trow.open { margin: 14px 0; }
+.col h2 + .trow.open { margin-top: 0; }
 .cell { display: flex; align-items: center; gap: 4px; width: 130px; text-align: left; font: inherit; font-size: 13px;
   line-height: 1.1; color: var(--tink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
   padding: 3px 3px 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
@@ -89,7 +93,7 @@ main { padding: 12px 24px 40px; }
 .trow:not(.open) .subwrap { width: 0; height: 0; opacity: 0; }
 .sidebar::before { transition: transform .3s ease; }
 .trow:not(.open) .sidebar::before { transform: scaleY(.6); }
-@media (prefers-reduced-motion: reduce) { .subwrap, .sidebar::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .trow, .subwrap, .sidebar::before { transition: none; } }
 .sidebar { flex: 0 0 9px; align-self: stretch; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar);
   display: flex; align-items: center; justify-content: center; min-height: 28px; }
 .sidebar::before { content: ""; width: 3px; height: 8px; border-left: 1px solid #fff; border-right: 1px solid #fff; opacity: .9; }
