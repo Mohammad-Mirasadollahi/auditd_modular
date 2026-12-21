@@ -52,7 +52,9 @@
 #   --ima            the IMA policy ima/ima-policy as /etc/ima/ima-policy (loaded at boot by systemd, and now when no
 #                    IMA policy is loaded yet): the kernel hashes every kernel module loaded from a file, and EventID 6
 #                    carries that hash (docs/event-ids.md, "Kernel modules"). Never replaces another IMA policy.
-#   --tty-audit USERS  record what USERS type in interactive sessions (pam_tty_audit, from their next login): EventID
+#   --tty-audit USERS  record what USERS type in interactive sessions (pam_tty_audit, from their next login), and
+#                    each line of their bash as soon as Enter is pressed (shell watcher auditd-modular-shellwatch,
+#                    service of the same name; the kernel writes a shell's input only when it exits): EventID
 #                    134 with the lines, and DET-095/DET-096 for commands kept out of the shell history or history
 #                    cleared (a space before the command, unset HISTFILE, set +o history, history -c...;
 #                    docs/event-ids.md "Terminal input"). USERS: user names or patterns, comma-separated ("root",

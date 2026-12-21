@@ -1,0 +1,38 @@
+[Unit]
+Description=Auditd-Modular shell watcher: every line typed into an interactive bash, as soon as Enter is pressed (EventID 134)
+Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/event-ids.md
+After=auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+# USERS: the users whose lines are recorded (pam_tty_audit patterns, comma-separated), written by deploy.sh --tty-audit
+EnvironmentFile=/etc/auditd-modular/shellwatch.conf
+ExecStart=/usr/local/sbin/auditd-modular-shellwatch --users ${USERS}
+Restart=always
+RestartSec=1
+# root: tracefs (/sys/kernel/tracing, mode 0700 root) is where the return probe on bash's readline() is defined and
+# read; no other capability is needed for that. CAP_SYS_PTRACE: /proc/PID/exe of other users' shells.
+# CAP_AUDIT_WRITE: the USER record.
+User=root
+AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/kernel/tracing
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictRealtime=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

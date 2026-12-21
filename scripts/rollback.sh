@@ -68,6 +68,14 @@ if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ]; then
   systemctl daemon-reload
   echo "DNS watcher removed"
 fi
+if [ -f /etc/systemd/system/auditd-modular-shellwatch.service ]; then
+  # its probe and trace buffer are removed when it stops
+  systemctl disable --now auditd-modular-shellwatch.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-shellwatch.service /usr/local/sbin/auditd-modular-shellwatch \
+     /etc/auditd-modular/shellwatch.conf "$BACKUP/" 2>/dev/null || true
+  systemctl daemon-reload
+  echo "shell watcher removed"
+fi
 if [ -f /usr/share/pam-configs/auditd-modular-tty ]; then
   # deploy --tty-audit: sessions that are open keep TTY auditing until they end
   DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove auditd-modular-tty || true

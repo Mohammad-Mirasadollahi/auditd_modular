@@ -31,4 +31,5 @@ bins_ready() {  # the Rust binaries exist and match their sources; builds them i
   echo "ERROR: no binaries in rust/target/release and no cargo: build them on a build host (sh scripts/build.sh)" >&2
   return 1
 }
-if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_DNS" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_CFG" -eq 1 ]; then bins_ready; fi
+if [ "$DO_ENRICH" -eq 1 ] || [ "$DO_CAP" -eq 1 ] || [ "$DO_PW" -eq 1 ] || [ "$DO_DNS" -eq 1 ] || [ "$DO_NET" -eq 1 ] || [ "$DO_CFG" -eq 1 ] \
+   || { [ -n "$TTY_USERS" ] && [ "$TTY_USERS" != off ]; }; then bins_ready; fi
