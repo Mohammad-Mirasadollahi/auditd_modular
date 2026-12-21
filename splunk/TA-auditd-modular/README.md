@@ -57,18 +57,22 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | 130 | AccountChange | Change (Account_Management) | `change` `account` | all |
 | 133 | FirewallConfigChange | Change (Network_Changes) | `change` `network` | all |
 | 6, 115, 120, 121 | DriverLoad, MountChange, KernelModuleUnload, KernelImageLoad | Change (Endpoint_Changes) | `change` `endpoint` | all |
+| 132 | UserAuthentication | Authentication | `authentication` | every `USER_AUTH`, `USER_LOGIN` with `res=success` |
+| 150-152 | SocketShell, HiddenProcess, KernelHelperChange | Alerts | `alert` | all |
 | 140-143 | IntegrityCheck, CapacityWarning, ProcessWatchStatus, EnricherStatus | Alerts | `alert` | level `ALERT` or `WARN` |
 
 Not in any data model, searchable as they are (by `auditd_event_id`, `EVENT.*` and the JSON fields; the common
 process and user fields below are still set): 0 Other, 5 ProcessTerminate, 8 ProcessInjection, 10 ProcessAccess, 18
 PipeConnected, 25 ProcessTampering, 110 ProcessFork, 111 PrivilegeChange, 112 ProcessSignal, 113 ProcessNameChange,
-114 NamespaceChange, 116 ExploitPrimitive, 122 BpfProgram, 123 SocketFilterAttach, 124 IoUringSetup, 126
-RawSocketCreate, 131 ProcessCrash, 134 TerminalInput, and the `INFO` messages of 140-143. Why:
+109
+LocalSocketConnect, 114 NamespaceChange, 116 ExploitPrimitive, 122 BpfProgram, 123 SocketFilterAttach, 124 IoUringSetup, 126
+RawSocketCreate, 129 SystemTimeChange, 131 ProcessCrash, 134 TerminalInput, 136 InterfacePromiscuous, and the `INFO` messages of 140-143. Why:
 - 5, 110: the CIM says the Processes dataset is for the launch of processes, not for a running one or its end, and a
   fork runs no new program (the program is the parent's). 8, 10, 25, 111-114, 116: one process acting on another or
   on itself; no dataset describes it (Sysmon's 8, 10 and 25 are not in a data model either).
 - 18: a FIFO opened by a reader or a writer, no change to the file system.
 - 122-124, 126, 131, 134: no data model for eBPF, io_uring, raw sockets, crashes or terminal input.
+- 109: a Unix socket has no network address. 129, 136: no dataset names the clock or an interface's mode.
 - Failed calls (`SYSCALL.success=no`) of 1, the file events and 125: nothing was created, changed or bound, and a
   failed `execve` still has the caller's program in `SYSCALL.exe`. They stay searchable as their EventID.
 
@@ -141,6 +145,15 @@ account changed, `src_user` = the login user who changed it), `command` = the co
 | 121 | `kernel` | `kernel` | `kernel` | `modified` |
 | 115 | `filesystem` | `mount` | the mount point (`PATH`) | `created` (mount), `deleted` (umount), `modified` (move_mount) |
 
+Authentication (132): `action` = `success` or `failure` (`msg.res`), `app` = the program (`sshd`, `su`, ...), `user` =
+the account tried, `src` = the peer address, or the host for a local attempt (then `src_user` = the login user who
+made it), `dest` = host. A password login over SSH that succeeds gives two events, a `USER_AUTH` and a `USER_LOGIN`; a login
+with a key may give the second only. Field names and values: Splunk's
+[Authentication model](https://github.com/splunk/pytest-splunk-addon/blob/main/pytest_splunk_addon/data_models/Authentication.json).
+
+Alerts (150-152): `severity=high`, `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
+command line of the process for an audit event.
+
 Alerts (140-143, `ALERT` and `WARN` only): `app=auditd-modular`, `severity` (`critical` for the integrity check's
 `ALERT`, `high` for other `ALERT`s, `medium` for `WARN`), `type` (`alarm`, `warning`), `signature` (the program and the
 reason, e.g. `auditd-modular-capacity over_ceiling`), `signature_id` (the EventID), `description` (the whole text),
@@ -201,8 +214,8 @@ whether one of these changed, and update the add-on in the same change:
 | Change in the project | Update in the add-on |
 | :--- | :--- |
 | An EventID added, removed or renumbered (`rust/tables.json`, [docs/event-ids.md](../../docs/event-ids.md)) | An event type in `default/eventtypes.conf` (and its tags), or the list of unmapped EventIDs under [Mapping](#mapping), with its reason |
-| A field of `EVENT` (`Process`, `Network`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
-| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| A field of `EVENT` (`Process`, `Network`, `Burst`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
+| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
 | The log's path, rotation or first keys (`ID`, then `EVENT`) | `default/inputs.conf`, the index-time settings of `default/props.conf`, `default/transforms.conf` |
 
 Then run `python3 -I tests/splunk/check.py`: it fails when an EventID of `rust/tables.json` is neither in an event

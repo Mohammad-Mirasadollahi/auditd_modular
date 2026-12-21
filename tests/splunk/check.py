@@ -291,6 +291,8 @@ class App:
             if in_f:
                 vals = [x.strip().strip('"') for x in in_v.split(',')]
                 if not any(has(in_f, x) for x in vals): return False
+            elif grp and '=' in grp:
+                if not any(has(*w.split('=', 1)) for w in grp.split(' OR ')): return False
             elif grp:
                 words = [w for w in grp.split(' OR ')]
                 low = f['_raw'][0]
@@ -311,6 +313,8 @@ REQ = {
     'auditd_modular_change_account': 'action status change_type object_category object user src_user dest command',
     'auditd_modular_change_network': 'action status change_type object_category object user dest command',
     'auditd_modular_change_endpoint': 'action status change_type object_category user dest command',
+    'auditd_modular_authentication': 'action app dest src user',
+    'auditd_modular_host_alert': 'severity type app dest id signature signature_id description',
     'auditd_modular_alert': 'severity type app dest id signature signature_id description',
 }
 CHANGE_ACTIONS = {'acl_modified', 'cleared', 'created', 'deleted', 'modified', 'stopped', 'lockout', 'read', 'logoff',
@@ -323,13 +327,17 @@ ALLOWED = {  # CIM 6.4 prescribed values
     'auditd_modular_service': {'status': {'critical', 'started', 'stopped', 'warning'}},
     'auditd_modular_alert': {'severity': {'critical', 'high', 'medium', 'low', 'informational', 'unknown'},
                              'type': {'alarm', 'alert', 'event', 'task', 'warning', 'unknown'}},
+    'auditd_modular_host_alert': {'severity': {'high'}, 'type': {'alert'}},
+    'auditd_modular_authentication': {'action': {'success', 'failure', 'pending', 'error'}},
     'auditd_modular_change_audit': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
     'auditd_modular_change_account': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
     'auditd_modular_change_network': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
     'auditd_modular_change_endpoint': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
 }
 WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular-connwatch ACCEPT', 'amod_conn_raddr'),
-            ('auditd-modular-procwatch KILLED', 'amod_signal'))
+            ('auditd-modular-procwatch KILLED', 'amod_signal'), ('auditd-modular-hostwatch ', 'amod_host_finding'),
+            ('auditd-modular-hostwatch SOCKET_SHELL', 'amod_pid'), ('auditd-modular-hostwatch HIDDEN_PROCESS', 'amod_pid'),
+            ('auditd-modular-hostwatch MEMORY_OPEN', 'amod_target_pid'))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
