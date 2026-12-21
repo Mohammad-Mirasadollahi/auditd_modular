@@ -48,7 +48,7 @@ files() {
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
            /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml /etc/ima/ima-policy \
            /usr/local/sbin/auditd-modular-integrity /etc/systemd/system/auditd-modular-integrity.service \
-           /etc/systemd/system/auditd-modular-integrity.timer; do [ -f "$f" ] && echo "$f"; done
+           /etc/systemd/system/auditd-modular-integrity.timer /usr/local/sbin/auditd-modular-version; do [ -f "$f" ] && echo "$f"; done
   for b in auditd auditctl augenrules laurel; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && readlink -f "$p"; done
 }
 

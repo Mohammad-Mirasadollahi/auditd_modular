@@ -194,6 +194,7 @@ name (`/etc/auditd-modular/laurel-roles.conf`, merged into Laurel's config), so 
 ### 6. Verify
 
 ```sh
+auditd-modular-version                           # versions: Auditd-Modular, each binary and service, auditd, Laurel, kernel, OS
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
@@ -343,6 +344,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
+| `scripts/version.sh` | Versions of everything, installed by `deploy.sh` as `auditd-modular-version`: the deployed Auditd-Modular version (commit, date, options, from `/var/lib/auditd-modular/deployed`), each binary (read from the file, never run) and its service, the rule files and loaded rules, auditd and its package, kernel audit status, Laurel, kernel, OS, systemd. The binaries also answer `--version` |
 | `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher, the capacity monitor and the process watcher |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |

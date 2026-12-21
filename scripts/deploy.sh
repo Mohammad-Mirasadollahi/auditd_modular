@@ -62,6 +62,7 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+DEPLOY_ARGS="$*"
 DO_CFG=0; OTHER=0; DO_IMA=0
 APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0
 while [ $# -gt 0 ]; do
@@ -126,4 +127,6 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 . "$REPO/scripts/deploy/laurel_log.sh"
 . "$REPO/scripts/deploy/network.sh"
 . "$REPO/scripts/deploy/ima.sh"
+. "$REPO/scripts/deploy/record.sh"
 . "$REPO/scripts/deploy/load.sh"
+record_deploy

@@ -115,6 +115,13 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 
 `sh scripts/health.sh` checks `lost`, backlog, the processes and Laurel's output.
 
+`auditd-modular-version` (installed by every `deploy.sh --apply`; `sh scripts/version.sh` from a copy of the repository)
+prints the version of each part: the Auditd-Modular version, git commit, date and options of the last deploy
+(`/var/lib/auditd-modular/deployed`), the version of each installed binary and the state of its service, the rule files
+and the number of loaded rules, auditd (and its package), the kernel audit status, Laurel, the kernel, the OS and
+systemd. It changes nothing and runs no binary of this project: their version is read from the file (each one carries
+the text `auditd-modular-version=X;`). Each binary also answers `--version` (or `-V`) and exits at once.
+
 Load test (per module, with a backlog guard): `python3 tests/perf/stress.py --noauid`. Results and capacity of the
 lab host: [performance.md](performance.md).
 

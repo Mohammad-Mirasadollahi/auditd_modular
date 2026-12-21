@@ -91,6 +91,7 @@ for m in $MODULES; do
   [ -f "$f" ] && mv "$f" "$BACKUP/" && echo "moved $f"
 done
 mv /usr/local/sbin/auditd-modular-skip-rules "$BACKUP/" 2>/dev/null || true  # 02-skip-unwatched.rules generator
+mv /usr/local/sbin/auditd-modular-version /var/lib/auditd-modular/deployed "$BACKUP/" 2>/dev/null || true  # version command, deploy record
 
 if [ "$enabled" = "2" ]; then
   echo "Rules are locked (enabled 2): reboot the server to apply. Backup: $BACKUP"

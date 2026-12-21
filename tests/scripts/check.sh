@@ -82,6 +82,18 @@ n=$(cat tests/acceptance/cases/*.sh | grep -c '^t[0-9]*()')
 grep -q "seq 1 $n)" README.md; res $? "README runs all $n acceptance tests (seq 1 $n)"
 grep -q '^\[ "$FAIL" -eq 0 \]' tests/acceptance/run.sh; res $? "run.sh exits non-zero when a test failed"
 
+echo "== version command"
+run 0 "Auditd-Modular" "version.sh: prints the versions, status 0" sh scripts/version.sh
+run 2 "unknown option" "version.sh: unknown option refused" sh scripts/version.sh --bogus
+run 0 "Usage:" "version.sh --help" sh scripts/version.sh --help
+for b in enrich procwatch dnswatch capacity net-filter; do
+  f=rust/target/release/auditd-modular-$b
+  [ -x "$f" ] || continue
+  # -V must print and exit before the program opens anything; timeout ends a daemon that would start instead
+  run 0 "auditd-modular-$b " "auditd-modular-$b -V prints its version and exits" timeout 5 "$f" -V
+  grep -aq 'auditd-modular-version=[0-9][^;]*;' "$f"; res $? "auditd-modular-$b carries its version text"
+done
+
 echo "== ATT&CK coverage map"
 run 0 "up to date" "docs/attack and docs/attack-coverage.md match the registry (gen-attack-map.py --check)" \
   python3 -I scripts/gen-attack-map.py --check
