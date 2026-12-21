@@ -94,6 +94,8 @@ fields), which this is not. JSON has no comments.
 
 ```toml
 version = 1                  # required; files of another version are refused
+revision = "2026-12-21 web"  # optional: your own label for this version of the file (1-100 characters, one line),
+                             # written in the load record (section 9) so the log shows which file was in use
 mode = "drop"                # "drop" (default) or "test" (mark, do not drop; see section 9)
 
 [[exclude]]
@@ -246,8 +248,13 @@ again before dropping (both, so a future code path cannot skip the check):
   alert on a sudden rise, or on a rule that drops most events.
 - **Messages** (EventID 143, `USER` record, also in the journal); free text comes last and its `=` characters are
   written as `:`:
-  - `INFO config_loaded rules=N mode=drop|test watches=N file=PATH` at start and after each reload (the watches are
-    kernel rules: deploy loads them, the enricher only counts them);
+  - `INFO started version=X deployed=X commit=GIT config=PATH` when the enricher starts: its own version, the version
+    and git commit of the last `deploy.sh --apply` (`/etc/auditd-modular/deployed`, `unknown` without one) and the
+    config file it reads;
+  - `INFO config_loaded rules=N mode=drop|test watches=N file=PATH sha256=HEX modified=TIME [revision="TEXT"]` at start
+    and after each reload (the watches are kernel rules: deploy loads them, the enricher only counts them). `sha256` is
+    the file's SHA-256 as `sha256sum` prints it, `modified` its modification time, `revision` the file's own label (if
+    it has one): after an edit or an update the log shows which file and which version were in use from when;
   - `ALERT config_invalid file=PATH kept=TEXT error=TEXT` (the file is refused; `kept` says which rules stay in use;
     see section 10);
   - `WARN config_warning file=PATH text=TEXT` for each warning of section 11.

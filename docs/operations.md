@@ -117,10 +117,17 @@ sh tests/acceptance/run.sh 10 11 12 13 14   # module 20
 
 `auditd-modular-version` (installed by every `deploy.sh --apply`; `sh scripts/version.sh` from a copy of the repository)
 prints the version of each part: the Auditd-Modular version, git commit, date and options of the last deploy
-(`/var/lib/auditd-modular/deployed`), the version of each installed binary and the state of its service, the rule files
+(`/etc/auditd-modular/deployed`), the version of each installed binary and the state of its service, the rule files
 and the number of loaded rules, auditd (and its package), the kernel audit status, Laurel, the kernel, the OS and
 systemd. It changes nothing and runs no binary of this project: their version is read from the file (each one carries
 the text `auditd-modular-version=X;`). Each binary also answers `--version` (or `-V`) and exits at once.
+
+The log says the same from the moment each part starts, so after an update or a config change the SIEM shows which
+version was in use when: every daemon writes its version in its start record (`auditd-modular-enrich INFO started
+version=X deployed=X commit=GIT config=PATH`, EventID 143; `auditd-modular-procwatch INFO started version=X` and the DNS
+watcher's, 142; `auditd-modular-capacity INFO started version=X`, 141), and the enricher writes, at start and after
+each reload, the config file's SHA-256, time and `revision` label (`INFO config_loaded ... sha256=HEX modified=TIME
+revision="TEXT"`, [config.md](config.md#9-modes-counters-and-alerts)).
 
 Load test (per module, with a backlog guard): `python3 tests/perf/stress.py --noauid`. Results and capacity of the
 lab host: [performance.md](performance.md).
