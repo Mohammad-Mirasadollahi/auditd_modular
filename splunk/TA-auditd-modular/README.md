@@ -192,6 +192,24 @@ process, `amod_dns_owner` of a DNS query).
   can still differ where the documentation is silent (JSON `null` values and repeated keys, a regex group that matches
   nothing).
 
+## Keeping the add-on in step with the project
+
+The add-on reads what the enricher writes, so a change to that output can break it without an error: a field the
+CIM fields use is renamed, an event type no longer finds its events. With every change to the project, check
+whether one of these changed, and update the add-on in the same change:
+
+| Change in the project | Update in the add-on |
+| :--- | :--- |
+| An EventID added, removed or renumbered (`rust/tables.json`, [docs/event-ids.md](../../docs/event-ids.md)) | An event type in `default/eventtypes.conf` (and its tags), or the list of unmapped EventIDs under [Mapping](#mapping), with its reason |
+| A field of `EVENT` (`Process`, `Network`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
+| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| The log's path, rotation or first keys (`ID`, then `EVENT`) | `default/inputs.conf`, the index-time settings of `default/props.conf`, `default/transforms.conf` |
+
+Then run `python3 -I tests/splunk/check.py`: it fails when an EventID of `rust/tables.json` is neither in an event
+type nor listed as unmapped, when the indexed EventID or a watcher record is not read, or when a CIM field gets a
+value the CIM does not list. Raise `version` in `default/app.conf` (`[launcher]` and `[id]`) for every change to the
+add-on, and build a new package with `sh scripts/package-splunk.sh`.
+
 ## Sources
 
 - CIM 6.4 data models (fields, prescribed values, tags):

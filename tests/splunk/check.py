@@ -7,7 +7,8 @@ run in parallel) with a subset of SPL eval as the SPL reference describes it (ca
 with a null predicate, an escape other than \\\\ or \\" in a string, or a boolean result are errors), the event types
 and the tags. It checks that auditd_event_id equals EVENT.EventID, that every watcher record is parsed, and that
 action, status, severity, type and message_type are values the CIM 6.4 data models list; it prints the share of
-events of each event type that have each CIM field.
+events of each event type that have each CIM field. It also fails when an EventID of rust/tables.json is neither
+selected by an event type nor listed in the add-on's README as not in any data model.
 
 Usage: python3 -I tests/splunk/check.py [LOG ...]     (default: /var/log/auditd-modular/audit.log*)
 Exit status 1 when a check fails.
@@ -330,6 +331,31 @@ ALLOWED = {  # CIM 6.4 prescribed values
 WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular-connwatch ACCEPT', 'amod_conn_raddr'),
             ('auditd-modular-procwatch KILLED', 'amod_signal'))
 
+def eventid_coverage(repo, app):
+    """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
+    README as not in any data model: a new or renumbered EventID fails here until the add-on is updated."""
+    import json
+    ids = {k for k in json.load(open(repo + '/rust/tables.json'))['event_names'] if k.isdigit()}
+    mapped = set()
+    for st in app.et.values():
+        q = st.get('search', '')
+        mapped |= set(re.findall(r'auditd_event_id=(\d+)', q))
+        for grp in re.findall(r'auditd_event_id IN \(([^)]*)\)', q):
+            mapped |= set(re.findall(r'\d+', grp))
+    readme = open(repo + '/splunk/TA-auditd-modular/README.md').read()
+    part = readme.split('Not in any data model', 1)[1].split('Why:', 1)[0]
+    unmapped = set(re.findall(r'(\d+)\s+[A-Z][A-Za-z]+', part))
+    fails = []
+    for i in sorted(ids - mapped - unmapped, key=int):
+        fails.append(f'EventID {i} is neither in an event type nor listed as unmapped in the add-on README')
+    for i in sorted(mapped - ids, key=int):
+        fails.append(f'event type selects EventID {i}, which rust/tables.json does not have')
+    for i in sorted(unmapped - ids, key=int):
+        fails.append(f'README lists EventID {i} as unmapped, which rust/tables.json does not have')
+    for i in sorted(mapped & unmapped, key=int):
+        fails.append(f'EventID {i} is both in an event type and listed as unmapped')
+    return len(ids), fails
+
 def main():
     repo = __import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__))))
     app = App(repo + '/splunk/TA-auditd-modular')
@@ -357,6 +383,9 @@ def main():
                     for v in f.get(k, []):
                         if v not in ok: fails[f'{et}: {k}={v} is not a CIM value'] += 1
     print(f'{n} lines, {len(app.evals)} calculated fields, {len(app.extracts)} extractions, {len(app.et)} event types')
+    nids, cov = eventid_coverage(repo, app)
+    if not cov: print(f'{nids} EventIDs in rust/tables.json: each in an event type or listed as unmapped')
+    for c in cov: fails[c] += 1
     for et in REQ:
         c = cnt[et]
         line = ', '.join(f'{r} {100 * cover[et][r] // c}%' for r in REQ[et].split()) if c else ''

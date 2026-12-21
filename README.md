@@ -364,7 +364,7 @@ key to its detection, MITRE technique and sources.
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
 | `tests/enrich/compare.sh` | The enricher's fast path against its reference path (`--slow`) on Laurel's current log |
 | `tests/scripts/check.sh` | The shell scripts: syntax under dash and bash, option handling and exit status (changes nothing) |
-| `tests/splunk/check.py` | The Splunk add-on on the enricher's log, without Splunk: a simulator of the features it uses; checks the indexed EventID, the watcher records, the CIM values |
+| `tests/splunk/check.py` | The Splunk add-on on the enricher's log, without Splunk: a simulator of the features it uses; checks the indexed EventID, the watcher records, the CIM values, and that every EventID is mapped or listed as unmapped |
 | `cd rust && cargo test --release` | Unit tests of the host programs: JSON output, caches, rotation, fast path = reference path on unusual lines, config and `[[watch]]` checks, generic tools, capacity limits, procwatch encoding |
 
 ## Documentation
