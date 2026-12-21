@@ -1,14 +1,17 @@
 # Auditd-Modular
 
+> **Check the coverage:** which MITRE ATT&CK techniques are detected, and by which detections:
+> **[interactive ATT&CK matrix](https://mohammad-mirasadollahi.github.io/auditd_modular/attack/)** (click a technique to
+> see every detection behind it, with its rules and test status) ·
+> [coverage table](docs/attack-coverage.md) ·
+> [open in ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/#layerURL=https://raw.githubusercontent.com/Mohammad-Mirasadollahi/auditd_modular/main/docs/attack/layer.json)
+
 Behavior-based (TTP-focused) telemetry for Linux servers, built on **auditd + [Laurel](https://github.com/threathunters-io/laurel)**,
 in the modular spirit of [sysmon-modular](https://github.com/olafhartong/sysmon-modular).
 
 Rules target what an attacker has to do (execute from a service, persist, evade or impair defenses, escalate privileges, talk to C2),
 not specific exploits. Each rule module maps to MITRE ATT&CK techniques, and every detection is listed with its
 sources and test status in the [detection registry](docs/detection-registry.md).
-**Coverage map:** the [interactive ATT&CK matrix](https://mohammad-mirasadollahi.github.io/auditd_modular/attack/) (click a
-technique to see every detection behind it), the same as a [table](docs/attack-coverage.md), and a layer for the
-[ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/#layerURL=https://raw.githubusercontent.com/Mohammad-Mirasadollahi/auditd_modular/main/docs/attack/layer.json).
 
 ```
 kernel audit ──▶ auditd ──▶ Laurel (plugin) ──▶ /var/log/laurel/audit.log (one JSON line per event) ──▶ your SIEM
