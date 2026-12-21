@@ -89,6 +89,9 @@ main { padding: 12px 24px 40px; }
 /* the technique and its sub-techniques: the bar is as tall as the column of sub-techniques */
 .trow.has-subs { align-items: stretch; }
 .trow.has-subs > .cell { align-self: center; }
+/* a column of sub-techniques shorter than its technique (one sub-technique under a name of two lines) is centred
+   beside it too; a taller one sets the row's height */
+.trow.has-subs > .subwrap { align-self: center; }
 /* opening and closing slide: the column of sub-techniques grows from nothing to its own width and height (setOpen) */
 .subwrap { overflow: hidden; transition: width .3s ease, height .3s ease, opacity .25s ease; }
 .trow:not(.open) .subwrap { width: 0; height: 0; opacity: 0; }
