@@ -289,7 +289,7 @@ per line. Every other log of the host is either a copy of it or its input.
 
 Notes:
 - Forward in near real time: root can delete local logs, so a detection counts only once the event has left the host.
-- Splunk: install the CIM add-on [`splunk/TA-auditd-modular`](splunk/TA-auditd-modular/README.md) (sourcetype `auditd_modular:json`): processes, files, network, DNS, changes and this project's alerts appear in the CIM data models and Enterprise Security.
+- Splunk: install the CIM add-on [`splunk/TA-auditd-modular`](splunk/TA-auditd-modular/README.md) (sourcetype `auditd_modular:json`; package it with `sh scripts/package-splunk.sh`): processes, files, network, DNS, changes and this project's alerts appear in the CIM data models and Enterprise Security.
 - Give the SIEM agent read access to `/var/log/auditd-modular` if it does not run as root ([docs/operations.md](docs/operations.md)).
 - Without the enricher, send `/var/log/laurel/audit.log` instead (and the integrity and capacity messages come in it as `USER` records).
 - Also alert on **no events at all** from a host for several minutes (EventID 140 `OK` arrives every 15 minutes): a silent host is a finding.
@@ -348,6 +348,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/shellwatch/` | Shell watcher `auditd-modular-shellwatch`: each line typed into an interactive bash, as soon as Enter is pressed (a return probe on `readline()` through tracefs), for the users of `deploy.sh --tty-audit` |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |
+| `scripts/package-splunk.sh` | Checks the Splunk add-on and builds its installable package, `dist/TA-auditd-modular-<version>.tgz` |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
@@ -363,7 +364,7 @@ key to its detection, MITRE technique and sources.
 | `tests/enrich/follower.py` | Offline test: the enricher follows Laurel's rotations and reports lost files |
 | `tests/enrich/compare.sh` | The enricher's fast path against its reference path (`--slow`) on Laurel's current log |
 | `tests/scripts/check.sh` | The shell scripts: syntax under dash and bash, option handling and exit status (changes nothing) |
-| `tests/splunk/check.py` | The Splunk add-on on the enricher's log, without Splunk: a simulator of the features it uses; checks the indexed EventID, the watcher records and the CIM values |
+| `tests/splunk/check.py` | The Splunk add-on on the enricher's log, without Splunk: a simulator of the features it uses; checks the indexed EventID, the watcher records, the CIM values |
 | `cd rust && cargo test --release` | Unit tests of the host programs: JSON output, caches, rotation, fast path = reference path on unusual lines, config and `[[watch]]` checks, generic tools, capacity limits, procwatch encoding |
 
 ## Documentation

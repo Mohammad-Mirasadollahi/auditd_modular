@@ -86,6 +86,11 @@ echo "== version command"
 run 0 "Auditd-Modular" "version.sh: prints the versions, status 0" sh scripts/version.sh
 run 2 "unknown option" "version.sh: unknown option refused" sh scripts/version.sh --bogus
 run 0 "Usage:" "version.sh --help" sh scripts/version.sh --help
+run 2 "unknown option" "package-splunk.sh --bogus refused"      sh scripts/package-splunk.sh --bogus
+run 2 "needs a folder" "package-splunk.sh --out without a value" sh scripts/package-splunk.sh --out
+run 0 "Usage:" "package-splunk.sh --help"                         sh scripts/package-splunk.sh --help
+run 0 "TA-auditd-modular/default/props.conf" "package-splunk.sh builds the add-on package" \
+    sh scripts/package-splunk.sh --no-check --out "$T/pkg"
 for b in enrich procwatch dnswatch shellwatch capacity net-filter; do
   f=rust/target/release/auditd-modular-$b
   [ -x "$f" ] || continue

@@ -17,12 +17,17 @@ use it like Sysmon or Windows data. Fields that no data model has are left as th
 
 ## Install
 
-Package the add-on from the repository and install it as any Splunk app (`Apps > Manage Apps > Install app from file`,
-or copy the folder to `$SPLUNK_HOME/etc/apps/`):
+Build the package from the repository whenever it is needed (a first install, or after the add-on changed), then
+install it as any Splunk app (`Apps > Manage Apps > Install app from file`, or unpack it to `$SPLUNK_HOME/etc/apps/`):
 
 ```sh
-tar -C splunk -czf TA-auditd-modular.tgz TA-auditd-modular
+sh scripts/package-splunk.sh                  # writes dist/TA-auditd-modular-<version>.tgz and prints its SHA-256
 ```
+
+The script first runs `tests/splunk/check.py` (on this host's enricher log when there is one) and writes nothing if
+it fails. The package holds the add-on and `LICENSE`, never a `local/` folder or `local.meta`, with the links to the
+repository's docs turned into GitHub links; the same files always give the same package. `--out DIR` writes it
+elsewhere, `--no-check` skips the simulator (the version check still runs).
 
 | Where | Why |
 | :--- | :--- |

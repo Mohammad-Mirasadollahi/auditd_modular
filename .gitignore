@@ -29,3 +29,6 @@ __pycache__/
 
 # Rust build output (sh scripts/build.sh)
 rust/target/
+
+# Splunk add-on packages (sh scripts/package-splunk.sh)
+dist/
