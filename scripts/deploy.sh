@@ -122,11 +122,11 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 . "$REPO/scripts/deploy/config.sh"
 . "$REPO/scripts/deploy/rules.sh"
 . "$REPO/scripts/deploy/laurel.sh"
+. "$REPO/scripts/deploy/record.sh"
+record_deploy
 . "$REPO/scripts/deploy/services.sh"
 . "$REPO/scripts/deploy/kernel.sh"
 . "$REPO/scripts/deploy/laurel_log.sh"
 . "$REPO/scripts/deploy/network.sh"
 . "$REPO/scripts/deploy/ima.sh"
-. "$REPO/scripts/deploy/record.sh"
 . "$REPO/scripts/deploy/load.sh"
-record_deploy

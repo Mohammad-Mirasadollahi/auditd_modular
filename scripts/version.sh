@@ -16,7 +16,7 @@ case "${1:-}" in
 esac
 
 SBIN=/usr/local/sbin
-DEPLOYED=/var/lib/auditd-modular/deployed
+DEPLOYED=/etc/auditd-modular/deployed
 row() { printf '  %-27s %s\n' "$1" "$2"; }
 val() { [ -r "$DEPLOYED" ] && sed -n "s/^$1=//p" "$DEPLOYED" | head -n 1; }
 

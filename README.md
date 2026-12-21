@@ -344,7 +344,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |
-| `scripts/version.sh` | Versions of everything, installed by `deploy.sh` as `auditd-modular-version`: the deployed Auditd-Modular version (commit, date, options, from `/var/lib/auditd-modular/deployed`), each binary (read from the file, never run) and its service, the rule files and loaded rules, auditd and its package, kernel audit status, Laurel, kernel, OS, systemd. The binaries also answer `--version` |
+| `scripts/version.sh` | Versions of everything, installed by `deploy.sh` as `auditd-modular-version`: the deployed Auditd-Modular version (commit, date, options, from `/etc/auditd-modular/deployed`), each binary (read from the file, never run) and its service, the rule files and loaded rules, auditd and its package, kernel audit status, Laurel, kernel, OS, systemd. The binaries also answer `--version` |
 | `scripts/rollback.sh` | Disable Laurel, remove this project's rules, the integrity timer, the enricher, the capacity monitor and the process watcher |
 | `scripts/measure.sh` | CPU, events/s, backlog and lost over a time window |
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |
