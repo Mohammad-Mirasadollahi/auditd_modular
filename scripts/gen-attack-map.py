@@ -2,7 +2,8 @@
 """gen-attack-map.py - the MITRE ATT&CK coverage map, generated from docs/detection-registry.md.
 
 Writes, from the registry (and the roadmap's planned attacks):
-  docs/attack/index.html    interactive matrix (GitHub Pages): click a technique to see every detection behind it
+  docs/index.html           interactive matrix, the GitHub Pages root (https://mohammad-mirasadollahi.github.io/auditd_modular/):
+                            click a technique to see every detection behind it
   docs/attack/layer.json    ATT&CK Navigator layer (https://mitre-attack.github.io/attack-navigator/)
   docs/attack-coverage.md   the same coverage as a table that GitHub renders
 
@@ -23,14 +24,14 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GITHUB = "https://github.com/Mohammad-Mirasadollahi/auditd_modular"
 BLOB = GITHUB + "/blob/main/"
-PAGE = "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/"
+PAGE = "https://mohammad-mirasadollahi.github.io/auditd_modular/"
 LAYER_RAW = "https://raw.githubusercontent.com/Mohammad-Mirasadollahi/auditd_modular/main/docs/attack/layer.json"
 NAVIGATOR = "https://mitre-attack.github.io/attack-navigator/#layerURL="
 REGISTRY = "docs/detection-registry.md"
 ROADMAP = "docs/roadmap.md"
 ENTERPRISE = "docs/attack/attack-enterprise.json"
 TEMPLATE = "scripts/attack-map/page.html"
-OUT_HTML = "docs/attack/index.html"
+OUT_HTML = "docs/index.html"  # docs/attack/index.html (the first address) sends to it
 OUT_LAYER = "docs/attack/layer.json"
 OUT_MD = "docs/attack-coverage.md"
 TID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")

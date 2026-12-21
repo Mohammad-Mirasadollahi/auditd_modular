@@ -6,7 +6,7 @@
   "layer": "4.5"
  },
  "domain": "enterprise-attack",
- "description": "Techniques detected by Auditd-Modular (score = number of detections), generated from docs/detection-registry.md. Planned attacks from docs/roadmap.md in amber. https://mohammad-mirasadollahi.github.io/auditd_modular/attack/",
+ "description": "Techniques detected by Auditd-Modular (score = number of detections), generated from docs/detection-registry.md. Planned attacks from docs/roadmap.md in amber. https://mohammad-mirasadollahi.github.io/auditd_modular/",
  "filters": {
   "platforms": [
    "Linux"
@@ -33,7 +33,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1003"
     }
    ]
   },
@@ -46,7 +46,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003.007"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1003.007"
     }
    ]
   },
@@ -65,7 +65,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1003.008"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1003.008"
     }
    ]
   },
@@ -78,7 +78,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1014"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1014"
     }
    ]
   },
@@ -91,7 +91,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1021"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1021"
     }
    ]
   },
@@ -104,7 +104,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1021.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1021.004"
     }
    ]
   },
@@ -136,7 +136,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1027.011"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.011"
     }
    ]
   },
@@ -155,7 +155,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1036"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036"
     }
    ]
   },
@@ -178,7 +178,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1037"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1037"
     }
    ]
   },
@@ -197,7 +197,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1037.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1037.004"
     }
    ]
   },
@@ -216,7 +216,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1040"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1040"
     }
    ]
   },
@@ -240,7 +240,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.002"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1053.002"
     }
    ]
   },
@@ -263,7 +263,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1053.003"
     }
    ]
   },
@@ -282,7 +282,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1053.006"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1053.006"
     }
    ]
   },
@@ -305,7 +305,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1055"
     }
    ]
   },
@@ -332,7 +332,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.008"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1055.008"
     }
    ]
   },
@@ -359,7 +359,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.009"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1055.009"
     }
    ]
   },
@@ -382,7 +382,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1055.014"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1055.014"
     }
    ]
   },
@@ -401,7 +401,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1059"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1059"
     }
    ]
   },
@@ -414,7 +414,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1059.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1059.004"
     }
    ]
   },
@@ -453,7 +453,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1068"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1068"
     }
    ]
   },
@@ -466,7 +466,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070"
     }
    ]
   },
@@ -485,7 +485,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.003"
     }
    ]
   },
@@ -508,7 +508,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.004"
     }
    ]
   },
@@ -527,7 +527,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1070.006"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.006"
     }
    ]
   },
@@ -546,7 +546,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1071"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1071"
     }
    ]
   },
@@ -569,7 +569,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1071.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1071.004"
     }
    ]
   },
@@ -592,7 +592,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1078"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1078"
     }
    ]
   },
@@ -605,7 +605,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1082"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1082"
     }
    ]
   },
@@ -618,7 +618,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1083"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1083"
     }
    ]
   },
@@ -631,7 +631,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1087"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1087"
     }
    ]
   },
@@ -650,7 +650,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1095"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1095"
     }
    ]
   },
@@ -677,7 +677,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1098"
     }
    ]
   },
@@ -700,7 +700,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1098.004"
     }
    ]
   },
@@ -727,7 +727,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1098.007"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1098.007"
     }
    ]
   },
@@ -740,7 +740,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1105"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1105"
     }
    ]
   },
@@ -753,7 +753,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1110"
     }
    ]
   },
@@ -766,7 +766,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1110.001"
     }
    ]
   },
@@ -779,7 +779,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1110.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1110.003"
     }
    ]
   },
@@ -803,7 +803,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1136.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1136.001"
     }
    ]
   },
@@ -816,7 +816,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1190"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1190"
     }
    ]
   },
@@ -844,7 +844,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1205.002"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1205.002"
     }
    ]
   },
@@ -880,7 +880,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1222.002"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1222.002"
     }
    ]
   },
@@ -893,7 +893,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1485"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1485"
     }
    ]
   },
@@ -906,7 +906,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1486"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1486"
     }
    ]
   },
@@ -919,7 +919,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1490"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1490"
     }
    ]
   },
@@ -932,7 +932,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1496"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1496"
     }
    ]
   },
@@ -945,7 +945,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1496.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1496.001"
     }
    ]
   },
@@ -958,7 +958,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1505"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1505"
     }
    ]
   },
@@ -981,7 +981,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1505.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1505.003"
     }
    ]
   },
@@ -1000,7 +1000,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1542"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1542"
     }
    ]
   },
@@ -1032,7 +1032,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1543.002"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1543.002"
     }
    ]
   },
@@ -1060,7 +1060,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1546.004"
     }
    ]
   },
@@ -1083,7 +1083,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.005"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1546.005"
     }
    ]
   },
@@ -1106,7 +1106,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.016"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1546.016"
     }
    ]
   },
@@ -1125,7 +1125,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.017"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1546.017"
     }
    ]
   },
@@ -1144,7 +1144,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1546.018"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1546.018"
     }
    ]
   },
@@ -1176,7 +1176,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1547.006"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1547.006"
     }
    ]
   },
@@ -1195,7 +1195,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1547.013"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1547.013"
     }
    ]
   },
@@ -1226,7 +1226,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1548"
     }
    ]
   },
@@ -1253,7 +1253,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1548.001"
     }
    ]
   },
@@ -1284,7 +1284,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1548.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1548.003"
     }
    ]
   },
@@ -1297,7 +1297,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552"
     }
    ]
   },
@@ -1310,7 +1310,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.001"
     }
    ]
   },
@@ -1323,7 +1323,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.004"
     }
    ]
   },
@@ -1336,7 +1336,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1552.007"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.007"
     }
    ]
   },
@@ -1360,7 +1360,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1553.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1553.004"
     }
    ]
   },
@@ -1387,7 +1387,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1554"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1554"
     }
    ]
   },
@@ -1415,7 +1415,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1556.003"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1556.003"
     }
    ]
   },
@@ -1438,7 +1438,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1559"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1559"
     }
    ]
   },
@@ -1451,7 +1451,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1563"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1563"
     }
    ]
   },
@@ -1464,7 +1464,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1563.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1563.001"
     }
    ]
   },
@@ -1477,7 +1477,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564"
     }
    ]
   },
@@ -1490,7 +1490,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.001"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.001"
     }
    ]
   },
@@ -1509,7 +1509,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.013"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.013"
     }
    ]
   },
@@ -1528,7 +1528,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1564.014"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.014"
     }
    ]
   },
@@ -1541,7 +1541,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1568"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1568"
     }
    ]
   },
@@ -1554,7 +1554,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1568.002"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1568.002"
     }
    ]
   },
@@ -1573,7 +1573,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1571"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1571"
     }
    ]
   },
@@ -1601,7 +1601,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1574.006"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1574.006"
     }
    ]
   },
@@ -1636,7 +1636,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1611"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1611"
     }
    ]
   },
@@ -1655,7 +1655,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1620"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1620"
     }
    ]
   },
@@ -1690,7 +1690,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1685"
     }
    ]
   },
@@ -1717,7 +1717,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685.004"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1685.004"
     }
    ]
   },
@@ -1740,7 +1740,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1685.006"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1685.006"
     }
    ]
   },
@@ -1759,7 +1759,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1686"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1686"
     }
    ]
   },
@@ -1778,7 +1778,7 @@
    "links": [
     {
      "label": "Detections on the coverage page",
-     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/#T1690"
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1690"
     }
    ]
   }
@@ -1810,7 +1810,7 @@
  "links": [
   {
    "label": "Coverage page",
-   "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/attack/"
+   "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/"
   }
  ],
  "showTacticRowBackground": false,
