@@ -27,6 +27,10 @@ name = "auditd-modular-dnswatch"
 path = "src/bin/dnswatch/main.rs"
 
 [[bin]]
+name = "auditd-modular-shellwatch"
+path = "src/bin/shellwatch/main.rs"
+
+[[bin]]
 name = "auditd-modular-capacity"
 path = "src/bin/capacity/main.rs"
 

@@ -86,7 +86,7 @@ echo "== version command"
 run 0 "Auditd-Modular" "version.sh: prints the versions, status 0" sh scripts/version.sh
 run 2 "unknown option" "version.sh: unknown option refused" sh scripts/version.sh --bogus
 run 0 "Usage:" "version.sh --help" sh scripts/version.sh --help
-for b in enrich procwatch dnswatch capacity net-filter; do
+for b in enrich procwatch dnswatch shellwatch capacity net-filter; do
   f=rust/target/release/auditd-modular-$b
   [ -x "$f" ] || continue
   # -V must print and exit before the program opens anything; timeout ends a daemon that would start instead
