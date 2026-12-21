@@ -34,7 +34,8 @@ t81() { command -v gcc >/dev/null && command -v python3 >/dev/null || { echo "SK
 import re, sys, tomllib
 d = sys.argv[1]; out = open(d + "/out.conf").read(); plain = open(d + "/plain.conf").read()
 lines = [l for l in out.splitlines() if l.startswith("label")]
-exe = [l for l in lines if l.startswith("label-exe.")]
+exe = [l for l in lines if l.startswith("label-exe.") and "web_server" in l]
+app = [l for l in lines if l.startswith("label-exe.") and "app_server" in l]
 argv = [l for l in lines if l.startswith("label-argv.")]
 def rx(l): return re.match(r"label-(?:exe|argv)\.\x27(.*)\x27 = \x27web_server\x27$", l).group(1)
 paths = [d + "/opt/ngx.v1+2/sbin/nginx", d + "/bin/php-fpm8.3", d + "/bin/httpd"]
@@ -51,6 +52,7 @@ r = [(ok_exe and anchored, "web servers outside the usual paths: one anchored la
      (len(argv) == 1 and re.search(rx(argv[0]), "/usr/bin/java -Dcatalina.base=/srv/tc org.apache.catalina.startup.Bootstrap")
       and not re.search(rx(argv[0]), "/usr/bin/java -jar app.jar"), "Tomcat (java -Dcatalina.base): one label-argv line, only for it"),
      (not [l for l in plain.splitlines() if l.startswith("label-argv")], "java without a Tomcat or Jetty property: no line"),
+     (len(app) == 1 and "/bin/java" in app[0], "java at a path of its own: one label-exe line app_server (DET-100)"),
      (out.splitlines()[0].startswith("# Generated"), "the file starts with the generated-file notice")]
 # the lines merged into the shipped config by deploy: still TOML (no key twice), the labels are in [label-process]
 try:
@@ -63,5 +65,5 @@ r.append((all(rx(l) in keys for l in exe) and any(v == "web_server" for v in lp.
 for ok, t_ in r:
     print(("PASS" if ok else "FAIL") + "  #81 " + t_)
 sys.exit(sum(1 for ok, _ in r if not ok))' "$d" "$REPO" | pyc cat
-        tally 81 7
+        tally 81 8
         rm -rf "$d"; }
