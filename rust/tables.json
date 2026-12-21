@@ -47,6 +47,7 @@
   "130": "AccountChange",
   "131": "ProcessCrash",
   "133": "FirewallConfigChange",
+  "134": "TerminalInput",
   "135": "ServiceStateChange",
   "140": "IntegrityCheck",
   "141": "CapacityWarning",
@@ -230,6 +231,13 @@
     "BPF"
    ],
    122,
+   null
+  ],
+  [
+   [
+    "TTY"
+   ],
+   134,
    null
   ]
  ],
@@ -735,6 +743,13 @@
    ],
    "DET-088",
    null
+  ],
+  [
+   [
+    "TTY"
+   ],
+   "DET-094",
+   null
   ]
  ],
  "det_mitre": {
@@ -1003,6 +1018,13 @@
   ],
   "DET-093": [
    "T1071.004"
+  ],
+  "DET-094": [],
+  "DET-095": [
+   "T1690"
+  ],
+  "DET-096": [
+   "T1070.003"
   ]
  }
 }

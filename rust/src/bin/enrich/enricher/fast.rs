@@ -138,8 +138,10 @@ impl Enricher {
             return Res::Slow;
         }
         let i = m_end + 1;
-        if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) || memfind(ln, b"\"BPRM_FCAPS\":").is_some() {
-            return Res::Slow; // first record is not SYSCALL, or BPRM_FCAPS: parse
+        if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) || memfind(ln, b"\"BPRM_FCAPS\":").is_some()
+            || memfind(ln, b"\"TTY\":").is_some()
+        {
+            return Res::Slow; // first record is not SYSCALL, BPRM_FCAPS, or terminal input (EventID 134): parse
         }
         let f = match find_anchored(&re.scfields, &re.scfields_lit, ln, i) {
             Some(f) => f,

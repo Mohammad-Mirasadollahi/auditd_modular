@@ -10,6 +10,7 @@ use crate::procfs::{comm_check, event_time, is_recent};
 use crate::dns_enc::network_det;
 use crate::sockcall::{sockcall_verdict, Verdict};
 use crate::tamper::tamper_event;
+use crate::tty::{terminal_event, tty_set, TAMPER_DET, TTY_DET};
 use crate::web_exec::{web_exec, WEB_EXEC_DET};
 use super::{Enricher, Lazy};
 
@@ -66,9 +67,42 @@ impl Enricher {
                     }
                 }
             }
+            // terminal input (134): the lines typed, and DET-095/DET-096 for those that hide or clear the shell history
+            let mut terminal = None;
+            if c.0 == 134 {
+                let dm = &self.t.det_mitre;
+                if let Some((o, dets)) = terminal_event(ev, |d| dm.get(d).cloned().unwrap_or_default()) {
+                    for d in dets {
+                        c.1.push(d.to_string());
+                        for m in dm.get(d).cloned().unwrap_or_default() {
+                            if !c.2.contains(&m) {
+                                c.2.push(m);
+                            }
+                        }
+                    }
+                    terminal = Some(o);
+                }
+            }
+            // TTY auditing turned on (pam_tty_audit at each login): DET-094 instead of the tampering alert DET-078
+            if c.0 == 16 && tty_set(ev) == Some(true) {
+                c.1.retain(|d| d != TAMPER_DET);
+                if !c.1.iter().any(|d| d == TTY_DET) {
+                    c.1.push(TTY_DET.to_string());
+                }
+                let dm = &self.t.det_mitre;
+                c.2 = c.1.iter().flat_map(|d| dm.get(d).cloned().unwrap_or_default()).fold(Vec::new(), |mut v, m| {
+                    if !v.contains(&m) {
+                        v.push(m);
+                    }
+                    v
+                });
+            }
             let mut evo = self.t.event_object(c.0, &c.1, &c.2);
             if let (Some((name, x)), Some(o)) = (extra, evo.as_object_mut()) {
                 o.insert(name.into(), Value::Object(x));
+            }
+            if let (Some(x), Some(o)) = (terminal, evo.as_object_mut()) {
+                o.insert("Terminal".into(), Value::Object(x));
             }
             let rest: Vec<(String, Value)> = std::mem::take(ev).into_iter().filter(|(k, _)| k != "ID").collect();
             ev.insert("ID".into(), Value::from(eid.clone()));
