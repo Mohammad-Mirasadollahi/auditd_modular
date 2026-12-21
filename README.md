@@ -289,6 +289,7 @@ per line. Every other log of the host is either a copy of it or its input.
 
 Notes:
 - Forward in near real time: root can delete local logs, so a detection counts only once the event has left the host.
+- Splunk: install the CIM add-on [`splunk/TA-auditd-modular`](splunk/TA-auditd-modular/README.md) (sourcetype `auditd_modular:json`): processes, files, network, DNS, changes and this project's alerts appear in the CIM data models and Enterprise Security.
 - Give the SIEM agent read access to `/var/log/auditd-modular` if it does not run as root ([docs/operations.md](docs/operations.md)).
 - Without the enricher, send `/var/log/laurel/audit.log` instead (and the integrity and capacity messages come in it as `USER` records).
 - Also alert on **no events at all** from a host for several minutes (EventID 140 `OK` arrives every 15 minutes): a silent host is a finding.
@@ -346,6 +347,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/procwatch/` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
 | `rust/src/bin/shellwatch/` | Shell watcher `auditd-modular-shellwatch`: each line typed into an interactive bash, as soon as Enter is pressed (a return probe on `readline()` through tracefs), for the users of `deploy.sh --tty-audit` |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
+| `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |
 | `scripts/build.sh` | Builds the host programs (`cargo build --release --locked`); `deploy.sh` runs it when they are missing or stale |
 | `tests/event-ids/check.py` | Checks that the enricher's event-ID tables (`rust/tables.json`) and its classification match docs/event-ids.md and the registry |
 | `scripts/health.sh` | `lost`/backlog, processes, Laurel logs, heartbeat |

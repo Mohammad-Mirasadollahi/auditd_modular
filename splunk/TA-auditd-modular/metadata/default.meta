@@ -1,0 +1,5 @@
+# Export the knowledge objects (props, transforms, eventtypes, tags, fields) to all apps, so the CIM data models and
+# Enterprise Security see them.
+[]
+access = read : [ * ], write : [ admin, sc_admin ]
+export = system
