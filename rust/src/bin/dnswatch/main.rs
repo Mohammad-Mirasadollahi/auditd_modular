@@ -73,6 +73,7 @@ const RESOLVER_EXE: &[u8] = b"/usr/lib/systemd/systemd-resolved";
 const RESOLVER_USER: &str = "systemd-resolve";
 
 fn main() {
+    auditd_modular::version_flag("auditd-modular-dnswatch");
     let keep_resolver = std::env::args().any(|a| a == "--keep-resolver");
     PRINT.store(std::env::args().any(|a| a == "--print"), std::sync::atomic::Ordering::Relaxed);
     install_signals();

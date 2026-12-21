@@ -38,7 +38,8 @@ pub(crate) fn parse_args() -> Args {
                  [--config FILE|none]\n       auditd-modular-enrich --config-check [FILE]\n       \
                  auditd-modular-enrich --config-watch-rules [FILE]\n       \
                  auditd-modular-enrich --config-dry-run FILE --input LOG [--samples N]\n       \
-                 auditd-modular-enrich --explain [--rule]   (event lines on stdin)";
+                 auditd-modular-enrich --explain [--rule]   (event lines on stdin)\n       \
+                 auditd-modular-enrich --version";
     while i < v.len() {
         let (k, inline) = match v[i].split_once('=') {
             Some((k, x)) if k.starts_with("--") => (k.to_string(), Some(x.to_string())),

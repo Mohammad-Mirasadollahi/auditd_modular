@@ -69,6 +69,7 @@ const SO_RCVBUFFORCE: i32 = 33;
 const TAG: &str = "auditd-modular-procwatch";
 
 fn main() {
+    auditd_modular::version_flag("auditd-modular-procwatch");
     install_signals();
     // listen first, then scan: no process falls between the two
     let sock = match connector(PROC_CN_MCAST_LISTEN) {

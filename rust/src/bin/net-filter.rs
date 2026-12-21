@@ -120,6 +120,7 @@ fn executable(p: &str) -> bool {
 }
 
 fn main() {
+    auditd_modular::version_flag("auditd-modular-net-filter");
     let args: Vec<String> = std::env::args().collect();
     let apply = args.iter().any(|a| a == "--apply");
     let shipped = args.iter().position(|a| a == "--shipped").and_then(|i| args.get(i + 1).cloned()).unwrap_or_else(|| {

@@ -55,10 +55,12 @@ fn opt(v: i64) -> Value {
 }
 
 fn main() {
+    auditd_modular::version_flag("auditd-modular-capacity");
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("usage: auditd-modular-capacity [--input FILE] [--log FILE|-] [--config FILE] [--window S] [--for S]\n       \
-                  auditd-modular-capacity --top S [--input FILE] [--final FILE]   (troubleshooting, as root)");
+                  auditd-modular-capacity --top S [--input FILE] [--final FILE]   (troubleshooting, as root)\n       \
+                  auditd-modular-capacity --version");
         return;
     }
     let input = arg(&args, "--input").unwrap_or_else(|| "/var/log/laurel/audit.log".into());

@@ -17,3 +17,19 @@ pub use signals::{install_reload_signal, install_signals, reload_pending, stop_s
 pub use time::{now_s, sleep_s, strftime};
 
 pub mod config;
+
+/// The version, as a text that scripts/version.sh finds in the binary file without running it (a daemon started
+/// by mistake would be a second copy of a running service).
+/// The ";" ends it: string constants lie next to each other in the binary, with nothing between them.
+pub const VERSION_MARK: &str = concat!("auditd-modular-version=", env!("CARGO_PKG_VERSION"), ";");
+
+/// `--version` or `-V` anywhere in the arguments: print "NAME VERSION" and exit, before the program opens or
+/// starts anything. Every binary calls it first.
+pub fn version_flag(name: &str) {
+    if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
+        // black_box keeps the whole marker text in the binary
+        let mark = std::hint::black_box(VERSION_MARK);
+        println!("{} {}", name, mark.split(['=', ';']).nth(1).unwrap_or(""));
+        std::process::exit(0);
+    }
+}
