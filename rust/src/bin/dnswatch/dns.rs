@@ -124,7 +124,7 @@ fn dns_name(m: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
 
 pub(crate) fn type_name(t: u16) -> String {
     match t {
-        1 => "A", 2 => "NS", 5 => "CNAME", 6 => "SOA", 12 => "PTR", 15 => "MX", 16 => "TXT", 28 => "AAAA", 33 => "SRV",
+        1 => "A", 2 => "NS", 5 => "CNAME", 6 => "SOA", 10 => "NULL", 12 => "PTR", 15 => "MX", 16 => "TXT", 28 => "AAAA", 33 => "SRV",
         35 => "NAPTR", 64 => "SVCB", 65 => "HTTPS", 255 => "ANY",
         _ => return format!("TYPE{}", t),
     }.into()
