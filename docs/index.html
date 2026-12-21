@@ -95,9 +95,9 @@ main { padding: 12px 24px 40px; }
 .sidebar::before { content: ""; width: 3px; height: 8px; border-left: 1px solid #fff; border-right: 1px solid #fff; opacity: .9; }
 .sidebar:hover, .sidebar.open { background: var(--bar-open); }
 .sidebar:focus-visible { outline: 2px solid var(--focus); }
-.subs { display: flex; flex-direction: column; width: max-content; }
-.subs .cell { width: auto; min-width: 150px; white-space: nowrap; border-top-width: 0; }
-.subs .cell:first-child { border-top-width: 1px; }
+/* a small gap between the sub-techniques, and between them and the bar, so that each stands apart */
+.subs { display: flex; flex-direction: column; gap: 3px; width: max-content; padding-left: 3px; }
+.subs .cell { width: auto; min-width: 150px; white-space: nowrap; }
 /* detections tab */
 table.dets { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .dets th, .dets td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
