@@ -1,0 +1,19 @@
+## 46-clock.rules — the system clock set by a program (input of EventID 129)
+## Registry: DET-116.
+## 32-bit: each arch=b64 rule has an arch=b32 twin after it; the i386 table adds stime, clock_settime64 and
+## clock_adjtime64: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl
+
+# DET-116 System time changed — T1070 https://attack.mitre.org/techniques/T1070/ (inferred: the page does not name the
+# clock; a wrong clock makes the times of all logs wrong)
+# clock_settime(2) https://man7.org/linux/man-pages/man2/clock_settime.2.html, settimeofday(2)
+# https://man7.org/linux/man-pages/man2/settimeofday.2.html, adjtimex(2) https://man7.org/linux/man-pages/man2/adjtimex.2.html
+# (clock_adjtime; the same call reads the state when `modes` is 0, which is in memory: the enricher drops the calls for
+# which the kernel wrote no TIME_INJOFFSET or TIME_ADJNTPVAL record).
+# The time services adjust the clock all day: their adjustments are left out by program. A "never" rule is needed, not a
+# missing one: the kernel's TIME_ record alone would make it write the event (kernel/auditsc.c auditsc_get_stamp).
+# A step of the clock (clock_settime, settimeofday) is recorded for them too.
+-a never,exit -F arch=b64 -S adjtimex,clock_adjtime -F exe=/usr/sbin/chronyd
+-a never,exit -F arch=b64 -S adjtimex,clock_adjtime -F exe=/usr/lib/systemd/systemd-timesyncd
+-a never,exit -F arch=b64 -S adjtimex,clock_adjtime -F exe=/usr/sbin/ntpd
+-a always,exit -F arch=b64 -S settimeofday,clock_settime,adjtimex,clock_adjtime -k tactic_evasion_clock
+-a always,exit -F arch=b32 -S stime,settimeofday,clock_settime,clock_settime64,adjtimex,clock_adjtime,clock_adjtime64 -k tactic_evasion_clock

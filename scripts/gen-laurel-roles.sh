@@ -28,6 +28,13 @@ is_web() {
   esac
   return 1
 }
+# databases and application servers (DET-100), at any path: the label of their program name, or nothing
+role() {
+  case "$1" in
+    postgres|postmaster|mysqld|mariadbd|redis-server|valkey-server|mongod|memcached) echo db_server ;;
+    java|node|nodejs|uwsgi|uwsgi-core) echo app_server ;;
+  esac
+}
 # a path as a TOML literal string holding an anchored regular expression; nothing for a path that cannot be one
 rx() {
   case "$1" in *"'"*|*[![:print:]]*) return 1 ;; esac
@@ -40,6 +47,8 @@ for d in "$PROC"/[0-9]*; do
   exe=${exe% (deleted)}
   case "$exe" in /*) ;; *) continue ;; esac
   base=${exe##*/}
+  l=$(role "$base")
+  if [ -n "$l" ]; then r=$(rx "$exe") && echo "label-exe.'$r' = '$l'" >> "$tmp"; fi
   if is_web "$base"; then
     r=$(rx "$exe") && echo "label-exe.'$r' = 'web_server'" >> "$tmp"
   elif [ "$base" = java ]; then

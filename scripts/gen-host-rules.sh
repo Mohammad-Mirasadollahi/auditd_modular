@@ -2,7 +2,7 @@
 # Generate 32-persistence-host.rules: persistence and defense-evasion locations that depend on the host
 # (run ON the server as root). auditctl has no ~ and no wildcards, and a watch whose parent directory is missing
 # fails to load, so per-user files and optional components are written out per host. A watch is emitted only if
-# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061 (docs/detection-registry.md); every block below names
+# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102 (docs/detection-registry.md); every block below names
 # the sources it is based on.
 #
 # Usage: sh scripts/gen-host-rules.sh            # print the rules
@@ -30,6 +30,25 @@ d() { # d <dir> <key> <perm>: session-only recursive syscall rule on an existing
 }
 hist() { # hist <file>: delete/rename/link/symlink/truncate of a shell history file (DET-060)
   [ -d "$(dirname "$1")" ] && echo "-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=$1 -k tactic_evasion_history" || true
+}
+cred() { # cred <file>: opens of a credential file for reading (DET-099). The programs that use one every day are left out by
+  # the config file (builtin-cred-*): the kernel takes one exe field in a rule (kernel/auditfilter.c), not a list
+  [ -e "$1" ] || [ -d "$(dirname "$1")" ] || return 0
+  for a in b64 b32; do echo "-a always,exit -F arch=$a -S open,openat,openat2 -F path=$1 -F perm=r -k tactic_cred_files"; done
+}
+creds() { # creds <home>: the credential files of one home directory
+  for f in "$1"/.ssh/id_rsa "$1"/.ssh/id_ecdsa "$1"/.ssh/id_ed25519 "$1"/.ssh/id_*; do
+    case "$f" in *'*'|*.pub) continue ;; esac
+    cred "$f"
+  done | awk '!s[$0]++'
+  cred "$1/.aws/credentials"
+  for f in credentials.db access_tokens.db application_default_credentials.json; do cred "$1/.config/gcloud/$f"; done
+  for f in msal_token_cache.json accessTokens.json service_principal_entries.json; do cred "$1/.azure/$f"; done
+  cred "$1/.kube/config"
+  for f in .git-credentials .config/git/credentials; do cred "$1/$f"; done
+  cred "$1/.netrc"
+  cred "$1/.pgpass"
+  cred "$1/.docker/config.json"
 }
 src() { echo "#   $*"; }  # source line
 
@@ -198,6 +217,35 @@ echo "# DET-007 (extended) Integrity check baseline (DET-078) — T1685.004"
 src "https://attack.mitre.org/techniques/T1685/004/ ; auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html"
 if [ -d /var/lib/auditd-modular ]; then w /var/lib/auditd-modular/integrity.baseline tactic_evasion_tamper; fi
 
+echo; echo "# DET-099 Credential files read — T1552.001, T1552.004, T1552.007 (the files of each user: below)"
+src https://attack.mitre.org/techniques/T1552/001/
+src https://attack.mitre.org/techniques/T1552/004/
+src https://attack.mitre.org/techniques/T1552/007/
+src "ssh(1) FILES https://man7.org/linux/man-pages/man1/ssh.1.html ; AWS CLI https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html"
+src "gcloud https://cloud.google.com/sdk/docs/authorizing ; Azure CLI https://learn.microsoft.com/en-us/cli/azure/msal-based-azure-cli"
+src "kubeconfig https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/ ; service account tokens"
+src "https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/ ; git-credential-store https://git-scm.com/docs/git-credential-store"
+src ".netrc https://everything.curl.dev/usingcurl/netrc.html ; .pgpass https://www.postgresql.org/docs/current/libpq-pgpass.html"
+src "docker login https://docs.docker.com/reference/cli/docker/login/ ; audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html"
+echo "# auditctl adds the other system calls of perm=r (getxattr, readlink: ls -l); the config file drops those."
+for f in /etc/ssh/ssh_host_*_key; do [ -f "$f" ] && cred "$f"; done
+for f in /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml; do cred "$f"; done
+# a pod's token, when this runs in a pod: on a node the tokens are on a tmpfs of each pod, which a rule does not reach
+cred /var/run/secrets/kubernetes.io/serviceaccount/token
+echo "# root (/root)"
+creds /root
+
+echo; echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
+src https://attack.mitre.org/techniques/T1611/
+src "Docker daemon attack surface https://docs.docker.com/engine/security/ ; containerd https://github.com/containerd/containerd/blob/main/docs/ops.md"
+src "connect(2) https://man7.org/linux/man-pages/man2/connect.2.html ; unix(7) https://man7.org/linux/man-pages/man7/unix.7.html"
+for k in /run/docker.sock /run/containerd/containerd.sock /run/k3s/containerd/containerd.sock /run/crio/crio.sock /run/podman/podman.sock; do
+  [ -d "$(dirname "$k")" ] || continue
+  echo "-a always,exit -F arch=b64 -S connect -F path=$k -k tactic_privesc_runtime_socket"
+  echo "-a always,exit -F arch=b32 -S connect -F path=$k -k tactic_privesc_runtime_socket"
+  echo "-a always,exit -F arch=b32 -S socketcall -F a0=3 -F path=$k -k tactic_privesc_runtime_socket"
+done
+
 echo; echo "# Per-user files: accounts with a login shell and an existing home (root is in modules 26/30/31)."
 echo "# DET-043 shell rc — T1546.004; DET-044 SSH — T1098.004; DET-033 user units — T1543.002;"
 echo "# DET-039 autostart — T1547.013; DET-048 user D-Bus services; DET-046 user site-packages — T1546.018;"
@@ -221,6 +269,7 @@ while IFS=: read -r user home; do
   for p in "$home"/.local/lib/python3*/site-packages; do [ -d "$p" ] && w "$p/" tactic_persistence_python; done
   for f in .bash_history .zsh_history .python_history .mysql_history .psql_history .node_repl_history \
            .rediscli_history .lesshst .local/state/lesshst .local/share/fish/fish_history; do hist "$home/$f"; done
+  creds "$home"
 done
 echo "# DET-060 root's fish and less histories (module 26 has root's other history files; these directories may not exist)"
 hist /root/.local/share/fish/fish_history

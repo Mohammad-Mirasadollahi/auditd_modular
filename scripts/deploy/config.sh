@@ -4,8 +4,9 @@
 # ---- config file (docs/config.md)
 CFGF=/etc/auditd-modular/config.toml
 # sha256 of the files earlier versions shipped: such a file was never edited, so it is updated (docs/config.md)
-# 8d893f1 (first config.toml)
-CFGF_SHIPPED="d65ebf018b3d18da22dcb8f43f4fc4a913756a514c3cadfbe82f07fc8b6b568b"
+# 8d893f1 (first config.toml), 30d45a3 (1.4.1)
+CFGF_SHIPPED="d65ebf018b3d18da22dcb8f43f4fc4a913756a514c3cadfbe82f07fc8b6b568b
+d6e9af599104f3687f5f93abeea87e490d5eda0e414a79fcff481ff4c559559a"
 config_step() {
   echo "== Config file ($CFGF, docs/config.md)"
   if [ -f "$CFGF" ] && cmp -s "$CFGF" "$REPO/auditd/config.example.toml"; then

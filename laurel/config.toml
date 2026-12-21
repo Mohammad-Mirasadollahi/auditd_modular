@@ -57,6 +57,8 @@ execve-env = [
     "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
     "BASH_ENV", "ENV", "PROMPT_COMMAND",
     "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",
+    # the SSH agent a program uses (DET-113) — ssh-agent(1) https://man.openbsd.org/ssh-agent.1
+    "SSH_AUTH_SOCK",
     "HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE",
     "MYSQL_HISTFILE", "PSQL_HISTORY", "NODE_REPL_HISTORY", "REDISCLI_HISTFILE", "LESSHISTFILE", "PYTHON_HISTORY"
 ]
@@ -75,8 +77,13 @@ label-exe.'^/usr/bin/(dpkg|apt|apt-get)$' = 'software_mgmt'
 # Server roles present on the lab host. Add others per server role.
 label-exe.'^/usr/sbin/sshd$' = 'remote_ssh'
 label-exe.'^/usr/sbin/cron$' = 'scheduled_task'
-label-exe.'^/usr/sbin/mariadbd$' = 'db_server'
-label-exe.'^/usr/bin/node$' = 'app_server'
+# Databases and application servers (DET-100: a shell or download tool started by one, auid unset). Servers installed
+# elsewhere: scripts/gen-laurel-roles.sh. gunicorn is a Python program: its script and its command line tell it.
+label-exe.'^/usr/s?bin/(mariadbd|mysqld|redis-server|valkey-server|mongod|memcached)$' = 'db_server'
+label-exe.'^/usr/(lib/postgresql/[0-9.]+/|pgsql-[0-9.]+/)?bin/(postgres|postmaster)$' = 'db_server'
+label-exe.'^/usr/(local/)?bin/(node|nodejs|uwsgi|uwsgi-core)$' = 'app_server'
+label-exe.'^/usr/lib/jvm/[^/]+/(jre/)?bin/java$' = 'app_server'
+label-script.'/(gunicorn|uvicorn|hypercorn|celery)$' = 'app_server'
 label-exe.'^/opt/splunk/' = 'splunk'
 label-exe.'^/usr/bin/(dockerd|containerd|containerd-shim-runc-v2)$' = 'container_runtime'
 # Web servers (DET-091, docs/detection-registry.md): every program they start, at any depth, carries the label, so a
@@ -89,8 +96,6 @@ label-exe.'^/usr/bin/caddy$' = 'web_server'
 # (deploy.sh --host-rules).
 # @host-roles@
 # Examples for other server roles (not present on the lab host):
-# label-exe.'^/usr/lib/jvm/.*/bin/java$' = 'app_server'
-# label-exe.'^/usr/lib/postgresql/.*/bin/postgres$' = 'db_server'
 # label-argv.'^(?:\S+/)?java(?: .*)? -Dcatalina\.base=' = 'tomcat_server'
 label-argv-count = 32
 label-argv-bytes = 4096

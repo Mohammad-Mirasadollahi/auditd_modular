@@ -1,5 +1,5 @@
 ## 36-file-drop.rules — files created in world-writable directories (input of EventID 29)
-## Registry: DET-083.
+## Registry: DET-083, DET-117.
 ## The enricher reads the first bytes of each file these rules report (EventID 11) and turns it into
 ## EventID 29 FileExecutableDetected when it starts with an ELF header or "#!" (docs/event-ids.md).
 ## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
@@ -30,3 +30,13 @@
 -a always,exit -F arch=b32 -S open -F dir=/dev/shm -F a1&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b32 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+
+# DET-117 Hidden names in the temporary directories — T1564.001 https://attack.mitre.org/techniques/T1564/001/
+# The enricher marks the names that start with a dot among the files above and these directories:
+# mkdir(2) https://man7.org/linux/man-pages/man2/mkdir.2.html
+-a always,exit -F arch=b64 -S mkdir,mkdirat -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S mkdir,mkdirat -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S mkdir,mkdirat -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S mkdir,mkdirat -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S mkdir,mkdirat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S mkdir,mkdirat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
