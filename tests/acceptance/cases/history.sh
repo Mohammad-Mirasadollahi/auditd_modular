@@ -1,6 +1,7 @@
 # shellcheck shell=sh
-# Shell history evasion: terminal input with TTY auditing (#85, EventID 134, DET-094/095/096) and the history files
-# and variables of other programs (#86, DET-060). Part of tests/acceptance/run.sh.
+# Shell history evasion: terminal input with TTY auditing (#85, EventID 134, DET-094/095/096), the history files
+# and variables of other programs (#86, DET-060), and the shell watcher's lines while the shell is open (#87).
+# Part of tests/acceptance/run.sh.
 
 # An interactive bash on a pseudo-terminal, with TTY auditing turned on for it only (as pam_tty_audit does at login):
 # a command typed after a space, history turned off and cleared with builtins, Backspace; then the switch records
@@ -60,3 +61,50 @@ t86() { h=/root/.python_history; made=0
         [ "$made" -eq 1 ] && rm -f "$h"
         check 86 DET-060 tactic_evasion_history "$TAG-t86a"
         MYSQL_HISTFILE="/dev/null-$TAG-t86b" /bin/sleep 0.5; check 86 DET-060 tactic_execution "null-$TAG-t86b"; }
+
+# The shell watcher (deploy.sh --tty-audit root): lines of an interactive bash reported while the shell is still open
+t87() { elog=/var/log/auditd-modular/audit.log
+        systemctl is-active --quiet auditd-modular-shellwatch 2>/dev/null || { echo "SKIP  #87 shell watcher not running (deploy.sh --tty-audit root)"; return; }
+        grep -Eq '^USERS=(.*,)?(root|\*)(,.*)?$' /etc/auditd-modular/shellwatch.conf 2>/dev/null || { echo "SKIP  #87 the shell watcher does not watch root"; return; }
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test87.json"
+        python3 -I "$REPO/tests/acceptance/tty_session.py" --no-switch --hold 15 " echo $TAG-t87a" "history -c # $TAG-t87b" \
+                "echo $TAG-t87xy\x7f\x7fz" > /dev/null 2>&1 &
+        sp=$!
+        sleep 5
+        open=0; kill -0 "$sp" 2>/dev/null && open=1
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
+import json, sys
+cap, tag, still_open = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+evs = []
+for ln in sys.stdin:
+    if "auditd-modular-shellwatch LINE" not in ln:
+        continue
+    e = json.loads(ln)
+    u = e.get("USER")
+    if isinstance(u, dict) and str(u.get("msg", "")).startswith("auditd-modular-shellwatch LINE"):
+        t = e["EVENT"].get("Terminal", {})
+        if any(tag in l for l in t.get("Lines", [])):
+            evs.append(e)
+def by(text):
+    return [e for e in evs if text in e["EVENT"]["Terminal"]["Lines"]]
+def pats(e):
+    return [h["Pattern"] for h in e["EVENT"]["Terminal"].get("HistoryEvasion", [])]
+a, b, c = by(" echo %s-t87a" % tag), by("history -c # %s-t87b" % tag), by("echo %s-t87z" % tag)
+res = [
+    ("a: a line typed after a space, reported while the shell is open: 134, DET-094 and DET-095, T1690", still_open and len(a) == 1
+     and a[0]["EVENT"]["EventID"] == 134 and {"DET-094", "DET-095"} <= set(a[0]["EVENT"]["DET"]) and "T1690" in a[0]["EVENT"]["MITRE"]
+     and a[0]["EVENT"]["Terminal"]["Source"] == "shellwatch" and pats(a[0]) == ["leading_space"]),
+    ("b: history -c: DET-096, T1070.003", len(b) == 1 and "DET-096" in b[0]["EVENT"]["DET"] and "T1070.003" in b[0]["EVENT"]["MITRE"]
+     and pats(b[0]) == ["history_clear"]),
+    ("c: an ordinary line, Backspace applied by bash: DET-094 only", len(c) == 1 and c[0]["EVENT"]["DET"] == ["DET-094"] and not pats(c[0])),
+    ("d: the user and terminal of the shell", bool(a) and a[0]["EVENT"]["Terminal"].get("User") == "root"
+     and a[0]["EVENT"]["Terminal"].get("Terminal", "").startswith("pts/")),
+]
+for e in evs:
+    open(cap, "a").write(json.dumps(e) + "\n")
+bad = 0
+for n, ok in res:
+    print("%s  #87 %s" % ("PASS" if ok else "FAIL", n)); bad += not ok
+sys.exit(bad)' "$CAP/EVENT-test87.json" "$TAG" "$open"
+        tally 87 4
+        wait "$sp" 2>/dev/null; }
