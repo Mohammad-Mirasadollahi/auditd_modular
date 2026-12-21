@@ -6,7 +6,7 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--dnswatch] [--net-filter] [--config] [--ima]
+#                        [--procwatch] [--dnswatch] [--net-filter] [--config] [--ima] [--tty-audit USERS|off]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
 #     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter
 #                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
@@ -52,6 +52,13 @@
 #   --ima            the IMA policy ima/ima-policy as /etc/ima/ima-policy (loaded at boot by systemd, and now when no
 #                    IMA policy is loaded yet): the kernel hashes every kernel module loaded from a file, and EventID 6
 #                    carries that hash (docs/event-ids.md, "Kernel modules"). Never replaces another IMA policy.
+#   --tty-audit USERS  record what USERS type in interactive sessions (pam_tty_audit, from their next login): EventID
+#                    134 with the lines, and DET-095/DET-096 for commands kept out of the shell history or history
+#                    cleared (a space before the command, unset HISTFILE, set +o history, history -c...;
+#                    docs/event-ids.md "Terminal input"). USERS: user names or patterns, comma-separated ("root",
+#                    "root,admin", "*" for everyone); "off" removes it. Not part of --all: it records every key typed
+#                    (secrets on a command line too; password prompts with echo off are not recorded). Debian/Ubuntu
+#                    (pam-auth-update); elsewhere it prints the PAM line to add.
 #     --apply          actually change the system (otherwise dry run)
 # The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
 # (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
@@ -63,12 +70,12 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEPLOY_ARGS="$*"
-DO_CFG=0; OTHER=0; DO_IMA=0
+DO_CFG=0; OTHER=0; DO_IMA=0; TTY_USERS=""
 APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
-  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling)
+  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling|--tty-audit)
     case "${2:-}" in ''|--*) echo "$1 needs a value (sh $0 --help)" >&2; exit 2 ;; esac ;;
   esac
   case "$1" in
@@ -94,6 +101,9 @@ while [ $# -gt 0 ]; do
     --dnswatch) DO_DNS=1 ;;
     --net-filter) DO_NET=1 ;;
     --ima) DO_IMA=1 ;;
+    --tty-audit) shift; TTY_USERS="$1"
+      # written into a PAM file: user names and pam_tty_audit patterns only
+      case "$TTY_USERS" in *[!A-Za-z0-9._*,-]*|,*|*,|*,,*) echo "--tty-audit needs user names or patterns separated by commas (root,admin or *), or off" >&2; exit 2 ;; esac ;;
     --ceiling) shift; CEILING="$1"
       case "$CEILING" in ''|*[!0-9]*) echo "--ceiling needs a number (events/s)" >&2; exit 2 ;; esac ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -129,4 +139,5 @@ record_deploy
 . "$REPO/scripts/deploy/laurel_log.sh"
 . "$REPO/scripts/deploy/network.sh"
 . "$REPO/scripts/deploy/ima.sh"
+. "$REPO/scripts/deploy/tty.sh"
 . "$REPO/scripts/deploy/load.sh"

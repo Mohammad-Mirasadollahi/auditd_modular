@@ -68,6 +68,12 @@ if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ]; then
   systemctl daemon-reload
   echo "DNS watcher removed"
 fi
+if [ -f /usr/share/pam-configs/auditd-modular-tty ]; then
+  # deploy --tty-audit: sessions that are open keep TTY auditing until they end
+  DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove auditd-modular-tty || true
+  mv /usr/share/pam-configs/auditd-modular-tty "$BACKUP/"
+  echo "TTY auditing removed (pam_tty_audit): new sessions are not recorded"
+fi
 REPO_IMA="$(cd "$(dirname "$0")/.." && pwd)/ima/ima-policy"
 if [ -f /etc/ima/ima-policy ] && cmp -s "$REPO_IMA" /etc/ima/ima-policy; then
   # only this project's policy (deploy --ima); the kernel keeps the loaded one until the next boot

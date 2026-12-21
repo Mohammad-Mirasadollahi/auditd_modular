@@ -68,6 +68,12 @@ if [ -f "$SBIN/auditd-modular-integrity" ]; then
 else
   row "auditd-modular-integrity" "not installed"
 fi
+if [ -f /usr/share/pam-configs/auditd-modular-tty ]; then
+  # deploy.sh --tty-audit: the users whose terminal input is recorded (EventID 134)
+  row "TTY auditing" "on for $(sed -n 's/.*pam_tty_audit.so enable=\([^ ]*\).*/\1/p' /usr/share/pam-configs/auditd-modular-tty) (pam_tty_audit)"
+else
+  row "TTY auditing" "off"
+fi
 n=$(ls /etc/audit/rules.d/*.rules 2>/dev/null | wc -l)
 if [ "$(id -u)" -eq 0 ] && command -v auditctl >/dev/null; then
   row "rules" "$n files in /etc/audit/rules.d, $(auditctl -l 2>/dev/null | grep -vc '^No rules') loaded"
