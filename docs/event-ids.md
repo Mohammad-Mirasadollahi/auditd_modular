@@ -113,11 +113,11 @@ connection. The original records stay unchanged next to `EVENT`.
 | 130 | AccountChange | a user or group was added, deleted or changed | — |
 | 131 | ProcessCrash | a process ended abnormally (core-dumping signal) | — |
 | 133 | FirewallConfigChange | the kernel firewall (netfilter) configuration changed | — |
-| 134 | TerminalInput | what was typed in an interactive session: the kernel's TTY audit records (`TTY`, `pam_tty_audit`, `deploy.sh --tty-audit`), with the lines in `EVENT.Terminal` and the lines that hide or clear the shell history (section "Terminal input") | — |
+| 134 | TerminalInput | what was typed in an interactive session: the kernel's TTY audit records (`TTY`, `pam_tty_audit`, `deploy.sh --tty-audit`) and, as soon as Enter is pressed, each line of bash (shell watcher, `USER` record `auditd-modular-shellwatch LINE`), with the lines in `EVENT.Terminal` and the lines that hide or clear the shell history (section "Terminal input") | — |
 | 135 | ServiceStateChange | another systemd service started or stopped | — (Sysmon 4 covers only Sysmon itself) |
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
-| 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process and DNS watchers gives the version that runs from then on | — |
+| 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS and shell watchers gives the version that runs from then on | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); its start with its version, the deployed version and git commit (`INFO started version=X deployed=X commit=GIT config=PATH`); config file loaded with its SHA-256, time and revision label, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
@@ -138,7 +138,7 @@ event also has a `SYSCALL` record:
 | `ANOM_ABEND` | 131 | — |
 | `ADD_USER`, `DEL_USER`, `USER_MGMT`, `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT` | 130 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch` or `auditd-modular-dnswatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch` or `auditd-modular-shellwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -147,6 +147,8 @@ event also has a `SYSCALL` record:
 | `USER` | 25 | text starts with `auditd-modular-exewatch` |
 | `USER` | 22 | text starts with `auditd-modular-dnswatch QUERY` |
 | `USER` | 142 | text starts with `auditd-modular-dnswatch` (any other) |
+| `USER` | 134 | text starts with `auditd-modular-shellwatch LINE` |
+| `USER` | 142 | text starts with `auditd-modular-shellwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
@@ -295,7 +297,7 @@ process they start; `laurel/config.toml`) and the program is not a web server it
 label). The `auid` is not looked at: for everything a service starts it is unset. The event keeps its other DETs
 (DET-001). The fast path leaves such a line to the reference path (a cheap pattern on the line).
 
-**After step 2: terminal input.** An EventID 134 event gets `EVENT.Terminal` (section "Terminal input") and, for
+**After step 2: terminal input.** An EventID 134 event (a `TTY` record or a shell watcher's line) gets `EVENT.Terminal` (section "Terminal input") and, for
 lines that keep commands out of the shell history, DET-095 and T1690, for lines that clear it, DET-096 and T1070.003.
 An EventID 16 event whose `CONFIG_CHANGE` is `op=tty_set` with `new-enabled` not 0 (TTY auditing turned on, which
 `pam_tty_audit` does at each login) gets DET-094 instead of DET-078, and no MITRE; turned off (`new-enabled=0`), it keeps
@@ -433,6 +435,7 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-exewatch DELETED` | DET-086 | from the registry |
 | `USER` `auditd-modular-exewatch MEMFD` | DET-087 | from the registry |
 | `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
+| `USER` `auditd-modular-shellwatch LINE` | DET-094 | from the registry (none: hunting telemetry) |
 | `TTY` | DET-094 | from the registry (none: hunting telemetry) |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
@@ -612,7 +615,12 @@ to the journal too, queries go to the audit trail only (`--print` also prints th
 processes; the `fd` directory is mode 0500 of its owner), `CAP_AUDIT_READ`
 (audit trail) and `CAP_AUDIT_WRITE` (its records); it runs as the Laurel user. Install: `deploy.sh --dnswatch`
 (part of `--all`).
-## Terminal input (TTY audit)
+## Terminal input (TTY audit and shell watcher)
+`deploy.sh --tty-audit USERS` turns on two sources, both EventID 134 with `EVENT.Terminal`:
+- **TTY audit** (`pam_tty_audit`, kernel): every key typed by those users, in any program, but written late (below).
+- **Shell watcher** (`auditd-modular-shellwatch`): each line of an interactive bash, as soon as Enter is pressed,
+  so a session left open is seen too (section "Shell watcher").
+
 With TTY auditing on (`deploy.sh --tty-audit`: `pam_tty_audit`, off by default), the kernel records what is typed on
 a terminal by the users it is on for, and writes it as a `TTY` record ([pam_tty_audit(8)](https://man7.org/linux/man-pages/man8/pam_tty_audit.8.html)).
 Laurel keeps the record as `"TTY":[{"pid":..,"ses":..,"comm":"bash","data":" echo x%0did%0d",...}]` (lab: `%XX` for
@@ -630,8 +638,10 @@ enricher adds `EVENT.Terminal`:
 
 | Field | Meaning |
 | :--- | :--- |
-| `Program`, `ProcessId`, `Session`, `User`, `LoginUser` | `comm`, `pid`, `ses`, `UID`, `AUID` of the first `TTY` record (the program that read the input) |
-| `Lines` | the lines typed, after the editing keys: Backspace and `^H` remove a character, `^U` the line, `^W` a word, `^C` drops the line (not run); Enter ends a line; the last line may be unfinished. Tab (completion) stays as `\t` |
+| `Source` | `tty_audit` (a `TTY` record) or `shellwatch` (the shell watcher's line) |
+| `Program`, `ProcessId`, `Session`, `User`, `LoginUser` | `comm`, `pid`, `ses`, `UID`, `AUID` of the first `TTY` record (the program that read the input); for the shell watcher `comm`, `pid`, `ses`, `user`, `login_user` of its record |
+| `Terminal`, `Exe` | shell watcher only: the shell's terminal (`pts/0`) and program file |
+| `Lines` | shell watcher: the line bash ran (pasted text with newlines: one entry per line). TTY audit: the lines typed, after the editing keys: Backspace and `^H` remove a character, `^U` the line, `^W` a word, `^C` drops the line (not run); Enter ends a line; the last line may be unfinished. Tab (completion) stays as `\t` |
 | `EditedLines` | positions in `Lines` of lines where arrow, Home/End or other control keys were used: the cursor moved or a history line was recalled, so the text may differ from what ran. Absent when none |
 | `HistoryEvasion` | one entry per pattern found in a line (below); only when `Program` is a shell (`bash`, `sh`, `dash`, `zsh`, `ksh`, `mksh`, `fish`, ...). Absent when none |
 
@@ -669,6 +679,38 @@ their keys are in `Lines`, without patterns.
 Limits: a pattern is a guess on text; a command built at run time (`eval "$(echo dW5zZXQ...|base64 -d)"`), an alias
 or a function hides it. A root user can turn TTY auditing off for a process (`AUDIT_TTY_SET`): that is a
 `CONFIG_CHANGE op=tty_set new-enabled=0` record (EventID 16, DET-078), and the PAM files are watched (DET-019).
+
+## Shell watcher
+TTY auditing writes the input of bash and zsh late: they read in character mode, and the kernel writes that input
+when its 4 096-byte buffer is full or the shell exits ([tty_audit.c](https://github.com/torvalds/linux/blob/master/drivers/tty/tty_audit.c)),
+so a session left open shows nothing. `auditd-modular-shellwatch` (its own service, installed with
+`deploy.sh --tty-audit`) puts a kernel return probe on bash's `readline()`, the function that returns each line
+typed ([readline(3)](https://man7.org/linux/man-pages/man3/readline.3.html)), through tracefs alone
+([uprobetracer](https://docs.kernel.org/trace/uprobetracer.html): no eBPF program, nothing compiled on the host),
+in a trace buffer of its own (an ftrace instance `auditd-modular-shellwatch`, group `auditd_modular_shellwatch`;
+removed when it stops). For each line of a user in its list it writes, within milliseconds:
+
+```
+auditd-modular-shellwatch LINE pid=75383 ppid=75381 uid=0 auid=1000 ses=1 tty=pts/0 user="root" login_user="alice" comm="bash" exe="/usr/bin/bash" line=20756E736574204849535446494C45
+```
+
+`line`, and the other values a user controls (`comm`, `exe`, `user`, `login_user`), are written as audit writes
+untrusted text: `"text"` when it is printable without a space, else hex (here ` unset HISTFILE`). The line is what
+bash got from readline: editing keys applied, a leading space kept. The enricher makes it EventID 134, DET-094, with
+`EVENT.Terminal` and the same patterns (DET-095, DET-096). With both sources on, a line is reported twice: now by
+the watcher, and when the session ends by TTY auditing (`Source` tells them apart).
+
+Users: `--users` (from `--tty-audit USERS`, the same patterns as `pam_tty_audit`), matched with the user the shell
+runs as. Own state (EventID 142): `INFO started version=.. users=.. probes=/usr/bin/bash`, `INFO stopping lines=N`,
+`WARN not probed ...` / `WARN not started ...`, `ALERT dropped=N` (more than 200 lines a second, or lines the trace
+buffer lost). It runs as root (tracefs is root's) with only `CAP_SYS_PTRACE` (`/proc/PID/exe` of other users'
+shells) and `CAP_AUDIT_WRITE`.
+
+Not seen by the watcher (TTY auditing still has them, late): shells other than bash (zsh, fish, ksh), a copy of bash
+outside `/usr/bin/bash` (its start is an exec event, DET-001), `bash --noediting` (it does not call readline), and
+programs other than shells. For those, TTY auditing writes the input when the program exits: lab, `dash -i` reading
+in line mode, nothing while it was open, one `TTY` record at `exit`. A bash replaced by an update is probed again
+within 30 s. Stopping the service is a `SERVICE_STOP` (EventID 4); removing its probe from tracefs needs root.
 
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,

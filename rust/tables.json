@@ -61,7 +61,8 @@
   "auditd-modular-capacity",
   "auditd-modular-integrity",
   "auditd-modular-procwatch",
-  "auditd-modular-dnswatch"
+  "auditd-modular-dnswatch",
+  "auditd-modular-shellwatch"
  ],
  "record_rules": [
   [
@@ -122,7 +123,8 @@
      "auditd-modular-capacity",
      "auditd-modular-integrity",
      "auditd-modular-procwatch",
-     "auditd-modular-dnswatch"
+     "auditd-modular-dnswatch",
+     "auditd-modular-shellwatch"
     ]
    ]
   ],
@@ -204,6 +206,26 @@
    [
     "prefix",
     "auditd-modular-dnswatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   134,
+   [
+    "prefix",
+    "auditd-modular-shellwatch LINE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   142,
+   [
+    "prefix",
+    "auditd-modular-shellwatch"
    ]
   ],
   [
@@ -742,6 +764,13 @@
     "USER:auditd-modular-dnswatch QUERY"
    ],
    "DET-088",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-shellwatch LINE"
+   ],
+   "DET-094",
    null
   ],
   [

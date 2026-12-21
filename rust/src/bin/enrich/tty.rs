@@ -196,6 +196,9 @@ pub(crate) fn findings(text: &str, shell: bool) -> Vec<(&'static str, &'static s
 
 /// EVENT.Terminal of an event with TTY records, and the DETs it adds (DET-095, DET-096); None without TTY data.
 pub(crate) fn terminal_event(ev: &Map<String, Value>, mitre_of: impl Fn(&str) -> Vec<String>) -> Option<(Map<String, Value>, Vec<&'static str>)> {
+    if ev.get("TTY").is_none() {
+        return shell_line_event(ev, mitre_of);
+    }
     let recs: Vec<&Map<String, Value>> = match ev.get("TTY")? {
         Value::Array(a) => a.iter().filter_map(|r| r.as_object()).collect(),
         Value::Object(o) => vec![o],
@@ -203,39 +206,45 @@ pub(crate) fn terminal_event(ev: &Map<String, Value>, mitre_of: impl Fn(&str) ->
     };
     let first = recs.first()?;
     let comm = first.get("comm").and_then(|v| v.as_str()).unwrap_or("");
-    let shell = SHELLS.contains(&comm);
-    let mut text_lines = Vec::new();
-    let mut edited = Vec::new();
-    let mut found = Vec::new();
-    let mut dets: Vec<&'static str> = Vec::new();
+    let mut all = Vec::new();
     for r in &recs {
-        let data = match r.get("data") {
-            Some(Value::String(s)) => unescape(s),
-            _ => continue,
-        };
-        for l in lines(&data) {
-            for (name, det) in findings(&l.text, shell) {
-                let mut o = Map::new();
-                o.insert("Pattern".into(), Value::from(name));
-                o.insert("Line".into(), Value::from(l.text.clone()));
-                o.insert("DET".into(), Value::from(det));
-                o.insert("MITRE".into(), Value::from(mitre_of(det)));
-                found.push(Value::Object(o));
-                if !dets.contains(&det) {
-                    dets.push(det);
-                }
-            }
-            if l.edited {
-                edited.push(Value::from(text_lines.len()));
-            }
-            text_lines.push(Value::from(l.text));
+        if let Some(Value::String(s)) = r.get("data") {
+            all.extend(lines(&unescape(s)));
         }
     }
     let mut o = Map::new();
+    o.insert("Source".into(), Value::from("tty_audit"));
     for (k, f) in [("Program", "comm"), ("ProcessId", "pid"), ("Session", "ses"), ("User", "UID"), ("LoginUser", "AUID")] {
         if let Some(v) = first.get(f) {
             o.insert(k.into(), v.clone());
         }
+    }
+    let dets = analyze(&mut o, all, SHELLS.contains(&comm), mitre_of);
+    Some((o, dets))
+}
+
+/// Lines, EditedLines and HistoryEvasion of EVENT.Terminal, and the DETs the findings add.
+fn analyze(o: &mut Map<String, Value>, ls: Vec<Line>, shell: bool, mitre_of: impl Fn(&str) -> Vec<String>) -> Vec<&'static str> {
+    let mut text_lines = Vec::new();
+    let mut edited = Vec::new();
+    let mut found = Vec::new();
+    let mut dets: Vec<&'static str> = Vec::new();
+    for l in ls {
+        for (name, det) in findings(&l.text, shell) {
+            let mut f = Map::new();
+            f.insert("Pattern".into(), Value::from(name));
+            f.insert("Line".into(), Value::from(l.text.clone()));
+            f.insert("DET".into(), Value::from(det));
+            f.insert("MITRE".into(), Value::from(mitre_of(det)));
+            found.push(Value::Object(f));
+            if !dets.contains(&det) {
+                dets.push(det);
+            }
+        }
+        if l.edited {
+            edited.push(Value::from(text_lines.len()));
+        }
+        text_lines.push(Value::from(l.text));
     }
     o.insert("Lines".into(), Value::Array(text_lines));
     if !edited.is_empty() {
@@ -245,6 +254,58 @@ pub(crate) fn terminal_event(ev: &Map<String, Value>, mitre_of: impl Fn(&str) ->
         o.insert("HistoryEvasion".into(), Value::Array(found));
     }
     dets.sort();
+    dets
+}
+
+/// The text of a shell watcher's line record (`auditd-modular-shellwatch LINE pid=.. ... line=..`).
+pub(crate) const SHELLWATCH_LINE: &str = "auditd-modular-shellwatch LINE ";
+
+/// The fields of a watcher's USER text: `key=value`, the value as audit writes untrusted text (`"text"` when it is
+/// printable without a space, else hex), or a plain number or word.
+pub(crate) fn user_fields(msg: &str) -> Vec<(&str, Vec<u8>)> {
+    let hexval = |v: &str| -> Option<Vec<u8>> {
+        if v.is_empty() || v.len() % 2 != 0 || !v.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        (0..v.len()).step_by(2).map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect()
+    };
+    msg.split(' ').filter_map(|t| t.split_once('=')).map(|(k, v)| {
+        let val = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+            v[1..v.len() - 1].as_bytes().to_vec()
+        } else if k == "line" || k == "comm" || k == "exe" || k == "user" || k == "login_user" {
+            hexval(v).unwrap_or_else(|| v.as_bytes().to_vec())
+        } else {
+            v.as_bytes().to_vec()
+        };
+        (k, val)
+    }).collect()
+}
+
+/// EVENT.Terminal of a shell watcher's line record (`deploy.sh --tty-audit`: the line bash's readline returned, as
+/// soon as Enter was pressed). The line is final (editing keys applied); pasted text may hold several lines.
+fn shell_line_event(ev: &Map<String, Value>, mitre_of: impl Fn(&str) -> Vec<String>) -> Option<(Map<String, Value>, Vec<&'static str>)> {
+    let msg = ev.get("USER")?.as_object()?.get("msg")?.as_str()?;
+    let f = user_fields(msg.strip_prefix(SHELLWATCH_LINE)?);
+    let get = |k: &str| f.iter().find(|x| x.0 == k).map(|x| String::from_utf8_lossy(&x.1).into_owned());
+    let num = |k: &str| get(k).and_then(|v| v.parse::<i64>().ok()).map(Value::from).or_else(|| get(k).map(Value::from));
+    let line = get("line")?;
+    let comm = get("comm").unwrap_or_default();
+    let mut o = Map::new();
+    o.insert("Source".into(), Value::from("shellwatch"));
+    o.insert("Program".into(), Value::from(comm.clone()));
+    for (k, n) in [("ProcessId", "pid"), ("Session", "ses")] {
+        if let Some(v) = num(n) {
+            o.insert(k.into(), v);
+        }
+    }
+    for (k, n) in [("User", "user"), ("LoginUser", "login_user"), ("Terminal", "tty"), ("Exe", "exe")] {
+        if let Some(v) = get(n) {
+            o.insert(k.into(), Value::from(v));
+        }
+    }
+    let ls = line.split('\n').filter(|l| !l.trim().is_empty()).map(|l| Line { text: l.to_string(), edited: false }).collect();
+    // the watcher probes bash only; comm may be another name of it (rbash, sh as a link to bash)
+    let dets = analyze(&mut o, ls, true, mitre_of);
     Some((o, dets))
 }
 
@@ -353,6 +414,7 @@ mod tests {
         let (o, dets) = terminal_event(ev, |d| if d == PREVENT_DET { vec!["T1690".into()] } else { vec!["T1070.003".into()] }).unwrap();
         assert_eq!(dets, vec![PREVENT_DET, CLEAR_DET]);
         assert_eq!(o["Program"], "bash");
+        assert_eq!(o["Source"], "tty_audit");
         assert_eq!(o["LoginUser"], "alice");
         assert_eq!(o["Lines"], json!([" echo hidden", "id", "unset HISTFILE", "history -c", "id", "exit"]));
         assert_eq!(o["EditedLines"], json!([4]));
@@ -365,6 +427,32 @@ mod tests {
         let (o, dets) = terminal_event(ev.as_object().unwrap(), |_| vec![]).unwrap();
         assert!(dets.is_empty() && o.get("HistoryEvasion").is_none());
         assert!(terminal_event(json!({"SYSCALL": {}}).as_object().unwrap(), |_| vec![]).is_none());
+    }
+
+    #[test]
+    fn shell_watcher_line() {
+        let hex = |s: &str| s.bytes().map(|b| format!("{:02X}", b)).collect::<String>();
+        let msg = format!("auditd-modular-shellwatch LINE pid=42 ppid=7 uid=0 auid=1000 ses=3 tty=pts/1 user=\"root\" login_user=\"alice\" comm=\"bash\" exe=\"/usr/bin/bash\" line={}", hex(" history -c"));
+        let ev = json!({"USER": {"pid": 9, "msg": msg}});
+        let (o, dets) = terminal_event(ev.as_object().unwrap(), |_| vec!["T".into()]).unwrap();
+        assert_eq!(dets, vec![PREVENT_DET, CLEAR_DET]);
+        assert_eq!(o["Source"], "shellwatch");
+        assert_eq!(o["ProcessId"], 42);
+        assert_eq!(o["LoginUser"], "alice");
+        assert_eq!(o["Terminal"], "pts/1");
+        assert_eq!(o["Lines"], json!([" history -c"]));
+        // pasted text: two lines; a quoted value without spaces
+        let msg = format!("auditd-modular-shellwatch LINE pid=1 comm=\"bash\" line={}", hex("id\nunset HISTFILE"));
+        let (o, dets) = terminal_event(json!({"USER": {"msg": msg}}).as_object().unwrap(), |_| vec![]).unwrap();
+        assert_eq!(o["Lines"], json!(["id", "unset HISTFILE"]));
+        assert_eq!(dets, vec![PREVENT_DET]);
+        let msg = "auditd-modular-shellwatch LINE pid=1 comm=\"bash\" line=\"id\"";
+        let (o, dets) = terminal_event(json!({"USER": {"msg": msg}}).as_object().unwrap(), |_| vec![]).unwrap();
+        assert_eq!(o["Lines"], json!(["id"]));
+        assert!(dets.is_empty());
+        // the watcher's own state, and other USER records: none
+        assert!(terminal_event(json!({"USER": {"msg": "auditd-modular-shellwatch INFO started"}}).as_object().unwrap(), |_| vec![]).is_none());
+        assert!(terminal_event(json!({"USER": {"msg": "auditd-modular-dnswatch QUERY pid=1"}}).as_object().unwrap(), |_| vec![]).is_none());
     }
 
     #[test]
