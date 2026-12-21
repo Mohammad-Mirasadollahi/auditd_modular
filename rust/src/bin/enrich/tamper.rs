@@ -9,7 +9,7 @@ pub(crate) const PROC_MEM_KEY: &str = "tactic_evasion_proc_mem";
 pub(crate) const EXE_BUSY_KEY: &str = "tactic_evasion_exe_busy";
 
 /// The path of the last PATH item that is not a parent directory, decoded, joined with CWD when relative, normalized.
-fn target_path(ev: &Map<String, Value>) -> Option<Vec<u8>> {
+pub(crate) fn target_path(ev: &Map<String, Value>) -> Option<Vec<u8>> {
     raw_target_path(ev).map(|p| normalize_path(&p))
 }
 

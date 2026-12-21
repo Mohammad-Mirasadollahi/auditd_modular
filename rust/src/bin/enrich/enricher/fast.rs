@@ -109,7 +109,7 @@ const NET_SYSCALLS: &[&[u8]] = &[b"connect", b"bind", b"sendto", b"sendmsg", b"s
 
 impl Enricher {
     /// Fast path on the raw line (see the module comment).
-    pub(crate) fn enrich_line(&mut self, ln: &[u8]) -> Res {
+    pub(super) fn fast(&mut self, ln: &[u8]) -> Res {
         let re = self.re.clone();
         let m = match re.id.captures(ln) {
             Some(m) => m,
@@ -202,6 +202,10 @@ impl Enricher {
         // module 36 (EventID 11 or 29: the file's first bytes), module 27 (25), the ptrace write rules of module 20
         // (8, EVENT.Injection) and module loads (6, EVENT.Module): decided on the parsed event
         let key_is = |k: &str| keyb.len() == k.len() + 2 && &keyb[1..keyb.len() - 1] == k.as_bytes();
+        // adjtimex(2) and clock_adjtime(2) that only read the clock are left out (reference.rs)
+        if ev_frag.starts_with(b",\"EVENT\":{\"EventID\":129,") {
+            return Res::Slow;
+        }
         if (ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,") && key_is(DROP_KEY)) || key_is(PROC_MEM_KEY)
             || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY) || ev_frag.starts_with(b",\"EVENT\":{\"EventID\":6,")
         {

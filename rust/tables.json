@@ -28,6 +28,7 @@
   "106": "FileRead",
   "107": "MemoryFileCreate",
   "108": "DeviceNodeCreate",
+  "109": "LocalSocketConnect",
   "110": "ProcessFork",
   "111": "PrivilegeChange",
   "112": "ProcessSignal",
@@ -44,15 +45,21 @@
   "126": "RawSocketCreate",
   "127": "RawMemoryAccess",
   "128": "KernelLogClear",
+  "129": "SystemTimeChange",
   "130": "AccountChange",
   "131": "ProcessCrash",
+  "132": "UserAuthentication",
   "133": "FirewallConfigChange",
   "134": "TerminalInput",
   "135": "ServiceStateChange",
+  "136": "InterfacePromiscuous",
   "140": "IntegrityCheck",
   "141": "CapacityWarning",
   "142": "ProcessWatchStatus",
-  "143": "EnricherStatus"
+  "143": "EnricherStatus",
+  "150": "SocketShell",
+  "151": "HiddenProcess",
+  "152": "KernelHelperChange"
  },
  "audit_units": [
   "auditd",
@@ -97,6 +104,21 @@
     "GRP_MGMT"
    ],
    130,
+   null
+  ],
+  [
+   [
+    "USER_AUTH",
+    "USER_LOGIN"
+   ],
+   132,
+   null
+  ],
+  [
+   [
+    "ANOM_PROMISCUOUS"
+   ],
+   136,
    null
   ],
   [
@@ -242,6 +264,46 @@
    [
     "USER"
    ],
+   150,
+   [
+    "prefix",
+    "auditd-modular-hostwatch SOCKET_SHELL"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   151,
+   [
+    "prefix",
+    "auditd-modular-hostwatch HIDDEN_PROCESS"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   152,
+   [
+    "prefix",
+    "auditd-modular-hostwatch KERNEL_HELPER"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   10,
+   [
+    "prefix",
+    "auditd-modular-hostwatch MEMORY_OPEN"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
    143,
    [
     "prefix",
@@ -270,7 +332,7 @@
   "utimes": 2,
   "utimensat": 2,
   "futimesat": 2,
-  "connect": 3,
+  "connect": "key",
   "init_module": 6,
   "finit_module": 6,
   "ptrace": "key",
@@ -364,7 +426,14 @@
   "setsockopt": 123,
   "io_uring_setup": 124,
   "bind": 125,
-  "syslog": 128
+  "syslog": 128,
+  "settimeofday": 129,
+  "clock_settime": 129,
+  "clock_settime64": 129,
+  "stime": 129,
+  "adjtimex": 129,
+  "clock_adjtime": 129,
+  "clock_adjtime64": 129
  },
  "open_flags_arg": {
   "open": 1,
@@ -397,11 +466,16 @@
   },
   "socketcall": {
    "tactic_c2_network_out": 3,
-   "tactic_c2_network_bind": 125
+   "tactic_c2_network_bind": 125,
+   "tactic_privesc_runtime_socket": 109
   },
   "ptrace": {
    "tactic_evasion_inject_write": 8,
    "*": 10
+  },
+  "connect": {
+   "tactic_privesc_runtime_socket": 109,
+   "*": 3
   }
  },
  "key_dets": {
@@ -624,6 +698,15 @@
   ],
   "tactic_privesc_capability": [
    "DET-075"
+  ],
+  "tactic_cred_files": [
+   "DET-099"
+  ],
+  "tactic_privesc_runtime_socket": [
+   "DET-102"
+  ],
+  "tactic_evasion_clock": [
+   "DET-116"
   ]
  },
  "key_det_by_syscall": {
@@ -778,6 +861,41 @@
     "TTY"
    ],
    "DET-094",
+   null
+  ],
+  [
+   [
+    "ANOM_PROMISCUOUS"
+   ],
+   "DET-110",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-hostwatch SOCKET_SHELL"
+   ],
+   "DET-097",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-hostwatch KERNEL_HELPER"
+   ],
+   "DET-101",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-hostwatch HIDDEN_PROCESS"
+   ],
+   "DET-108",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-hostwatch MEMORY_OPEN"
+   ],
+   "DET-114",
    null
   ]
  ],
@@ -1054,6 +1172,79 @@
   ],
   "DET-096": [
    "T1070.003"
+  ],
+  "DET-097": [
+   "T1059.004",
+   "T1571"
+  ],
+  "DET-098": [
+   "T1496.001"
+  ],
+  "DET-099": [
+   "T1552.001",
+   "T1552.004",
+   "T1552.007"
+  ],
+  "DET-100": [
+   "T1190",
+   "T1505"
+  ],
+  "DET-101": [
+   "T1611"
+  ],
+  "DET-102": [
+   "T1611"
+  ],
+  "DET-103": [
+   "T1110.001",
+   "T1110.003"
+  ],
+  "DET-104": [
+   "T1071.004",
+   "T1568.002"
+  ],
+  "DET-105": [
+   "T1486",
+   "T1485"
+  ],
+  "DET-106": [
+   "T1490"
+  ],
+  "DET-107": [
+   "T1105",
+   "T1059"
+  ],
+  "DET-108": [
+   "T1014"
+  ],
+  "DET-109": [
+   "T1685"
+  ],
+  "DET-110": [
+   "T1040"
+  ],
+  "DET-111": [
+   "T1082",
+   "T1083",
+   "T1087"
+  ],
+  "DET-112": [
+   "T1021.004"
+  ],
+  "DET-113": [
+   "T1563.001"
+  ],
+  "DET-114": [
+   "T1003.007"
+  ],
+  "DET-115": [
+   "T1548.003"
+  ],
+  "DET-116": [
+   "T1070"
+  ],
+  "DET-117": [
+   "T1564.001"
   ]
  }
 }

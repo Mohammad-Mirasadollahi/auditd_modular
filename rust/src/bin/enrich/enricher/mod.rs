@@ -9,8 +9,11 @@ mod tests;
 use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use crate::argv_cache::ArgvCache;
+use crate::detect::{self, Detector};
 use crate::fastmap::FastMap;
 use crate::file_drop::DropReader;
+use crate::filter::line_eventid;
+use crate::json::memfind;
 use crate::procfs::{CommCheck, read_proc};
 use crate::tables::{load_tables, Tables};
 use fast::Re;
@@ -29,10 +32,24 @@ pub(crate) struct Enricher {
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
+    /// Detections over several events (detect/)
+    det: Detector,
     /// set by the reference path for a line the enricher itself drops (a 32-bit socketcall that is none of the cases)
     pub(crate) drop_line: bool,
     /// First start, learning the command lines of the old log: no file of an old event is opened (EventID 29)
     pub(crate) learning: bool,
+}
+
+/// ID and SYSCALL.pid of a fast-path line: SYSCALL is its first record after EVENT, and "pid" (after "ppid") comes
+/// before any text a program chose (Laurel's field order, see fast.rs).
+fn delete_of(v: &[u8]) -> Option<(&str, i64)> {
+    let id = v.strip_prefix(b"{\"ID\":\"")?;
+    let id = std::str::from_utf8(&id[..memfind(id, b"\"")?]).ok()?;
+    let sc = &v[memfind(v, b",\"SYSCALL\":{")?..];
+    let k = b"\"pid\":";
+    let n = &sc[memfind(sc, k)? + k.len()..];
+    let d = n.iter().take_while(|b| b.is_ascii_digit()).count();
+    Some((id, std::str::from_utf8(&n[..d]).ok()?.parse().ok()?))
 }
 
 /// A lazily computed lookup argument (pid or comm), like the Python version's callables.
@@ -61,11 +78,65 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            det: Detector::new(),
             drop_line: false,
             learning: false,
         }
     }
 
+    /// Fast path on the raw line (fast.rs), then the detections over several events. Slow: the line goes to enrich().
+    pub(crate) fn enrich_line(&mut self, ln: &[u8]) -> Res {
+        let v = match self.fast(ln) {
+            Res::New(v) => v,
+            Res::Slow => return Res::Slow,
+        };
+        if self.learning {
+            return Res::New(v);
+        }
+        let Some(eid) = line_eventid(&v) else { return Res::New(v) };
+        if eid == 26 {
+            // counted on the line itself; parsed only when this delete crosses the limit
+            let found = delete_of(&v).and_then(|(id, pid)| self.det.delete(pid, id));
+            return Res::New(match found {
+                Some(f) => self.add_to_line(v, vec![f]),
+                None => v,
+            });
+        }
+        if !Detector::wants(eid) {
+            return Res::New(v);
+        }
+        let Ok(Value::Object(ev)) = serde_json::from_slice::<Value>(&v) else { return Res::New(v) };
+        let id = ev.get("ID").and_then(|i| i.as_str()).unwrap_or("").to_string();
+        let found = self.det.event(eid, &ev, &id);
+        Res::New(if found.is_empty() { v } else { self.add_to_line(v, found) })
+    }
+
+    fn add_to_line(&self, v: Vec<u8>, found: Vec<detect::Finding>) -> Vec<u8> {
+        match serde_json::from_slice::<Value>(&v) {
+            Ok(Value::Object(mut ev)) => {
+                detect::add(&mut ev, found, |d| self.t.det_mitre.get(d).cloned().unwrap_or_default());
+                detect::line(ev)
+            }
+            _ => v,
+        }
+    }
+
+    /// Reference path on a parsed event (reference.rs), then the detections over several events; changes the event,
+    /// returns true when it changed.
+    pub(crate) fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+        let had_event = ev.contains_key("EVENT");
+        let changed = self.reference(ev);
+        if !changed || had_event || self.learning || self.drop_line {
+            return changed;
+        }
+        let Some(eid) = ev.get("EVENT").and_then(|e| e.get("EventID")).and_then(|n| n.as_i64()) else { return changed };
+        let id = ev.get("ID").and_then(|i| i.as_str()).unwrap_or("").to_string();
+        let found = self.det.event(eid, ev, &id);
+        if !found.is_empty() {
+            detect::add(ev, found, |d| self.t.det_mitre.get(d).cloned().unwrap_or_default());
+        }
+        changed
+    }
 
     fn stat(&mut self, k: &str) {
         if let Some(v) = self.stats.get_mut(k) {

@@ -3,6 +3,7 @@
 use auditd_modular::now_s;
 use serde_json::{Map, Value};
 use crate::file_drop::dropped_executable;
+use crate::host_tamper::{clock_event, helper_event, HELPER_DET};
 use crate::inject::inject_event;
 use crate::module_load::module_event;
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
@@ -16,7 +17,7 @@ use super::{Enricher, Lazy};
 
 impl Enricher {
     /// Reference path on a parsed event; changes it, returns true when it changed.
-    pub(crate) fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+    pub(super) fn reference(&mut self, ev: &mut Map<String, Value>) -> bool {
         self.drop_line = false; // set below for this event only (a caller that does not read it must not drop the next)
         let eid = match ev.get("ID") {
             Some(Value::String(s)) => s.clone(),
@@ -45,6 +46,18 @@ impl Enricher {
             } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
+            } else if let Some(o) = helper_event(ev) {
+                c = (152, vec![HELPER_DET.to_string()], self.t.det_mitre.get(HELPER_DET).cloned().unwrap_or_default());
+                extra = Some(("KernelHelper", o));
+            } else if c.0 == 129 {
+                match clock_event(ev) {
+                    Some(o) => extra = Some(("Clock", o)),
+                    None => {
+                        self.drop_line = true; // the call only read the clock's state
+                        *self.stats.entry("clock_read_dropped".into()).or_insert(0) += 1;
+                        return false;
+                    }
+                }
             } else if c.0 == 6 {
                 if let Some(o) = module_event(ev, !self.learning) {
                     extra = Some(("Module", o));
