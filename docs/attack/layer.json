@@ -474,12 +474,16 @@
    "techniqueID": "T1070.003",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-060 Shell history tampering",
+   "score": 2,
+   "comment": "DET-096 Shell history cleared (TTY audit); DET-060 Shell and program history tampering",
    "metadata": [
     {
+     "name": "DET-096",
+     "value": "Shell history cleared (TTY audit) (Lab tested (#85))"
+    },
+    {
      "name": "DET-060",
-     "value": "Shell history tampering (Lab tested (#45, #53))"
+     "value": "Shell and program history tampering (Lab tested (#45, #53, #86))"
     }
    ],
    "links": [
@@ -1767,12 +1771,16 @@
    "techniqueID": "T1690",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-060 Shell history tampering",
+   "score": 2,
+   "comment": "DET-095 Command kept out of the shell history (TTY audit); DET-060 Shell and program history tampering",
    "metadata": [
     {
+     "name": "DET-095",
+     "value": "Command kept out of the shell history (TTY audit) (Lab tested (#85))"
+    },
+    {
      "name": "DET-060",
-     "value": "Shell history tampering (Lab tested (#45, #53))"
+     "value": "Shell and program history tampering (Lab tested (#45, #53, #86))"
     }
    ],
    "links": [

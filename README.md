@@ -119,6 +119,9 @@ sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity mon
 Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`,
 `--net-filter`, `--ima`, `--rules 00,10,...`
 (`--rules none` = no rule module).
+Not in `--all`, opt-in: `--tty-audit root` (or `root,admin`, `*`) records what those users type in their sessions, to
+catch commands hidden from the shell history: a leading space, `unset HISTFILE`, `set +o history`, `history -c`
+(EventID 134, DET-095/DET-096; [docs/operations.md](docs/operations.md#terminal-input-tty-audit)). `--tty-audit off` removes it.
 
 #### Command-line enricher (`--enrich`)
 Laurel gives each process event its own command line (`EXECVE.ARGV`), but for the parent only an event ID. The
@@ -199,7 +202,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 84)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 86)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -303,11 +306,11 @@ Notes:
 | `12-process-end.rules` | process end (`exit_group`, EventID 5; exit status, link to the exec event) |
 | `20-execution-evasion.rules` | memfd, kernel modules, ptrace (attach; writes into another process), bpf, audit tampering |
 | `25-evasion-advanced.rules` | process memory access, io_uring, FIFOs (created, opened), namespaces, mounts, raw devices, kill |
-| `26-evasion-extended.rules` | root CA store, sysctl and journald config, shell history, doas |
+| `26-evasion-extended.rules` | root CA store, sysctl and journald config, shell and program history (bash, zsh, Python, MySQL, psql, Node.js, redis-cli, less), doas |
 | `27-process-tamper.rules` | `/proc/PID/mem` opened for writing, writes to a running executable (input of EventID 25) |
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles |
 | `31-persistence-extended.rules` | generators, user units, init.d, at/anacron, MOTD, udev, module autoload, boot chain, binaries, capabilities |
-| `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' history |
+| `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' shell and program history |
 | `34-privesc.rules` | SUID/SGID bits, exploit primitives (userfaultfd, AF_ALG), kexec, chroot, sudo.conf, pam_cap, nsswitch.conf |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
 | `36-file-drop.rules` | files created in `/tmp`, `/var/tmp`, `/dev/shm` (input of EventID 29) |
