@@ -230,6 +230,8 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   not recorded on the victim side (see below).
 - `dnswatch not running`: the service `auditd-modular-dnswatch` is installed but stopped: DNS queries are not
   recorded (see below).
+- `shellwatch not running`: the service `auditd-modular-shellwatch` is installed but stopped: bash lines arrive only
+  when the shell exits (TTY auditing).
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -290,7 +292,9 @@ measured, appraised or refused.
 ### Terminal input (TTY audit)
 `sh scripts/deploy.sh --tty-audit root --apply` (not part of `--all`) turns on the kernel's TTY auditing for root's
 interactive sessions through `pam_tty_audit` (Debian/Ubuntu: a pam-auth-update profile,
-`/usr/share/pam-configs/auditd-modular-tty`; other systems: deploy prints the PAM line to add). Give a list
+`/usr/share/pam-configs/auditd-modular-tty`; other systems: deploy prints the PAM line to add), and installs the
+shell watcher `auditd-modular-shellwatch` (service of the same name, users in `/etc/auditd-modular/shellwatch.conf`),
+which reports each line of their bash as soon as Enter is pressed. Give a list
 (`root,admin`) or `*` for every user; `--tty-audit off` removes it. It applies from the next login of those users.
 The enricher turns the input into lines (EventID 134, `EVENT.Terminal`) and marks the lines that keep a command out
 of the shell history (DET-095, T1690: a command typed after a space, `unset HISTFILE`, `set +o history`,
@@ -301,16 +305,21 @@ can see them. Patterns and fields: [event-ids.md](event-ids.md#terminal-input-tt
 Before turning it on:
 - It records every key those users type: commands, and secrets typed on a command line (`mysql -pSECRET`). Password
   prompts with echo off are not recorded. Treat the log as sensitive and tell the users if your policy requires it.
-- bash and zsh input usually arrives when the shell exits (or every 4 096 bytes of typing): it is evidence after the
-  fact, not a live alert.
+- When it arrives: the kernel writes a shell's input when the shell exits (or every 4 096 bytes of typing), so a
+  session left open shows nothing there. For bash the shell watcher closes that gap: each line within about a second,
+  the session still open (lab). zsh, fish, dash and other shells: only when they exit. The watcher hooks
+  `/usr/bin/bash` (a kernel return probe on its `readline()`, through tracefs; no eBPF): a copy of bash elsewhere is
+  not hooked, but its start is an exec event (DET-001). SIEM: alert on a `SERVICE_STOP` of `auditd-modular-shellwatch`
+  (EventID 4) and on its `WARN`/`ALERT` records (EventID 142).
 - The switch at each login is a `CONFIG_CHANGE op=tty_set` record: DET-094 (no alert). Turning it off for a running
   process stays DET-078, the tampering alert.
-- Version report (`scripts/version.sh`): `TTY auditing on for root`. Rollback removes the profile.
+- Version report (`scripts/version.sh`): `TTY auditing on for root` and the watcher's version. Rollback (and
+  `--tty-audit off`) removes the profile and the watcher; the watcher's probe goes when it stops.
 
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the
-command-line enricher, the capacity monitor, the process watcher, the DNS watcher, TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+command-line enricher, the capacity monitor, the process watcher, the DNS watcher, the shell watcher and TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
 The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
 `augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 

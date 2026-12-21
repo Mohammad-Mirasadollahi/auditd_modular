@@ -475,11 +475,11 @@
    "enabled": true,
    "showSubtechniques": false,
    "score": 2,
-   "comment": "DET-096 Shell history cleared (TTY audit); DET-060 Shell and program history tampering",
+   "comment": "DET-096 Shell history cleared (TTY audit, shell watcher); DET-060 Shell and program history tampering",
    "metadata": [
     {
      "name": "DET-096",
-     "value": "Shell history cleared (TTY audit) (Lab tested (#85))"
+     "value": "Shell history cleared (TTY audit, shell watcher) (Lab tested (#85, #87))"
     },
     {
      "name": "DET-060",
@@ -1772,11 +1772,11 @@
    "enabled": true,
    "showSubtechniques": false,
    "score": 2,
-   "comment": "DET-095 Command kept out of the shell history (TTY audit); DET-060 Shell and program history tampering",
+   "comment": "DET-095 Command kept out of the shell history (TTY audit, shell watcher); DET-060 Shell and program history tampering",
    "metadata": [
     {
      "name": "DET-095",
-     "value": "Command kept out of the shell history (TTY audit) (Lab tested (#85))"
+     "value": "Command kept out of the shell history (TTY audit, shell watcher) (Lab tested (#85, #87))"
     },
     {
      "name": "DET-060",

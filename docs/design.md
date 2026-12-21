@@ -27,6 +27,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-capacity: reads Laurel's log rate and the kernel queue ──> /var/log/auditd-modular/capacity.log
 (optional) auditd-modular-procwatch: kernel process events (killed processes) ──> USER records ──> kernel audit
 (optional) auditd-modular-dnswatch: DNS packets (UDP 53) + sending process ──> USER records ──> kernel audit
+(optional) auditd-modular-shellwatch: bash's readline() (uprobe, tracefs) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below), less the events the config file
@@ -70,6 +71,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-enrich` | `rust/src/bin/enrich/` | the enricher: command lines, EVENT, EVENT.Process/Network |
 | `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087) |
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
+| `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (each line typed into bash at once, EventID 134, DET-094/095/096; `deploy.sh --tty-audit`) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
