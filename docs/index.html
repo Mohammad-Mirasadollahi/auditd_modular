@@ -123,12 +123,32 @@ aside { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100vw); 
   box-shadow: var(--shadow); transform: translateX(105%); transition: transform .18s ease; display: flex; flex-direction: column; }
 @media (prefers-reduced-motion: reduce) { aside { transition: none; } }
 body.open aside { transform: none; } body.open .scrim { display: block; }
+/* the panel's pages: one at a time; going to another technique or detection from inside the panel slides the new
+   page in from the right (the old one out to the left), Back the other way */
+aside .pages { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+aside .page { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--panel); }
+aside .page.in-r { animation: pg-in-r .26s ease both; } aside .page.out-l { animation: pg-out-l .26s ease both; }
+aside .page.in-l { animation: pg-in-l .26s ease both; } aside .page.out-r { animation: pg-out-r .26s ease both; }
+aside .page.out-l, aside .page.out-r { pointer-events: none; }
+@keyframes pg-in-r { from { transform: translateX(60px); opacity: 0; } }
+@keyframes pg-in-l { from { transform: translateX(-60px); opacity: 0; } }
+@keyframes pg-out-l { to { transform: translateX(-60px); opacity: 0; } }
+@keyframes pg-out-r { to { transform: translateX(60px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { aside .page { animation: none !important; } }
+aside .back { display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 44px); margin: 0 0 10px;
+  border: 1px solid var(--line); background: var(--soft); color: var(--ink); border-radius: 8px; padding: 4px 10px 4px 8px;
+  font: inherit; font-size: 12.5px; cursor: pointer; }
+aside .back:hover { border-color: var(--focus); }
+aside .back:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+aside .back .arr { transition: transform .15s ease; }
+aside .back:hover .arr { transform: translateX(-3px); }
+aside .back .to { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 aside .head { padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
 aside .head h3 { margin: 0 0 4px; font-size: 18px; padding-right: 40px; overflow-wrap: anywhere; }
 aside .head .meta { color: var(--muted); font-size: 12.5px; display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: center; }
-aside .close { position: absolute; top: 12px; right: 14px; border: 0; background: var(--soft); color: var(--ink); width: 30px; height: 30px;
+aside .close { position: absolute; top: 12px; right: 14px; z-index: 2; border: 0; background: var(--soft); color: var(--ink); width: 30px; height: 30px;
   border-radius: 8px; cursor: pointer; font-size: 16px; }
-aside .body { overflow-y: auto; padding: 14px 20px 30px; }
+aside .body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 30px; }
 aside h4 { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 aside h4:first-child { margin-top: 4px; }
 .card { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel); }
@@ -185,8 +205,7 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
 <div class="scrim" id="scrim"></div>
 <aside id="drawer" aria-hidden="true" role="dialog" aria-labelledby="d-title">
   <button class="close" id="close" aria-label="Close">✕</button>
-  <div class="head" id="d-head"></div>
-  <div class="body" id="d-body"></div>
+  <div class="pages" id="pages"></div>
 </aside>
 <script>
 "use strict";
@@ -379,13 +398,13 @@ function detCard(d, m) {
     ${d.threat ? `<details><summary>Threat references</summary><div>${d.threat}</div></details>` : ""}
     ${d.notes ? `<details><summary>Notes</summary><div>${d.notes}</div></details>` : ""}</div>`;
 }
-function openTech(t) {
+function openTech(t, how) {
   state.sel = t;
   const isSub = t.includes(".");
   const own = direct[t] || [];
   const all = detsOf(t, !isSub);
   const tactics = T[t].tactics.map((s) => (DATA.attack.tactics.find((x) => x.short === s) || {name: s}).name);
-  $("d-head").innerHTML = `<h3 id="d-title">${esc(T[t].name)}</h3><div class="meta"><a href="${mitreUrl(t)}" target="_blank" rel="noopener">${t}</a>` +
+  const head = `<h3 id="d-title">${esc(T[t].name)}</h3><div class="meta"><a href="${mitreUrl(t)}" target="_blank" rel="noopener">${t}</a>` +
     (isSub ? ` · sub-technique of <button class="chip" data-t="${parentOf(t)}">${parentOf(t)} ${esc(T[parentOf(t)].name)}</button>` : "") +
     ` · ${tactics.map(esc).join(", ")} · <b>${all.length} detection${all.length === 1 ? "" : "s"}</b></div>`;
   let h = "";
@@ -414,12 +433,12 @@ function openTech(t) {
       `<div class="note"><a href="${esc(L.roadmap)}#to-do" target="_blank" rel="noopener">Roadmap</a></div>`;
   }
   if (!all.length && !siem.length && !plan.length) h += `<div class="empty">Not covered and not planned.</div>`;
-  showDrawer(h, "#" + t);
+  showDrawer({kind: "t", id: t, label: t + " " + T[t].name}, head, h, how);
 }
-function openDet(id) {
+function openDet(id, how) {
   const d = detById[id];
   state.sel = null;
-  $("d-head").innerHTML = `<h3 id="d-title">${d.nameHtml}</h3><div class="meta"><code>${d.id}</code>${statusPill(d.status)}` +
+  const head = `<h3 id="d-title">${d.nameHtml}</h3><div class="meta"><code>${d.id}</code>${statusPill(d.status)}` +
     `<span>${d.maps.length} technique${d.maps.length === 1 ? "" : "s"}</span></div>`;
   let h = detCard(d, null);
   h += `<h4>Techniques</h4>` + (d.maps.length ? d.maps.map((m) =>
@@ -427,21 +446,56 @@ function openDet(id) {
     (m.note ? `<div class="note" style="margin-top:4px">${m.note}</div>` : "") + "</div>").join("")
     : `<div class="empty">Telemetry: the registry maps no technique to it.</div>`);
   h += `<h4>MITRE cell in the registry</h4><div class="note">${d.mitre}</div>`;
-  showDrawer(h, "#" + id);
+  showDrawer({kind: "d", id, label: id + " " + strip(d.nameHtml)}, head, h, how);
 }
-function showDrawer(h, hash) {
-  $("d-body").innerHTML = h;
-  $("d-body").scrollTop = 0;
+/** The panel's pages: the one shown and those Back returns to (with where each was scrolled). */
+const nav = {cur: null, back: []};
+const isOpen = () => document.body.classList.contains("open");
+/** Shows a page in the panel. how: "new" (from the page: the history starts again), "fwd" (from inside the panel:
+ *  the page shown goes on the Back list) or "back" (the last page of that list). */
+function showDrawer(page, head, body, how) {
+  if (!isOpen()) how = "new";
+  if (nav.cur && nav.cur.kind === page.kind && nav.cur.id === page.id && how !== "back") how = "same";
+  const pages = $("pages"), old = pages.querySelector(".page:not(.out-l):not(.out-r)");
+  if (how === "fwd" && nav.cur) { nav.cur.scroll = old ? old.querySelector(".body").scrollTop : 0; nav.back.push(nav.cur); }
+  if (how === "new") nav.back = [];
+  nav.cur = page;
+  const prev = nav.back[nav.back.length - 1];
+  const backBtn = prev ? `<button class="back" id="back" title="Back to ${esc(prev.label)} (Backspace)"><span class="arr">←</span>Back` +
+    `<span class="to">${esc(prev.label)}</span></button>` : "";
+  const el = document.createElement("div");
+  el.className = "page";
+  el.innerHTML = `<div class="head">${backBtn}${head}</div><div class="body">${body}</div>`;
+  const slide = (how === "fwd" || how === "back") && old && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // the old page leaves (sliding, when it moves on or back), without its ids, which the new page now has
+  pages.querySelectorAll(".page").forEach((p) => {
+    p.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
+    if (!slide || p !== old) { p.remove(); return; }
+    p.classList.add(how === "fwd" ? "out-l" : "out-r");
+    p.addEventListener("animationend", () => p.remove(), {once: true});
+    setTimeout(() => p.remove(), 500);
+  });
+  if (slide) el.classList.add(how === "fwd" ? "in-r" : "in-l");
+  pages.appendChild(el);
+  el.querySelector(".body").scrollTop = how === "back" ? nav.restore || 0 : 0;
   document.body.classList.add("open");
   $("drawer").setAttribute("aria-hidden", "false");
+  const hash = "#" + page.id;
   if (location.hash !== hash) history.replaceState(null, "", hash);
   drawMatrix();
-  $("close").focus({preventScroll: true});
+  (prev ? $("back") : $("close")).focus({preventScroll: true});
+}
+function goBack() {
+  const p = nav.back.pop();
+  if (!p) return;
+  nav.restore = p.scroll; // where that page was scrolled
+  p.kind === "t" ? openTech(p.id, "back") : openDet(p.id, "back");
 }
 function closeDrawer() {
   document.body.classList.remove("open");
   $("drawer").setAttribute("aria-hidden", "true");
   state.sel = null;
+  nav.cur = null; nav.back = [];
   history.replaceState(null, "", location.pathname + location.search);
   drawMatrix();
 }
@@ -450,13 +504,22 @@ function closeDrawer() {
 document.addEventListener("click", (e) => {
   const tog = e.target.closest("[data-tog]");
   if (tog) { e.stopPropagation(); const t = tog.dataset.tog; setOpen(t, !state.open.has(t)); return; }
+  if (e.target.closest("#back")) { goBack(); return; }
+  // a link inside the panel moves on in it; one on the page starts again
+  const how = e.target.closest("#drawer") ? "fwd" : "new";
   const tEl = e.target.closest("[data-t]");
-  if (tEl) { openTech(tEl.dataset.t); return; }
+  if (tEl) { openTech(tEl.dataset.t, how); return; }
   const dEl = e.target.closest("[data-d]");
-  if (dEl) { openDet(dEl.dataset.d); return; }
+  if (dEl) { openDet(dEl.dataset.d, how); return; }
 });
 $("scrim").onclick = closeDrawer; $("close").onclick = closeDrawer;
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("open")) closeDrawer(); });
+document.addEventListener("keydown", (e) => {
+  if (!isOpen()) return;
+  if (e.key === "Escape") closeDrawer();
+  // Backspace (outside a text field) or Alt+Left: the panel's Back
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (nav.back.length && ((e.key === "Backspace" && !typing) || (e.key === "ArrowLeft" && e.altKey))) { e.preventDefault(); goBack(); }
+});
 $("q").addEventListener("input", (e) => { state.q = e.target.value.trim().toLowerCase(); drawMatrix(); drawDets(); });
 $("subs").onchange = (e) => { state.subs = e.target.checked; for (const t of parents()) setOpen(t, state.subs); };
 if (state.subs) for (const t of parents()) state.open.add(t);
@@ -472,7 +535,7 @@ follow($("matrix"), hs()); follow(hs(), $("matrix"));
 $("tab-matrix").onclick = () => { tab("matrix"); syncWidth(); }; $("tab-dets").onclick = () => tab("dets");
 function fromHash() {
   const h = decodeURIComponent(location.hash.slice(1));
-  if (T[h]) openTech(h); else if (detById[h]) openDet(h);
+  if (T[h]) openTech(h, "new"); else if (detById[h]) openDet(h, "new");
 }
 window.addEventListener("hashchange", fromHash);
 drawMatrix(); drawDets(); fromHash();
