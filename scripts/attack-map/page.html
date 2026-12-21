@@ -12,6 +12,7 @@
   --c0: #ffffff; --c1: #dbe7fb; --c2: #a9c6f5; --c3: #6d9eea; --c4: #2f6fd6; --c4ink: #ffffff;
   --plan: #d99a1e; --plan-bg: #fdf3dd; --siem: #7c5cc4; --ok: #1f7a4d; --ok-bg: #e2f4ea; --warn: #9a5b00; --warn-bg: #fdf0d8;
   --focus: #2f6fd6; --shadow: 0 10px 30px rgba(20, 30, 50, .18);
+  --cline: #c9ced6; --bar: #9aa1ab; --bar-open: #5f6670;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -19,6 +20,7 @@
     --c0: #1a1e25; --c1: #1d3050; --c2: #24477a; --c3: #2f62ad; --c4: #4a86e8; --c4ink: #0b1220;
     --plan: #e0a93a; --plan-bg: #3a2f17; --siem: #a68cf0; --ok: #5fd39a; --ok-bg: #173527; --warn: #f0b75a; --warn-bg: #3a2c14;
     --focus: #7fb0ff; --shadow: 0 10px 30px rgba(0, 0, 0, .5);
+    --cline: #3a414c; --bar: #4b525d; --bar-open: #7a828e;
   }
 }
 * { box-sizing: border-box; }
@@ -27,7 +29,12 @@ html, body { margin: 0; background: var(--bg); color: var(--ink);
 a { color: var(--focus); }
 code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
   padding: 1px 4px; border-radius: 4px; word-break: break-word; }
-header { padding: 20px 24px 8px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: flex-end; }
+/* the band at the top in the colours of attack.mitre.org */
+.brand { background: #c63f1f; color: #fff; padding: 12px 24px; display: flex; align-items: center; gap: 14px; }
+.brand b { font-size: 22px; letter-spacing: .02em; }
+.brand span { opacity: .9; font-size: 14px; border-left: 1px solid rgba(255,255,255,.6); padding-left: 14px; }
+.brand a { color: #fff; margin-left: auto; font-size: 13px; }
+header { padding: 16px 24px 8px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: flex-end; }
 header h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
 header .sub { color: var(--muted); margin-top: 2px; }
 .stats { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -47,29 +54,41 @@ label.tg { display: inline-flex; gap: 6px; align-items: center; color: var(--mut
 .legend i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -3px; margin-right: 5px;
   border: 1px solid var(--line); }
 main { padding: 12px 24px 40px; }
-.matrix { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(168px, 1fr); gap: 8px; overflow-x: auto;
-  padding-bottom: 8px; align-items: start; }
-.col h2 { font-size: 12.5px; margin: 0 0 6px; padding: 8px 8px 7px; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 8px; position: sticky; top: 0; }
-.col h2 small { display: block; color: var(--muted); font-weight: 400; font-size: 11.5px; }
-.cell { display: block; width: 100%; text-align: left; font: inherit; font-size: 12.5px; line-height: 1.3; color: var(--ink);
-  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px 6px 8px; margin: 0 0 4px; cursor: pointer;
-  background: var(--c0); position: relative; }
-.cell:hover { border-color: var(--focus); }
-.cell:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.cell .id { color: var(--muted); font-size: 11px; }
-.cell .foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
-.cell .n { margin-left: auto; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 6px;
-  border-radius: 999px; background: rgba(255, 255, 255, .55); color: #1b1f24; }
+/* the matrix, laid out like the ATT&CK matrix (attack.mitre.org): a column per tactic, a technique's sub-techniques
+   in a column to its right, opened and closed with the bar between them */
+.matrix { display: flex; align-items: flex-start; overflow-x: auto; background: var(--panel); border: 1px solid var(--line);
+  padding: 0 6px 10px; }
+.col { flex: 0 0 auto; padding: 0 4px; }
+.col h2 { margin: 0 0 4px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2;
+  background: var(--panel); }
+.col h2 small { display: block; font-size: 12px; font-weight: 400; color: var(--ink); padding: 2px 0 5px;
+  border-bottom: 1px solid var(--ink); }
+.trow { display: flex; align-items: stretch; margin-top: 3px; }
+.cell { display: flex; align-items: center; gap: 4px; width: 162px; text-align: left; font: inherit; font-size: 12.5px;
+  line-height: 1.22; color: var(--ink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
+  padding: 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
+.trow.has-subs > .cell { width: 150px; }
+.cell .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cell .cnt { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.cell .tid { display: none; color: var(--muted); font-size: 10.5px; }
+.show-ids .cell .tid { display: block; }
+.cell .n { align-self: flex-start; font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 5px;
+  border-radius: 999px; background: rgba(255, 255, 255, .7); color: #1b1f24; }
+.cell:hover { outline: 1px solid var(--focus); z-index: 1; }
+.cell:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
 .cell.l1 { background: var(--c1); } .cell.l2 { background: var(--c2); } .cell.l3 { background: var(--c3); }
-.cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .id { color: inherit; opacity: .8; }
+.cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .cnt, .cell.l4 .tid { color: inherit; opacity: .85; }
 .cell.plan { box-shadow: inset 4px 0 0 var(--plan); }
 .cell.siem:not(.l1):not(.l2):not(.l3):not(.l4) { border-style: dashed; border-color: var(--siem); }
-.cell.sub { margin-left: 12px; width: calc(100% - 12px); font-size: 12px; }
 .cell.dim { opacity: .28; }
-.cell.sel { outline: 2px solid var(--focus); }
-.tog { font-size: 11px; opacity: .85; padding: 0 4px; border-radius: 4px; }
-.tog:hover { background: rgba(127, 127, 127, .25); }
+.cell.sel { outline: 2px solid var(--focus); z-index: 2; }
+.sidebar { flex: 0 0 12px; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar); color: #fff;
+  font-size: 10px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+.sidebar:hover, .sidebar.open { background: var(--bar-open); }
+.sidebar:focus-visible { outline: 2px solid var(--focus); }
+.subs { display: flex; flex-direction: column; }
+.subs .cell { width: 196px; border-top-width: 0; }
+.subs .cell:first-child { border-top-width: 1px; }
 /* detections tab */
 table.dets { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .dets th, .dets td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -113,9 +132,10 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
 </style>
 </head>
 <body>
+<div class="brand"><b>Auditd-Modular</b><span>MITRE ATT&amp;CK® coverage</span><a href="https://github.com/Mohammad-Mirasadollahi/auditd_modular">GitHub</a></div>
 <header>
   <div>
-    <h1>Auditd-Modular · MITRE ATT&amp;CK coverage</h1>
+    <h1>Detection coverage of the ATT&amp;CK matrix</h1>
     <div class="sub" id="sub"></div>
   </div>
   <div class="stats" id="stats"></div>
@@ -214,32 +234,33 @@ function matches(t) {
   if (t.toLowerCase().includes(q) || T[t].name.toLowerCase().includes(q)) return true;
   return detsOf(t, false).some((d) => d.id.toLowerCase().includes(q) || d.name.toLowerCase().includes(q) || strip(d.key).toLowerCase().includes(q));
 }
-function cell(t, isSub) {
+function cellHtml(t, isSub) {
   const withSubs = !isSub;
   const n = detsOf(t, withSubs).length;
   const plan = state.plan && anyOf(planBy, t, withSubs);
   const siem = anyOf(siemBy, t, withSubs);
-  const subs = subsOf[t] || [];
-  const visibleSubs = subs.filter((s) => T[s].platforms.includes("Linux") || direct[s] || siemBy[s] || planBy[s]);
   const cls = ["cell", "l" + level(n)];
-  if (isSub) cls.push("sub");
   if (plan) cls.push("plan");
   if (siem) cls.push("siem");
   if (state.sel === t) cls.push("sel");
-  const hit = matches(t) || (!isSub && visibleSubs.some(matches));
+  const subs = isSub ? [] : visibleSubs(t);
+  const hit = matches(t) || subs.some(matches);
   if (state.q && !hit) cls.push("dim");
-  const open = state.subs || state.open.has(t);
-  const tog = !isSub && visibleSubs.length ? `<span class="tog" data-tog="${t}" title="Show or hide its ${visibleSubs.length} sub-techniques">${open ? "▾" : "▸"} ${visibleSubs.length} sub</span>` : "";
   const title = `${t} ${T[t].name}: ${n} detection${n === 1 ? "" : "s"}${plan ? ", planned" : ""}${siem ? ", SIEM rule" : ""}`;
-  let h = `<button class="${cls.join(" ")}" data-t="${t}" title="${esc(title)}">${esc(T[t].name)}` +
-    `<span class="foot"><span class="id">${t}</span>${tog}${n ? `<span class="n" title="${n} detection${n === 1 ? "" : "s"}">${n}</span>` : ""}</span></button>`;
-  if (!isSub && open) {
-    for (const s of visibleSubs) {
-      if (state.only && !direct[s] && !(state.plan && planBy[s]) && !siemBy[s]) continue;
-      h += cell(s, true);
-    }
-  }
-  return h;
+  return `<button class="${cls.join(" ")}" data-t="${t}" title="${esc(title)}"><span class="name">${esc(T[t].name)}` +
+    (subs.length ? ` <span class="cnt">(${subs.length})</span>` : "") + `<span class="tid">${t}</span></span>` +
+    (n ? `<span class="n" title="${n} detection${n === 1 ? "" : "s"}">${n}</span>` : "") + "</button>";
+}
+const visibleSubs = (t) => (subsOf[t] || []).filter((s) => T[s].platforms.includes("Linux") || direct[s] || siemBy[s] || planBy[s]);
+/** a technique: its cell, the bar, and (when open) its sub-techniques in a column to the right */
+function techRow(t) {
+  const subs = visibleSubs(t);
+  if (!subs.length) return `<div class="trow">${cellHtml(t, false)}</div>`;
+  const open = state.subs || state.open.has(t);
+  const shown = subs.filter((s) => !state.only || direct[s] || (state.plan && planBy[s]) || siemBy[s]);
+  return `<div class="trow has-subs">${cellHtml(t, false)}<button class="sidebar${open ? " open" : ""}" data-tog="${t}" ` +
+    `aria-expanded="${open}" title="${open ? "Hide" : "Show"} the ${subs.length} sub-techniques of ${t}">${open ? "◂" : "▸"}</button>` +
+    (open && shown.length ? `<div class="subs">${shown.map((s) => cellHtml(s, true)).join("")}</div>` : "") + "</div>";
 }
 function drawMatrix() {
   const cols = [];
@@ -250,10 +271,11 @@ function drawMatrix() {
     ts.sort((a, b) => T[a].name.localeCompare(T[b].name));
     const cov = ts.filter((t) => detsOf(t, true).length).length;
     const shown = ts.filter((t) => !state.only || detsOf(t, true).length || (state.plan && anyOf(planBy, t, true)) || anyOf(siemBy, t, true));
-    cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${cov} of ${ts.length} covered</small></h2>` +
-      shown.map((t) => cell(t, false)).join("") + "</div>");
+    cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${ts.length} techniques · ${cov} covered</small></h2>` +
+      shown.map(techRow).join("") + "</div>");
   }
   $("matrix").innerHTML = cols.join("");
+  $("matrix").classList.toggle("show-ids", !!state.ids);
 }
 
 // detections tab
