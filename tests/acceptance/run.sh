@@ -3,7 +3,7 @@
 # Each test runs a harmless command tagged with a unique marker, then searches Laurel's output for it.
 # Matching JSON lines are saved under captures/ for the detection registry.
 #
-# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 80))
+# Usage: sh tests/acceptance/run.sh [test numbers...]   (default: the core tests 1-9; all: $(seq 1 86))
 # Exit status: 0 when no test failed, 1 otherwise.
 set -u
 
@@ -22,7 +22,7 @@ start_line=$(wc -l < "$LOG")
 start_ino=$(stat -c %i "$LOG")
 
 . "$REPO/tests/acceptance/lib.sh"
-# The tests, t1 ... t84, by topic (tests/acceptance/cases/)
+# The tests, t1 ... t86, by topic (tests/acceptance/cases/)
 . "$REPO/tests/acceptance/cases/core.sh"
 . "$REPO/tests/acceptance/cases/syscalls.sh"
 . "$REPO/tests/acceptance/cases/persistence.sh"
@@ -53,6 +53,7 @@ start_ino=$(stat -c %i "$LOG")
 . "$REPO/tests/acceptance/cases/sockcall.sh"
 . "$REPO/tests/acceptance/cases/dns_enc.sh"
 . "$REPO/tests/acceptance/cases/dns_tcp.sh"
+. "$REPO/tests/acceptance/cases/history.sh"
 
 TESTS=${*:-1 2 3 4 5 6 7 8 9}
 for n in $TESTS; do
