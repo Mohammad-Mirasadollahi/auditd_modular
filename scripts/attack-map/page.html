@@ -12,7 +12,6 @@
   --c0: #ffffff; --c1: #dbe7fb; --c2: #a9c6f5; --c3: #6d9eea; --c4: #2f6fd6; --c4ink: #ffffff;
   --plan: #d99a1e; --plan-bg: #fdf3dd; --siem: #7c5cc4; --ok: #1f7a4d; --ok-bg: #e2f4ea; --warn: #9a5b00; --warn-bg: #fdf0d8;
   --focus: #2f6fd6; --shadow: 0 10px 30px rgba(20, 30, 50, .18);
-  --cline: #555555; --bar: #b3b3b3; --bar-open: #5a5a5a; --colbg: #e2e2e2; --tink: #2b4f8e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -20,7 +19,6 @@
     --c0: #1a1e25; --c1: #1d3050; --c2: #24477a; --c3: #2f62ad; --c4: #4a86e8; --c4ink: #0b1220;
     --plan: #e0a93a; --plan-bg: #3a2f17; --siem: #a68cf0; --ok: #5fd39a; --ok-bg: #173527; --warn: #f0b75a; --warn-bg: #3a2c14;
     --focus: #7fb0ff; --shadow: 0 10px 30px rgba(0, 0, 0, .5);
-    --cline: #59616c; --bar: #4b525d; --bar-open: #8a929e; --colbg: #20252d; --tink: #a9c4f0;
   }
 }
 * { box-sizing: border-box; }
@@ -29,12 +27,7 @@ html, body { margin: 0; background: var(--bg); color: var(--ink);
 a { color: var(--focus); }
 code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
   padding: 1px 4px; border-radius: 4px; word-break: break-word; }
-/* the band at the top in the colours of attack.mitre.org */
-.brand { background: #c63f1f; color: #fff; padding: 12px 24px; display: flex; align-items: center; gap: 14px; }
-.brand b { font-size: 22px; letter-spacing: .02em; }
-.brand span { opacity: .9; font-size: 14px; border-left: 1px solid rgba(255,255,255,.6); padding-left: 14px; }
-.brand a { color: #fff; margin-left: auto; font-size: 13px; }
-header { padding: 16px 24px 8px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: flex-end; }
+header { padding: 20px 24px 8px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: flex-end; }
 header h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
 header .sub { color: var(--muted); margin-top: 2px; }
 .stats { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -62,37 +55,33 @@ main { padding: 12px 24px 40px; }
   background: var(--bg); border-top: 1px solid var(--line); }
 .hscroll > div { height: 1px; }
 .hscroll[hidden] { display: none; }
-/* the matrix, laid out like the ATT&CK matrix (attack.mitre.org): a column per tactic, a technique's sub-techniques
-   in a column to its right, the technique centred beside them and the bar between them to open and close them */
-.matrix { display: flex; align-items: stretch; overflow-x: auto; background: var(--panel); border: 1px solid var(--line);
-  font-family: Roboto, "Helvetica Neue", Arial, system-ui, sans-serif; }
-.col { flex: 0 0 auto; padding: 0 6px 10px; display: flex; flex-direction: column; align-items: center; }
-.col h2 { align-self: stretch; }
+/* the matrix: a column per tactic; a technique with sub-techniques has a bar on its right that opens them in a
+   column beside it (as on attack.mitre.org), in the cards and colours of this page */
+.matrix { display: flex; align-items: flex-start; gap: 8px; overflow-x: auto; padding-bottom: 8px; }
+.col { flex: 0 0 auto; min-width: 180px; display: flex; flex-direction: column; align-items: center; }
+.col h2 { align-self: stretch; font-size: 12.5px; margin: 0 0 6px; padding: 8px 8px 7px; text-align: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.col h2 small { display: block; color: var(--muted); font-weight: 400; font-size: 11.5px; }
 /* the techniques of a tactic: one block, centred under the tactic's name, its rows aligned on the left */
 .tlist { width: max-content; }
-.col:nth-child(odd) { background: var(--colbg); }
-.col h2 { margin: 0 0 6px; padding: 10px 4px 0; text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2; }
-.col h2 small { display: block; font-size: 12.5px; font-weight: 400; color: var(--ink); padding: 2px 0 4px; }
-.trow { display: flex; align-items: center; margin: 0 0 6px; transition: margin .3s ease; }
+.trow { display: flex; align-items: center; margin: 0 0 4px; transition: margin .3s ease; }
 /* an open technique and its sub-techniques form a group: more room above and below it (the margins of two groups
    side by side collapse into one 14 px gap) */
 .trow.open { margin: 14px 0; }
 .tlist > .trow.open:first-child { margin-top: 0; }
-.cell { display: flex; align-items: center; gap: 4px; width: 130px; text-align: left; font: inherit; font-size: 13px;
-  line-height: 1.1; color: var(--tink); background: var(--c0); border: 1px solid var(--cline); border-radius: 0;
-  padding: 3px 3px 3px 4px; margin: 0; cursor: pointer; position: relative; min-height: 28px; }
-.trow > .cell { width: 132px; }
-.trow:not(.has-subs) > .cell { width: 141px; } /* as wide as a technique and its bar: the right edges line up */
-.cell .name { flex: 1; min-width: 0; }
-.cell .cnt { color: var(--tink); font-size: 10px; white-space: nowrap; }
-.cell .tid { display: none; color: var(--muted); font-size: 10.5px; }
-.show-ids .cell .tid { display: block; }
-.cell .n { align-self: flex-start; font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 4px;
-  border-radius: 999px; background: rgba(255, 255, 255, .75); color: #1b1f24; }
-.cell:hover { text-decoration: underline; }
-.cell:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
-.cell.l1 { background: var(--c1); } .cell.l2 { background: var(--c2); } .cell.l3 { background: var(--c3); color: #0b1f3f; }
-.cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .cnt, .cell.l4 .tid { color: inherit; opacity: .85; }
+.cell { display: block; width: 180px; text-align: left; font: inherit; font-size: 12.5px; line-height: 1.3; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 0; cursor: pointer;
+  background: var(--c0); position: relative; }
+.trow.has-subs > .cell { width: 167px; } /* with its bar as wide as a technique without one: the right edges line up */
+.cell:hover { border-color: var(--focus); }
+.cell:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; z-index: 1; }
+.cell .id { color: var(--muted); font-size: 11px; }
+.cell .foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.cell .nsub { color: var(--muted); font-size: 11px; }
+.cell .n { margin-left: auto; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 6px;
+  border-radius: 999px; background: rgba(255, 255, 255, .55); color: #1b1f24; }
+.cell.l1 { background: var(--c1); } .cell.l2 { background: var(--c2); } .cell.l3 { background: var(--c3); }
+.cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .id, .cell.l4 .nsub { color: inherit; opacity: .8; }
 .cell.plan { box-shadow: inset 4px 0 0 var(--plan); }
 .cell.siem:not(.l1):not(.l2):not(.l3):not(.l4) { border-style: dashed; border-color: var(--siem); }
 .cell.dim { opacity: .28; }
@@ -106,14 +95,15 @@ main { padding: 12px 24px 40px; }
 .sidebar::before { transition: transform .3s ease; }
 .trow:not(.open) .sidebar::before { transform: scaleY(.6); }
 @media (prefers-reduced-motion: reduce) { .trow, .subwrap, .sidebar::before { transition: none; } }
-.sidebar { flex: 0 0 9px; align-self: stretch; border: 0; padding: 0; margin: 0; cursor: pointer; background: var(--bar);
-  display: flex; align-items: center; justify-content: center; min-height: 28px; }
-.sidebar::before { content: ""; width: 3px; height: 8px; border-left: 1px solid #fff; border-right: 1px solid #fff; opacity: .9; }
-.sidebar:hover, .sidebar.open { background: var(--bar-open); }
-.sidebar:focus-visible { outline: 2px solid var(--focus); }
+.sidebar { flex: 0 0 10px; align-self: stretch; margin-left: 3px; border: 1px solid var(--line); border-radius: 6px; padding: 0;
+  cursor: pointer; background: var(--soft); display: flex; align-items: center; justify-content: center; min-height: 30px; }
+.sidebar::before { content: ""; width: 2px; height: 10px; border-left: 1px solid var(--muted); border-right: 1px solid var(--muted); }
+.sidebar:hover, .sidebar.open { background: var(--focus); border-color: var(--focus); }
+.sidebar:hover::before, .sidebar.open::before { border-color: #fff; }
+.sidebar:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* a small gap between the sub-techniques, and between them and the bar, so that each stands apart */
-.subs { display: flex; flex-direction: column; gap: 3px; width: max-content; padding-left: 3px; }
-.subs .cell { width: auto; min-width: 150px; white-space: nowrap; }
+.subs { display: flex; flex-direction: column; gap: 4px; width: max-content; padding-left: 4px; }
+.subs .cell { width: 180px; font-size: 12px; }
 /* detections tab */
 table.dets { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .dets th, .dets td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -157,10 +147,9 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
 </style>
 </head>
 <body>
-<div class="brand"><b>Auditd-Modular</b><span>MITRE ATT&amp;CK® coverage</span><a href="https://github.com/Mohammad-Mirasadollahi/auditd_modular">GitHub</a></div>
 <header>
   <div>
-    <h1>Detection coverage of the ATT&amp;CK matrix</h1>
+    <h1>Auditd-Modular · MITRE ATT&amp;CK coverage</h1>
     <div class="sub" id="sub"></div>
   </div>
   <div class="stats" id="stats"></div>
@@ -272,9 +261,9 @@ function cellHtml(t, isSub) {
   const hit = matches(t) || subs.some(matches);
   if (state.q && !hit) cls.push("dim");
   const title = `${t} ${T[t].name}: ${n} detection${n === 1 ? "" : "s"}${plan ? ", planned" : ""}${siem ? ", SIEM rule" : ""}`;
-  return `<button class="${cls.join(" ")}" data-t="${t}" title="${esc(title)}"><span class="name">${esc(T[t].name)}` +
-    (subs.length ? ` <span class="cnt">(${subs.length})</span>` : "") + `<span class="tid">${t}</span></span>` +
-    (n ? `<span class="n" title="${n} detection${n === 1 ? "" : "s"}">${n}</span>` : "") + "</button>";
+  return `<button class="${cls.join(" ")}" data-t="${t}" title="${esc(title)}">${esc(T[t].name)}<span class="foot">` +
+    `<span class="id">${t}</span>` + (subs.length ? `<span class="nsub">· ${subs.length} sub</span>` : "") +
+    (n ? `<span class="n" title="${n} detection${n === 1 ? "" : "s"}">${n}</span>` : "") + "</span></button>";
 }
 const visibleSubs = (t) => (subsOf[t] || []).filter((s) => T[s].platforms.includes("Linux") || direct[s] || siemBy[s] || planBy[s]);
 /** a technique: its cell, the bar, and (when open) its sub-techniques in a column to the right */
@@ -356,12 +345,11 @@ function drawMatrix() {
     ts.sort((a, b) => T[a].name.localeCompare(T[b].name));
     const cov = ts.filter((t) => detsOf(t, true).length).length;
     const shown = ts.filter((t) => !state.only || detsOf(t, true).length || (state.plan && anyOf(planBy, t, true)) || anyOf(siemBy, t, true));
-    cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${ts.length} techniques · ${cov} covered</small></h2>` +
+    cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${cov} of ${ts.length} covered</small></h2>` +
       `<div class="tlist">${shown.map(techRow).join("")}</div></div>`);
   }
   $("matrix").innerHTML = cols.join("");
   watchWidth();
-  $("matrix").classList.toggle("show-ids", !!state.ids);
 }
 
 // detections tab
