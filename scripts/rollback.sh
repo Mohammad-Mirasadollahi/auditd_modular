@@ -94,6 +94,14 @@ if [ -f /etc/systemd/system/auditd-modular-flowwatch.service ]; then
   systemctl daemon-reload
   echo "byte count watcher removed"
 fi
+if [ -f /etc/systemd/system/auditd-modular-collectwatch.service ]; then
+  # its probes and trace buffer are removed when it stops
+  systemctl disable --now auditd-modular-collectwatch.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-collectwatch.service /usr/local/sbin/auditd-modular-collectwatch "$BACKUP/" 2>/dev/null || true
+  [ -f /etc/auditd-modular/collectwatch.conf ] && mv /etc/auditd-modular/collectwatch.conf "$BACKUP/"
+  systemctl daemon-reload
+  echo "collection watcher removed"
+fi
 if [ -f /etc/auditd-modular/decoys ]; then
   # deploy --decoy: only the files that deploy itself made, listed there
   while IFS= read -r f; do [ -f "$f" ] && mv "$f" "$BACKUP/decoy-$(basename "$f")" && echo "decoy removed: $f"; done < /etc/auditd-modular/decoys

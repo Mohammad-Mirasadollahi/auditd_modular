@@ -1,0 +1,40 @@
+[Unit]
+Description=Auditd-Modular collection watcher: programs that gather data on this host (EventIDs 160 to 165)
+Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/event-ids.md
+After=auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+# Different files within a minute; change them in /etc/auditd-modular/collectwatch.conf, with
+# IGNORE=/path/of/backup,/opt/scanner/ (programs of this host whose work is to read everything),
+# SHARES=/mnt/x and MEDIA=/mnt/y (mount points to treat as a network share or a removable disk)
+Environment=BULK=300 SHARE=100 COPY=100 IGNORE= SHARES= MEDIA=
+EnvironmentFile=-/etc/auditd-modular/collectwatch.conf
+ExecStart=/usr/local/sbin/auditd-modular-collectwatch --bulk ${BULK} --share ${SHARE} --copy ${COPY} --ignore ${IGNORE} --shares ${SHARES} --media ${MEDIA}
+Restart=always
+RestartSec=1
+# tracefs (/sys/kernel/tracing) belongs to root
+User=root
+# CAP_SYS_PTRACE: the program files of other users' processes. CAP_DAC_READ_SEARCH: the first bytes of a written file tell its format
+AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/kernel/tracing
+ProtectHome=read-only
+# not PrivateTmp: archives are made in /tmp
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictRealtime=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target
