@@ -168,7 +168,7 @@ def ev(n, f):
     if t == 'arith':
         a, b = num(scalar(ev(n[2], f))), num(scalar(ev(n[3], f)))
         if a is None or b is None: return None
-        return {'+': a + b, '-': a - b, '*': a * b, '/': a / b}[n[1]]
+        return a + b if n[1] == '+' else a - b if n[1] == '-' else a * b if n[1] == '*' else a / b if b else None  # x / 0 is null
     if t == 'call':
         name, args = n[1], n[2]
         if name not in FUNCS: raise SyntaxError(f'function {name} not simulated')
@@ -308,6 +308,7 @@ REQ = {
     'auditd_modular_listening_port': 'dest dest_port state user process_id',
     'auditd_modular_service': 'dest service service_name status',
     'auditd_modular_network_traffic': 'action dest dest_ip dest_port src direction user process_id',
+    'auditd_modular_network_flow': 'action dest dest_port src direction transport bytes_out bytes_in bytes user process_id process',
     'auditd_modular_dns': 'message_type query query_type record_type dest src src_port transport answer_count',
     'auditd_modular_change_audit': 'action status change_type object_category object dest',
     'auditd_modular_change_account': 'action status change_type object_category object user src_user dest command',
@@ -323,6 +324,7 @@ ALLOWED = {  # CIM 6.4 prescribed values
     'auditd_modular_filesystem': {'action': {'acl_modified', 'created', 'deleted', 'modified', 'read'}},
     'auditd_modular_network_traffic': {'action': {'allowed', 'blocked', 'teardown'}, 'direction': {'inbound', 'outbound'},
                                        'transport': {'icmp', 'tcp', 'udp'}},
+    'auditd_modular_network_flow': {'action': {'allowed'}, 'direction': {'inbound', 'outbound'}},
     'auditd_modular_dns': {'message_type': {'Query', 'Response'}},
     'auditd_modular_service': {'status': {'critical', 'started', 'stopped', 'warning'}},
     'auditd_modular_alert': {'severity': {'critical', 'high', 'medium', 'low', 'informational', 'unknown'},
@@ -340,7 +342,9 @@ WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular
             ('auditd-modular-hostwatch MEMORY_OPEN', 'amod_target_pid'), ('auditd-modular-enumwatch PROCESS_LIST', 'amod_list_how'),
             ('auditd-modular-enumwatch HOST_', 'amod_enum_what'), ('auditd-modular-hostwatch CPU_NETWORK', 'amod_pid'),
             ('auditd-modular-enumwatch NAMESPACE_CLONE', 'amod_namespaces'), ('auditd-modular-enumwatch MEMORY_ACCESS', 'amod_target_pid'),
-            ('auditd-modular-enumwatch AGENT_CONNECT', 'amod_agent'), ('auditd-modular-enumwatch LISTEN_UNBOUND', 'amod_listen_port'))
+            ('auditd-modular-enumwatch AGENT_CONNECT', 'amod_agent'), ('auditd-modular-enumwatch LISTEN_UNBOUND', 'amod_listen_port'),
+            ('auditd-modular-flowwatch FLOW', 'amod_flow_sent'), ('auditd-modular-flowwatch LARGE_UPLOAD', 'amod_flow_sent'),
+            ('auditd-modular-flowwatch NEW_SENDER', 'amod_flow_program'))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
