@@ -1,8 +1,8 @@
 # Roadmap: exfiltration, open and stealthy
 
 What is planned to detect data leaving a Linux host: every exfiltration technique of
-[ATT&CK TA0010](https://attack.mitre.org/tactics/TA0010/) (v20.1), and the ways to do it without being noticed. **Nothing in
-this file is built yet**, except where the column "Today" names a detection. What is covered now is in
+[ATT&CK TA0010](https://attack.mitre.org/tactics/TA0010/) (v20.1), and the ways to do it without being noticed. **Phase 1 is
+built** (DET-132 to DET-134); of the rest only what the column "Today" names. What is covered now is in
 [attack-coverage.md](attack-coverage.md); general plans are in [roadmap.md](roadmap.md).
 
 - [The rule](#the-rule)
@@ -26,10 +26,10 @@ Names (of a program, a domain, a cloud service) are labels on such an event, nev
 a tool of our own, a renamed copy of the usual tool, and an ordinary use that must stay silent.
 
 ## Where we are: measured
-The pipeline records that a connection was **opened**, not how much was **sent**. Lab test on kernel 7.0 (2026-12-22): one process
+Before phase 1 the pipeline recorded that a connection was **opened**, not how much was **sent**. Lab test on kernel 7.0 (2026-12-22): one process
 per way, about 1 MB each over loopback; beside it, a sum kept in the kernel by the tracepoint `sock:sock_send_length`.
 
-| Way of sending | Pipeline today | Sum in the kernel |
+| Way of sending | Pipeline before phase 1 | Sum in the kernel |
 | :--- | :--- | :--- |
 | TCP, `send` | connection only (EventID 3) | 1 000 000 bytes |
 | TCP, `write` | connection only | 1 000 000 bytes |
@@ -42,7 +42,8 @@ per way, about 1 MB each over loopback; beside it, a sum kept in the kernel by t
 | `AF_VSOCK` (to the hypervisor), the attempt | **nothing** | no route on the lab: no byte sent |
 
 The sum cost about 0.5 microseconds a send (300 000 sends of 100 bytes, three runs with and without). It is made in the kernel, so
-it does not produce an event for each packet. This is the base of phase 1.
+it does not produce an event for each packet. This is the base of phase 1. The finished watcher counts all of these ways except the last two (the
+Unix pair is a hand-over, X5), and io_uring, exactly (test 105). It needs more fields than this first sum and costs more: [performance.md](performance.md#byte-count-watcher-eventids-158-159).
 
 Other gaps in today's rules that matter here:
 - **DET-104 (DNS tunnel) counts within 60 seconds**: 14 long names a minute stay under its limit of 15, which is roughly 3 MB a day
@@ -51,18 +52,17 @@ Other gaps in today's rules that matter here:
 - **io_uring by a service**: `io_uring_setup` is recorded only for processes of a login session (`auid` set).
 - **The trusted list** leaves out connections of some system programs run by the system. Someone with root can start exactly those
   programs as a service and send data with them.
-- **Inbound connections** are looked at once a second and without a size: data that is *fetched from* the host leaves no trace of
-  its amount.
+- **Inbound connections** were looked at without a size. Since phase 1 the amount is recorded (EventID 158, `inbound`); nothing alerts on it yet (X15).
 
 ## Methods: open
 "Items" are in [What to build](#what-to-build).
 
 | Technique | How it is done on Linux | Today | Items |
 | :--- | :--- | :--- | :--- |
-| [T1041](https://attack.mitre.org/techniques/T1041/) Over the C2 channel | the shell or implant sends files through the connection it already has | the shell itself (DET-097) | X1, X2, X5 |
-| [T1048](https://attack.mitre.org/techniques/T1048/) Over another protocol | a second connection, to another address | connection | X1, X2, X5 |
+| [T1041](https://attack.mitre.org/techniques/T1041/) Over the C2 channel | the shell or implant sends files through the connection it already has | the shell itself (DET-097), bytes (DET-132, DET-133) | X5 |
+| [T1048](https://attack.mitre.org/techniques/T1048/) Over another protocol | a second connection, to another address | connection, bytes (DET-132, DET-133) | X5 |
 | [T1048.001](https://attack.mitre.org/techniques/T1048/001/) Symmetric encryption | own cipher on a TCP or UDP socket | connection | X1, X5, X6 |
-| [T1048.002](https://attack.mitre.org/techniques/T1048/002/) Asymmetric encryption | HTTPS, SSH/SFTP, FTPS, QUIC | connection | X1, X2, X5 |
+| [T1048.002](https://attack.mitre.org/techniques/T1048/002/) Asymmetric encryption | HTTPS, SSH/SFTP, FTPS, QUIC | connection, bytes (DET-132, DET-133) | X5 |
 | [T1048.003](https://attack.mitre.org/techniques/T1048/003/) Not encrypted | FTP, HTTP, SMTP, DNS, ICMP, a plain socket | connection; fast DNS tunnels (DET-104) | X1, X7, X9 |
 | [T1567](https://attack.mitre.org/techniques/T1567/) Web service | upload by an API over HTTPS | connection, DNS name | X1, X3, X13 |
 | [T1567.001](https://attack.mitre.org/techniques/T1567/001/) Code repository | push, or a new public repository with stolen tokens ([Shai-Hulud](https://attack.mitre.org/software/S9008/)) | credential files read (DET-099) | X3, X5, X13 |
@@ -110,24 +110,24 @@ What an attacker does so that the rows above do *not* look unusual.
 | S17 | Over an internal host first ([T1090.001](https://attack.mitre.org/techniques/T1090/001/), [T1074.002](https://attack.mitre.org/techniques/T1074/002/)), an NFS/SMB share, a FUSE file system | internal traffic is not suspicious; writing to a mount is no network call of the process | bytes to internal hosts too; bytes written to a network or FUSE mount | X3, X16 |
 | S18 | Beside the IP network: `AF_VSOCK` ([vsock(7)](https://man7.org/linux/man-pages/man7/vsock.7.html)), Bluetooth, a volume shared with a container | network rules look at IPv4 and IPv6 | sends by address family | X8, X16 |
 | **Below the sensors** | | | | |
-| S19 | No system call per send: io_uring ([io_uring(7)](https://man7.org/linux/man-pages/man7/io_uring.7.html)) | audit records system calls | the kernel's sum is behind them all (read in the kernel source; to be shown on the lab) | X1 |
+| S19 | No system call per send: io_uring ([io_uring(7)](https://man7.org/linux/man-pages/man7/io_uring.7.html)) | audit records system calls | the kernel's sum is behind them all (test 105) | X1 |
 | S20 | Reading without opening the file: raw disk, snapshot, a copy in a backup, a database query, memory | the watches are on the file | raw disk and memory reads are recorded today (EventIDs 9, 10); databases only by bytes | X2, X5 |
 | S21 | Encrypted or encoded first ([T1560.003](https://attack.mitre.org/techniques/T1560/003/), [T1132](https://attack.mitre.org/techniques/T1132/)) | content inspection finds nothing | nothing here reads content: bytes and relations stay the same | X5, X6 |
 
 ## What to build
 Limits are starting values and this project's choice. They are set after a week of the host's own numbers, not before.
 
-### Phase 1: count the bytes
-- **X1 Bytes of each connection.** A watcher keeps a sum per process and socket in the kernel
-  ([histogram trigger](https://docs.kernel.org/trace/histogram.html) on `sock:sock_send_length`), and adds the peer from the socket table.
-  One record when a connection ends, and one every 5 minutes for a connection that lives long: bytes sent and received, peer, protocol,
-  process, program and its package. Proposed EventID `NetworkFlow`. The tracepoint exists since Linux 6.3, and `sendfile`/`splice` pass
-  it since 6.5 (kernel source); on older kernels `tcpi_bytes_acked` from [sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)
-  gives TCP only, without connections shorter than one look. To prove first: the peer of UDP datagrams, and connections that live
-  milliseconds.
-- **X2 Large upload.** A connection to another host that sent more than 50 MB and at least 5 times what it received.
-- **X3 New sender.** A program that never sent more than 1 MB to this network or domain before does so now. The program is known by its
-  file (build ID, package), so a renamed copy is a new sender only if its content is new.
+### Phase 1: count the bytes (built)
+`auditd-modular-flowwatch`; what it sees and what not: [registry](detection-registry.md#exfiltration-det-132-to-det-134).
+- **X1 Bytes of each connection**: EventID 158 `NetworkFlow`, DET-132. Sums per thread and connection in the kernel
+  ([histogram trigger](https://docs.kernel.org/trace/histogram.html) on `sock:sock_send_length`). The peer comes from the same event, or for datagrams from the
+  call, not from the socket table, so a connection of milliseconds is counted as well. The tracepoint exists since Linux 6.3; the probes on it, and
+  `sendfile`/`splice` through it, since 6.5 (kernel source). On older kernels `tcpi_bytes_acked` from
+  [sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html) gives TCP only, without connections shorter than one look.
+- **X2 Large upload**: EventID 159, DET-133. 50 MB *more* sent to a host than received from it, by one program within an hour, over all its connections. (The
+  first plan was five times what it received: a server that answers with rubbish avoids a ratio.)
+- **X3 New sender**: EventID 159, DET-134. A program that never sent 1 MB to this network does so now, after a week of learning. Known by its package or
+  the hash of its content, so a renamed copy is a new sender only if its content is new.
 
 ### Phase 2: link the data to the sender
 - **X4 Sums over a day and a week**, per program, session and destination, and per session over all destinations. Kept on disk with
@@ -170,13 +170,13 @@ Limits are starting values and this project's choice. They are set after a week 
 
 | Phase | Items | Closes | Done when |
 | :--- | :--- | :--- | :--- |
-| 1 | X1, X2, X3 | T1041, T1048, T1567 by volume; S19 | every way of sending in the table above, and io_uring, gives the right number of bytes and the right process, within 1 % |
+| 1 | X1, X2, X3 | T1041, T1048, T1567 by volume; S19 | **built**: every way of sending to another host in the table above, and io_uring, gives the right number of bytes and the right process, within 1 % |
 | 2 | X4, X5, X6 | S1, S2, S3, S9, S15, S21; T1020, T1029, T1030, T1560 | 5 MB sent in pieces over hours is found; a decoy sent by a self-written tool through a pipe and a second process is found |
 | 3 | X7 to X11 | S4, S5, S6, S10, S18 | a DNS tunnel of 5 names a minute, and an ICMP sender without root, are found |
 | 4 | X12 to X15 | S11, S12, S13, S14, S16 | a file fetched by SFTP, and one sent through the mail server, are found |
 | 5 | X16 | T1052, T1011, S17 | a copy to a new disk and to a FUSE mount are found |
 
-Phase 1 comes first because phases 2 and 4 need its numbers. If only one thing were built after it, X5 with the decoys gives the fewest false
+Phase 1 came first because phases 2 and 4 need its numbers. If only one thing were built next, X5 with the decoys gives the fewest false
 alarms. For every item: a registry entry with sources and limits, a new EventID or field in [event-ids.md](event-ids.md), the
 Splunk add-on, an acceptance test with the bypasses, and its cost in [performance.md](performance.md).
 

@@ -457,6 +457,22 @@ Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of
 virtual machine's agent only; walks through directories are counted in the kernel. No record but those of the tests.
 Under a load of 600 program starts in 6.7 s, half of them Python (whose command line is read at each start), it used 0.15 s of CPU.
 
+## Byte count watcher (EventIDs 158, 159)
+The kernel does the adding, so the cost is in the program that sends. Lab (2026-12-22, two virtual CPUs, kernel 7.0), CPU time of one
+call with 100 bytes over loopback, median of 7 x 10 000, mean of two rounds with the service stopped and running:
+
+| Call | Without | With |
+| :--- | ---: | ---: |
+| UDP `send`, connected | 7.8 us | 11.7 us |
+| UDP `sendto` | 13.3 us | 16.6 us |
+| TCP `send` and `recv` together | 16.5 us | 20.6 us |
+| Unix socket `send` and `recv` together (not counted, only looked at) | 8.0 us | 10.2 us |
+
+The `sendto` row includes its audit event (module 50 records each one) in both columns. About 2 microseconds for each send or receive, twice that for a datagram. It does not depend on the size: 100 MB in pieces of 64 kB cost
+3 ms (calculated). A server that makes 100 000 small sends and receives a second pays about a fifth of a core; leave this watcher out there.
+The watcher itself: 0.5 % of one core and 5 MB of memory in ordinary use. 24 000 sockets with one datagram each, within 8 s: 1.5 s of CPU, and all
+6 000 000 bytes counted although the kernel's tables were emptied on the way. In an hour of ordinary work: 2 `FLOW` records.
+
 ## DNS watcher (EventID 22)
 The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
 when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:

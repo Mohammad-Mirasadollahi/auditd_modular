@@ -235,6 +235,7 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   history (EventID 155) are not told, and typed lines arrive only when the shell exits (TTY auditing).
 - `enumwatch not running`: the service `auditd-modular-enumwatch` is installed but stopped: programs that read the list of
   processes and other information about the host are not recorded.
+- `flowwatch not running`: the service `auditd-modular-flowwatch` is installed but stopped: the bytes that leave the host are not counted.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -318,6 +319,23 @@ What to alert on: DET-127, DET-131, DET-119, and DET-129 with any of DET-119 to 
 of sudoers by a program that no package installed). DET-118 is a label for hunting; DET-111 says that one session ran
 many. The first days show which programs of the host do such things as their work: exclude them ([config.md](config.md)).
 
+### Bytes sent
+`sh scripts/deploy.sh --flowwatch --apply` (part of `--all`) installs the byte count watcher: EventID 158 (DET-132) says how much a process sent to
+which host, EventID 159 (DET-133, DET-134) tells a large upload and a program that sends to a network for the first time. Alert on
+159; use 158 to answer "how much, and where to" for any other alert. For the first 7 days DET-134 only learns: install it while the
+host is known to be clean. The limits are in `/etc/auditd-modular/flowwatch.conf` (then restart the service):
+
+```
+MIN_BYTES=10k
+LARGE=50M
+NEW=1M
+LEARN_DAYS=7
+```
+
+A backup or a mirror is a large upload every night: exclude it by its program *and* its destination ([config.md](config.md)). To learn
+again, stop the service and remove `/var/lib/auditd-modular-flowwatch/senders`. `WARN only TCP connections ...` (EventID 142) means a kernel
+before 6.5 ([limits](detection-registry.md#exfiltration-det-132-to-det-134)).
+
 ### Kernel module hashes (IMA)
 `sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,
 `audit func=MODULE_CHECK`): the kernel then hashes every kernel module it loads from a file and EventID 6 carries
@@ -349,7 +367,7 @@ to report each line of their bash as soon as Enter is pressed. Give a list
 The enricher turns the input into lines (EventID 134, `EVENT.Terminal`) and marks the lines that keep a command out
 of the shell history (DET-095, T1690: a command typed after a space, `unset HISTFILE`, `set +o history`,
 `HISTFILE=`, `HISTSIZE=0`, `kill -9 $$`, ...) or clear it (DET-096, T1070.003: `history -c`, `> ~/.bash_history`,
-`rm ~/.bash_history`). These patterns are labels on text, which a variable or an alias avoids; what the shell really did is EventID 155 (above). Patterns and fields: [event-ids.md](event-ids.md#terminal-input-tty-audit).
+`rm ~/.bash_history`). These patterns are labels on text, which a variable or an alias avoids; what the shell really did is EventID 155 (above). Patterns and fields: [event-ids.md](event-ids.md#terminal-input-tty-audit-and-shell-watcher).
 
 Before turning it on:
 - It records every key those users type: commands, and secrets typed on a command line (`mysql -pSECRET`). Password

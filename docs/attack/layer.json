@@ -400,6 +400,25 @@
    ]
   },
   {
+   "techniqueID": "T1041",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-133 Large upload",
+   "metadata": [
+    {
+     "name": "DET-133",
+     "value": "Large upload (Lab tested (#106))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1041"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1046",
    "enabled": true,
    "showSubtechniques": false,
@@ -419,6 +438,29 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1046"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1048",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-133 Large upload; DET-134 Program that sends to a network for the first time",
+   "metadata": [
+    {
+     "name": "DET-133",
+     "value": "Large upload (Lab tested (#106))"
+    },
+    {
+     "name": "DET-134",
+     "value": "Program that sends to a network for the first time (Lab tested (#106))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1048"
     }
    ]
   },
@@ -2344,6 +2386,29 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1567",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-133 Large upload; DET-134 Program that sends to a network for the first time",
+   "metadata": [
+    {
+     "name": "DET-133",
+     "value": "Large upload (Lab tested (#106))"
+    },
+    {
+     "name": "DET-134",
+     "value": "Program that sends to a network for the first time (Lab tested (#106))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1567"
     }
    ]
   },

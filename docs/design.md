@@ -29,6 +29,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-dnswatch: DNS packets (UDP 53) + sending process ──> USER records ──> kernel audit
 (optional) auditd-modular-shellwatch: bash's history functions and readline() (uprobes, tracefs), history files ──> USER records ──> kernel audit
 (optional) auditd-modular-enumwatch: who reads the host's tables and files (kprobes, fanotify) ──> USER records ──> kernel audit
+(optional) auditd-modular-flowwatch: bytes sent and received per process and peer (sums kept in the kernel, tracefs) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below), less the events the config file
@@ -74,6 +75,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
 | `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (what a bash does with its history and what the history files lose, EventID 155, DET-095/096, `deploy.sh --history`; each line typed into bash at once, EventID 134, DET-094, `deploy.sh --tty-audit`) |
 | `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131), and four acts no rule can test (DET-011, 030, 113, 114) |
+| `auditd-modular-flowwatch` | `rust/src/bin/flowwatch/` | the byte count watcher (bytes sent per process and peer, EventID 158, DET-132; large uploads and new senders, EventID 159, DET-133/134) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
