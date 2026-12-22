@@ -44,7 +44,8 @@ for ln in sys.stdin:
     if tag in m or "example.com" in m: open(cap, "a").write(ln)
 by = lambda n: [g for g in got if val(g[2], "name") == n]
 u, w, t = by(tag + "-user.example.com"), by(tag + "-a b" + chr(34) + "q.example.com"), by(tag + "-silent.example.com")
-g = [x for x in by("example.com") if val(x[2], "comm") == "getent" and " type=A " in x[2]]
+g = [x for x in by("example.com") if val(x[2], "comm") == "getent" and (" type=A " in x[2] or " type=AAAA " in x[2])
+     and val(x[2], "results")]  # getent asks for AAAA first and for A only when there is none
 r = [(bool(u) and u[0][0] == 22 and u[0][1] == ["DET-088"] and " uid=65534 " in u[0][2] and val(u[0][2], "comm") == "python3"
       and " pid=-1 " not in u[0][2] and " server=127.0.0.53 " in u[0][2],
       "query of another user via the local resolver: EventID 22, DET-088, its process"),
