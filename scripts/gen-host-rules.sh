@@ -2,7 +2,7 @@
 # Generate 32-persistence-host.rules: persistence and defense-evasion locations that depend on the host
 # (run ON the server as root). auditctl has no ~ and no wildcards, and a watch whose parent directory is missing
 # fails to load, so per-user files and optional components are written out per host. A watch is emitted only if
-# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126, DET-151..DET-155 (docs/detection-registry.md); every block below names
+# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126, DET-151..DET-155, DET-172, DET-177..DET-179 (docs/detection-registry.md); every block below names
 # the sources it is based on.
 #
 # Usage: sh scripts/gen-host-rules.sh            # print the rules
@@ -86,6 +86,21 @@ mails() { # mails <home>: mailboxes (DET-153) and forwarding rules (DET-154) of 
     [ -d "$p" ] || continue
     case "$p" in *[!A-Za-z0-9/._@+-]*) echo "# not watched (a character auditctl does not take): the filters of a mail folder"; continue ;; esac
     w "$p/msgFilterRules.dat" tactic_collection_mail_forward
+  done
+}
+conns() { # conns <file or dir> <program>: the list of hosts connected to is changed by another program than the one that keeps it
+  # (DET-177). Appends are dropped by the enricher: they add a host, and take none away
+  f=path; [ -d "$1" ] && f=dir; [ -e "$1" ] || [ -d "$(dirname "$1")" ] || return 0
+  case "$1" in *[!A-Za-z0-9/._@+-]*) return 0 ;; esac
+  for a in b64 b32; do echo "-a always,exit -F arch=$a -F $f=$1 -F perm=wa -F exe!=$2 -k tactic_evasion_connection_history"; done
+}
+mailbox() { # mailbox <dir>: mail deleted, replaced or emptied by a login session (DET-178); the services that deliver mail have none
+  [ -d "$1" ] && [ ! -L "$1" ] || return 0
+  case "$1" in *[!A-Za-z0-9/._@+-]*) return 0 ;; esac
+  for a in b64 b32; do
+    echo "-a always,exit -F arch=$a -S unlink,unlinkat,rename,renameat,renameat2,truncate -F dir=$1 -F auid!=unset -k tactic_evasion_mailbox"
+    echo "-a always,exit -F arch=$a -S openat -F a2&01000 -F dir=$1 -F auid!=unset -k tactic_evasion_mailbox"
+    echo "-a always,exit -F arch=$a -S open -F a1&01000 -F dir=$1 -F auid!=unset -k tactic_evasion_mailbox"
   done
 }
 src() { echo "#   $*"; }  # source line
@@ -325,6 +340,33 @@ if [ -L /etc/resolv.conf ]; then p=$(readlink -f /etc/resolv.conf); case "$p" in
 echo "# root (/root)"
 mails /root
 
+echo; echo "# ---- Stealth (ATT&CK v20.1: TA0005)"
+echo "# DET-177 List of the hosts connected to — T1070.007"
+src https://attack.mitre.org/techniques/T1070/007/
+src "sshd(8), SSH_KNOWN_HOSTS https://man7.org/linux/man-pages/man8/sshd.8.html ; ssh_config(5) UpdateHostKeys (ssh rewrites the file) https://man7.org/linux/man-pages/man5/ssh_config.5.html"
+src "NetworkManager(8), /var/lib/NetworkManager https://networkmanager.dev/docs/api/latest/NetworkManager.html ; audit.rules(7) (exe) https://man7.org/linux/man-pages/man7/audit.rules.7.html"
+conns /root/.ssh/known_hosts /usr/bin/ssh
+conns /etc/ssh/ssh_known_hosts /usr/bin/ssh
+[ -d /var/lib/NetworkManager ] && conns /var/lib/NetworkManager /usr/sbin/NetworkManager
+echo "# DET-178 Mail deleted — T1070.008 (the mailboxes of each user: below)"
+src https://attack.mitre.org/techniques/T1070/008/
+src "FHS /var/mail https://refspecs.linuxfoundation.org/FHS_3.0/fhs/ch05s11.html ; open(2) O_TRUNC https://man7.org/linux/man-pages/man2/open.2.html"
+for p in /var/mail /var/spool/mail /var/vmail /var/spool/imap /root/Maildir /root/Mail /root/mail; do mailbox "$p"; done
+echo "# DET-179 Code of an Electron application changed — T1218.015"
+src https://attack.mitre.org/techniques/T1218/015/
+src "ASAR archives https://www.electronjs.org/docs/latest/tutorial/asar-archives ; dpkg(1) https://man7.org/linux/man-pages/man1/dpkg.1.html"
+for p in /opt/*/resources/app.asar /opt/*/*/resources/app.asar /usr/lib/*/resources/app.asar /usr/share/*/resources/app.asar; do
+  case "$p" in *'*'*|*[!A-Za-z0-9/._@+-]*) continue ;; esac
+  [ -f "$p" ] && for a in b64 b32; do echo "-a always,exit -F arch=$a -F path=$p -F perm=wa -F exe!=/usr/bin/dpkg -k tactic_evasion_electron"; done
+done
+echo "# DET-172 Firmware files that the kernel loads into devices, and variables of the system's firmware — T1542.002"
+src https://attack.mitre.org/techniques/T1542/002/
+src "firmware search path https://docs.kernel.org/driver-api/firmware/fw_search_path.html ; efivarfs https://docs.kernel.org/filesystems/efivarfs.html"
+for p in /usr/lib/firmware /lib/firmware; do
+  [ -d "$p" ] && [ ! -L "$p" ] && [ ! -L "${p%/firmware}" ] && for a in b64 b32; do echo "-a always,exit -F arch=$a -F dir=$p -F perm=wa -F exe!=/usr/bin/dpkg -k tactic_evasion_firmware"; done
+done
+[ -d /sys/firmware/efi/efivars ] && for a in b64 b32; do echo "-a always,exit -F arch=$a -F dir=/sys/firmware/efi/efivars -F perm=wa -k tactic_evasion_firmware"; done
+
 echo; echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
 src https://attack.mitre.org/techniques/T1611/
 src "Docker daemon attack surface https://docs.docker.com/engine/security/ ; containerd https://github.com/containerd/containerd/blob/main/docs/ops.md"
@@ -362,6 +404,8 @@ while IFS=: read -r user home; do
   creds "$home"
   discs "$home"
   mails "$home"
+  conns "$home/.ssh/known_hosts" /usr/bin/ssh
+  for p in Maildir Mail mail; do mailbox "$home/$p"; done
 done
 echo "# DET-060 root's fish and less histories (module 26 has root's other history files; these directories may not exist)"
 hist /root/.local/share/fish/fish_history
