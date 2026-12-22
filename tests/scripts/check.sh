@@ -60,7 +60,7 @@ run 2 "whole number" "measure.sh abc refused"                  env PATH="$SAFE" 
 run 2 "whole number" "measure.sh 0 refused"                    env PATH="$SAFE" /bin/sh scripts/measure.sh 0
 run 2 "unknown option" "deploy.sh --bogus refused"             env PATH="$SAFE" /bin/sh scripts/deploy.sh --bogus
 run 0 "Default is a dry run" "deploy.sh --help prints help"    env PATH="$SAFE" /bin/sh scripts/deploy.sh --help
-for o in --rules --backlog --raw-log --laurel-log --ceiling; do
+for o in --rules --backlog --raw-log --laurel-log --ceiling --decoy; do
   run 2 "$o needs a value" "deploy.sh $o without a value"     env PATH="$SAFE" /bin/sh scripts/deploy.sh "$o"
   run 2 "$o needs a value" "deploy.sh $o --apply: --apply is not its value" env PATH="$SAFE" /bin/sh scripts/deploy.sh "$o" --apply
 done
@@ -82,6 +82,10 @@ n=$(cat tests/acceptance/cases/*.sh | grep -c '^t[0-9]*()')
 grep -q "seq 1 $n)" README.md; res $? "README runs all $n acceptance tests (seq 1 $n)"
 grep -q '^\[ "$FAIL" -eq 0 \]' tests/acceptance/run.sh; res $? "run.sh exits non-zero when a test failed"
 
+m=$(sed -n 's/^MODULES="\(.*\)"$/\1/p' scripts/rollback.sh); miss=""
+for f in rules.d/*.rules; do case " $m " in *" $(basename "$f" .rules) "*) ;; *) miss="$miss $f" ;; esac; done
+[ -z "$miss" ]; res $? "rollback.sh removes every rule module of rules.d/$miss"
+
 echo "== version command"
 run 0 "Auditd-Modular" "version.sh: prints the versions, status 0" sh scripts/version.sh
 run 2 "unknown option" "version.sh: unknown option refused" sh scripts/version.sh --bogus
@@ -91,7 +95,7 @@ run 2 "needs a folder" "package-splunk.sh --out without a value" sh scripts/pack
 run 0 "Usage:" "package-splunk.sh --help"                         sh scripts/package-splunk.sh --help
 run 0 "TA-auditd-modular/default/props.conf" "package-splunk.sh builds the add-on package" \
     sh scripts/package-splunk.sh --no-check --out "$T/pkg"
-for b in enrich procwatch dnswatch shellwatch capacity net-filter; do
+for b in enrich procwatch dnswatch shellwatch enumwatch capacity net-filter; do
   f=rust/target/release/auditd-modular-$b
   [ -x "$f" ] || continue
   # -V must print and exit before the program opens anything; timeout ends a daemon that would start instead
