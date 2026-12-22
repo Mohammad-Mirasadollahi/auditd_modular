@@ -93,7 +93,7 @@ const RECORDS: &[&str] = &[
     "USER_TTY", "AVC", "IPC", "MQ_OPEN", "MQ_SENDRECV", "MQ_NOTIFY", "MQ_GETSETATTR", "TIME_INJOFFSET",
     "TIME_ADJNTPVAL", "OPENAT2", "URINGOP", "FANOTIFY", "UNKNOWN",
 ];
-const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "ConfigTest", "History", "ChangedBy", "Burst", "Discovery", "Download",
+const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "Collection", "ConfigTest", "History", "ChangedBy", "Burst", "Discovery", "Download",
                               "KernelHelper", "Loader", "Mining", "ProcessName", "Program", "Service", "Ssh", "SshAgent", "Sudo", "Sysctl"];
 const PROCESS_KEYS: &[&str] = &[
     "ProcessId", "ProcessGuid", "ProcessStartTime", "Image", "CommandLine", "CommandLineSource", "Hashes", "User",
