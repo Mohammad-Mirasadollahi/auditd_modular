@@ -7,6 +7,7 @@
 
 mod agent;
 mod auth;
+mod collect;
 mod discovery;
 mod dns;
 mod exec;
@@ -123,7 +124,7 @@ impl Detector {
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID | flow::FLOW_ID | flow::UPLOAD_ID)
+        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID | flow::FLOW_ID | flow::UPLOAD_ID | collect::FIRST_ID..=collect::LAST_ID)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
@@ -215,6 +216,21 @@ impl Detector {
         Some(o)
     }
 
+    /// DET-135 to DET-150: data gathered on this host. The program is a fact beside it, as in moved().
+    fn collected(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let m = user_text(ev)?;
+        let mut f = collect::collect(m)?;
+        if let Some(p) = self.process(m, t).or_else(|| flow::process(m)) {
+            f = f.with("Process", p);
+        }
+        if let Some(r) = self.recorded(m, t) {
+            if let Some(o) = self.packages.ran(&r).map(|p| program_object(&r, p)) {
+                f = f.with("Program", o);
+            }
+        }
+        Some(f)
+    }
+
     /// DET-132 to DET-134: bytes that left the host. An alert also says whether a package has the program, a fact beside it.
     fn moved(&mut self, eid: i64, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
         let m = user_text(ev)?;
@@ -295,6 +311,7 @@ impl Detector {
             }
             153 => self.lister(ev, t).into_iter().collect(),
             154 => self.learned(ev, t).into_iter().collect(),
+            collect::FIRST_ID..=collect::LAST_ID => self.collected(ev, t).into_iter().collect(),
             flow::FLOW_ID | flow::UPLOAD_ID => self.moved(eid, ev, t).into_iter().collect(),
             HISTORY_ID => self.history(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
@@ -452,6 +469,10 @@ mod tests {
         let f = d.event(153, ev.as_object().unwrap(), "14.0:4");
         assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-128", UNPACKAGED_DET]);
         assert_eq!(f[0].objects[0].1["ProcessGuid"], "12.0:2");
+        // files gathered: the same
+        let ev = json!({"USER": {"msg": "auditd-modular-collectwatch BULK_READ by=process files=300 bytes=9 seconds=60 example=\"/x\" program=foreign pid=77 exe=\"\""}});
+        let f = d.event(162, ev.as_object().unwrap(), "14.5:4");
+        assert_eq!((f.len(), f[0].det, f[0].objects.iter().map(|o| o.0).collect::<Vec<_>>()), (1, "DET-143", vec!["Collection", "Process", "Program"]));
         // bytes sent: the program of the exec event
         let ev = json!({"USER": {"msg": "auditd-modular-flowwatch LARGE_UPLOAD proto=tcp raddr=192.0.2.7 rport=443 sent=60000000 received=0 seconds=3600 pid=77 exe=\"\""}});
         let f = d.event(159, ev.as_object().unwrap(), "14.5:4");

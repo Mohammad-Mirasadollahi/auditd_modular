@@ -134,6 +134,12 @@ connection. The original records stay unchanged next to `EVENT`.
 | 157 | SnapshotDelete | a snapshot or volume was removed: an `ioctl` that deletes a Btrfs subvolume or a device-mapper device | — |
 | 158 | NetworkFlow | bytes a process sent to and received from another host, over all its connections to that service (byte count watcher, `USER` record `auditd-modular-flowwatch FLOW`) | — |
 | 159 | DataUpload | a program sent much more to a host than it got from there, or sends to a network for the first time (byte count watcher, `auditd-modular-flowwatch LARGE_UPLOAD`, `NEW_SENDER`) | — |
+| 160 | CaptureDeviceOpen | a program opened a keyboard, the screen, a microphone, a camera or the terminal of another session, or connected to the display or sound server (collection watcher, `USER` record `auditd-modular-collectwatch DEVICE_OPEN`, `SERVER_CONNECT`) | — |
+| 161 | InputCapture | a program of no package asks for a password in a terminal, or a program hooks a function of a library (collection watcher, `PASSWORD_PROMPT`, `LIBRARY_HOOK`) | — |
+| 162 | BulkFileRead | many private files, many files of a network share, or a removable disk were read within a minute (collection watcher, `BULK_READ`, `MOUNT_READ`) | — |
+| 163 | DataStaged | an archive or encrypted file was made of private files, or many of them were copied (collection watcher, `ARCHIVE_WRITTEN`, `FILES_COPIED`) | — |
+| 164 | NetworkSpoof | a program sent an ARP packet with an address this host does not have, or answers as a DHCP server (collection watcher, `ARP_CLAIM`, `DHCP_SERVER`) | — |
+| 165 | DatabaseConnect | a program of a login session connected to a database (collection watcher, `DATABASE_CONNECT`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -155,7 +161,7 @@ event also has a `SYSCALL` record:
 | `USER_AUTH`, `USER_LOGIN` | 132 | — |
 | `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch` or `auditd-modular-flowwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch`, `auditd-modular-flowwatch` or `auditd-modular-collectwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -178,6 +184,18 @@ event also has a `SYSCALL` record:
 | `USER` | 159 | text starts with `auditd-modular-flowwatch LARGE_UPLOAD` |
 | `USER` | 159 | text starts with `auditd-modular-flowwatch NEW_SENDER` |
 | `USER` | 142 | text starts with `auditd-modular-flowwatch` (any other) |
+| `USER` | 160 | text starts with `auditd-modular-collectwatch DEVICE_OPEN` |
+| `USER` | 160 | text starts with `auditd-modular-collectwatch SERVER_CONNECT` |
+| `USER` | 161 | text starts with `auditd-modular-collectwatch PASSWORD_PROMPT` |
+| `USER` | 161 | text starts with `auditd-modular-collectwatch LIBRARY_HOOK` |
+| `USER` | 162 | text starts with `auditd-modular-collectwatch BULK_READ` |
+| `USER` | 162 | text starts with `auditd-modular-collectwatch MOUNT_READ` |
+| `USER` | 163 | text starts with `auditd-modular-collectwatch ARCHIVE_WRITTEN` |
+| `USER` | 163 | text starts with `auditd-modular-collectwatch FILES_COPIED` |
+| `USER` | 164 | text starts with `auditd-modular-collectwatch ARP_CLAIM` |
+| `USER` | 164 | text starts with `auditd-modular-collectwatch DHCP_SERVER` |
+| `USER` | 165 | text starts with `auditd-modular-collectwatch DATABASE_CONNECT` |
+| `USER` | 142 | text starts with `auditd-modular-collectwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
@@ -458,6 +476,11 @@ only the matching one is listed.
 | `tactic_discovery_browser` | DET-125 | |
 | `tactic_discovery_history` | DET-126 | |
 | `tactic_discovery_decoy` | DET-127 | |
+| `tactic_collection_database` | DET-151 | |
+| `tactic_collection_repository` | DET-152 | |
+| `tactic_collection_mail` | DET-153 | |
+| `tactic_collection_mail_forward` | DET-154 | |
+| `tactic_collection_name_resolution` | DET-155 | |
 | `tactic_persistence_generator` | DET-034 | |
 | `tactic_persistence_motd` | DET-037 | |
 | `tactic_persistence_udev` | DET-038 | |
@@ -559,6 +582,7 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-131 | 154 (`HOST_SURVEY`) | `Discovery`, `Process` | `Information`: the kinds; the process is the one that completed them |
 | DET-132 | 158 | `Network`, `Process` | [below](#bytes-sent-byte-count-watcher) |
 | DET-133, DET-134 | 159 | `Network`, `Process`, `Program` | the same; `Program` {`Path`, `Kind`, `Packaged`}, here also for a program of a package |
+| DET-135 to DET-150 | 160 to 165 | `Collection`, `Process`, `Program` | [below](#data-gathered-on-this-host-collection-watcher); the techniques of DET-140, DET-146 and DET-147 are those of the record, not all of the registry entry |
 
 - DET-118 to DET-120, DET-130 and DET-131 cover several techniques: `EVENT.MITRE` gets only those of the command, service or
   information found.
@@ -781,6 +805,44 @@ The enricher puts the numbers into `EVENT`, so a search does not read text:
 `EVENT.Process` is the program of the process's exec event, or what the record says. More than 100 `FLOW` records a second are counted in
 `ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). Limits: the registry,
 [DET-132 to DET-134](detection-registry.md#exfiltration-det-132-to-det-134).
+
+### Data gathered on this host (collection watcher)
+`auditd-modular-collectwatch` (its own service, `deploy.sh --collectwatch`, Linux 6.6 with BTF) looks at the acts of collection
+([collection-roadmap.md](collection-roadmap.md)) in the kernel: kprobes with filters, no eBPF program. It does not look at a command line.
+
+```
+auditd-modular-collectwatch DEVICE_OPEN what=keyboard device="/dev/input/event1" program=foreign pid=4242 ppid=4100 uid=0 auid=1000 ses=3 state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-collectwatch BULK_READ by=process files=320 bytes=1920000 seconds=60 example="/home/u/doc/a" program=packaged pid=4243 ...
+auditd-modular-collectwatch ARCHIVE_WRITTEN format=gzip file="/tmp/a.tgz" size=213354 files=320 bytes=1920000 on=local program=packaged pid=4244 ...
+```
+
+| Record | EventID, DET | When |
+| :--- | :--- | :--- |
+| `DEVICE_OPEN what=keyboard\|terminal\|screen\|microphone\|camera device=..` | 160, DET-135 to DET-139 | the device is opened for reading by any program but the servers whose work it is; `terminal`: one that another session uses (`user_pid`) |
+| `SERVER_CONNECT what=display\|sound socket=..` | 160, DET-140 | a program of no package connects to the X11, Wayland, PipeWire or PulseAudio server |
+| `PASSWORD_PROMPT device=..` | 161, DET-141 | a program of no package switches the echo of a terminal off and goes on reading lines |
+| `LIBRARY_HOOK file=.. offset=..` | 161, DET-142 | a uprobe is put on a file |
+| `BULK_READ by=process\|children files=N bytes=N example=..` | 162, DET-143 | 300 different private files within a minute; `children`: of the process named, together |
+| `MOUNT_READ kind=network\|removable files=N mount=.. fs=..` | 162, DET-144, DET-145 | 100 different files of a share within a minute; the first file of a removable disk |
+| `ARCHIVE_WRITTEN format=.. file=.. size=N files=N bytes=N on=..` | 163, DET-146 | a file is closed that holds an archive or looks encrypted; `files` and `bytes`: the private files its writer, or its pipeline, opened |
+| `FILES_COPIED files=N written=N on=.. to=..` | 163, DET-147 | 100 private files read and as many written within a minute |
+| `ARP_CLAIM op=reply\|request addr=..` | 164, DET-148 | at once |
+| `DHCP_SERVER via=socket\|packet` | 164, DET-149 | at once, then once a day |
+| `DATABASE_CONNECT kind=.. socket=..` or `raddr=.. rport=..` | 165, DET-150 | a login session connects to a database server |
+
+`program`: `packaged`, `foreign` (a file, script or inline code of no package) or `shell` (a packaged shell itself). The same program, command line and user
+doing the same to the same object is told once in 10 minutes. The enricher adds:
+
+| Field of `EVENT.Collection` | From |
+| :--- | :--- |
+| `What` | `what` or `kind`: `keyboard`, `display`, `network`, `mysql`, ... |
+| `Object` | the device, socket, file, mount point or address |
+| `Files`, `FilesWritten`, `Bytes`, `Size`, `Port` | the numbers of the record |
+| `Format`, `By`, `On`, `FileSystem` | `format`, `by`, `on`, `fs` |
+
+`EVENT.Process` is the program of the process's exec event, or what the record says; `EVENT.Program` tells whether a package has it. More than 50 records a second are
+counted in `ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). A kernel function that is missing is named in `WARN probes
+missing=..`. Limits of each: the registry, [DET-135 to DET-155](detection-registry.md#collection-det-135-to-det-155).
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any

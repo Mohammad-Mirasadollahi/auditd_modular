@@ -66,7 +66,13 @@
   "156": "SustainedCpuUse",
   "157": "SnapshotDelete",
   "158": "NetworkFlow",
-  "159": "DataUpload"
+  "159": "DataUpload",
+  "160": "CaptureDeviceOpen",
+  "161": "InputCapture",
+  "162": "BulkFileRead",
+  "163": "DataStaged",
+  "164": "NetworkSpoof",
+  "165": "DatabaseConnect"
  },
  "audit_units": [
   "auditd",
@@ -78,7 +84,8 @@
   "auditd-modular-dnswatch",
   "auditd-modular-shellwatch",
   "auditd-modular-enumwatch",
-  "auditd-modular-flowwatch"
+  "auditd-modular-flowwatch",
+  "auditd-modular-collectwatch"
  ],
  "record_rules": [
   [
@@ -157,7 +164,8 @@
      "auditd-modular-dnswatch",
      "auditd-modular-shellwatch",
      "auditd-modular-enumwatch",
-     "auditd-modular-flowwatch"
+     "auditd-modular-flowwatch",
+     "auditd-modular-collectwatch"
     ]
    ]
   ],
@@ -379,6 +387,126 @@
    [
     "prefix",
     "auditd-modular-flowwatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   160,
+   [
+    "prefix",
+    "auditd-modular-collectwatch DEVICE_OPEN"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   160,
+   [
+    "prefix",
+    "auditd-modular-collectwatch SERVER_CONNECT"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   161,
+   [
+    "prefix",
+    "auditd-modular-collectwatch PASSWORD_PROMPT"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   161,
+   [
+    "prefix",
+    "auditd-modular-collectwatch LIBRARY_HOOK"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   162,
+   [
+    "prefix",
+    "auditd-modular-collectwatch BULK_READ"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   162,
+   [
+    "prefix",
+    "auditd-modular-collectwatch MOUNT_READ"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   163,
+   [
+    "prefix",
+    "auditd-modular-collectwatch ARCHIVE_WRITTEN"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   163,
+   [
+    "prefix",
+    "auditd-modular-collectwatch FILES_COPIED"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   164,
+   [
+    "prefix",
+    "auditd-modular-collectwatch ARP_CLAIM"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   164,
+   [
+    "prefix",
+    "auditd-modular-collectwatch DHCP_SERVER"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   165,
+   [
+    "prefix",
+    "auditd-modular-collectwatch DATABASE_CONNECT"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   142,
+   [
+    "prefix",
+    "auditd-modular-collectwatch"
    ]
   ],
   [
@@ -890,6 +1018,21 @@
   ],
   "tactic_impact_snapshot": [
    "DET-106"
+  ],
+  "tactic_collection_database": [
+   "DET-151"
+  ],
+  "tactic_collection_repository": [
+   "DET-152"
+  ],
+  "tactic_collection_mail": [
+   "DET-153"
+  ],
+  "tactic_collection_mail_forward": [
+   "DET-154"
+  ],
+  "tactic_collection_name_resolution": [
+   "DET-155"
   ]
  },
  "key_det_by_syscall": {
@@ -1195,7 +1338,8 @@
    "T1053.003"
   ],
   "DET-017": [
-   "T1574.006"
+   "T1574.006",
+   "T1056.004"
   ],
   "DET-018": [
    "T1098.004"
@@ -1300,7 +1444,8 @@
    "T1564.014"
   ],
   "DET-053": [
-   "T1505.003"
+   "T1505.003",
+   "T1056.003"
   ],
   "DET-054": [
    "T1027.011"
@@ -1377,7 +1522,8 @@
   ],
   "DET-077": [
    "T1068",
-   "T1574.006"
+   "T1574.006",
+   "T1056.004"
   ],
   "DET-078": [
    "T1685.004"
@@ -1614,6 +1760,79 @@
   "DET-134": [
    "T1048",
    "T1567"
+  ],
+  "DET-135": [
+   "T1056.001"
+  ],
+  "DET-136": [
+   "T1056.001"
+  ],
+  "DET-137": [
+   "T1113"
+  ],
+  "DET-138": [
+   "T1123"
+  ],
+  "DET-139": [
+   "T1125"
+  ],
+  "DET-140": [
+   "T1056.001",
+   "T1056.002",
+   "T1113",
+   "T1115",
+   "T1123"
+  ],
+  "DET-141": [
+   "T1056"
+  ],
+  "DET-142": [
+   "T1056.004"
+  ],
+  "DET-143": [
+   "T1005",
+   "T1119"
+  ],
+  "DET-144": [
+   "T1039"
+  ],
+  "DET-145": [
+   "T1025"
+  ],
+  "DET-146": [
+   "T1560.001",
+   "T1560.002",
+   "T1560.003",
+   "T1074.001",
+   "T1074.002"
+  ],
+  "DET-147": [
+   "T1074.001",
+   "T1074.002"
+  ],
+  "DET-148": [
+   "T1557.002"
+  ],
+  "DET-149": [
+   "T1557.003"
+  ],
+  "DET-150": [
+   "T1213.006"
+  ],
+  "DET-151": [
+   "T1213.006"
+  ],
+  "DET-152": [
+   "T1213"
+  ],
+  "DET-153": [
+   "T1114"
+  ],
+  "DET-154": [
+   "T1114.003"
+  ],
+  "DET-155": [
+   "T1557"
   ]
  }
 }
