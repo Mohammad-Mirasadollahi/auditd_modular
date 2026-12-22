@@ -22,9 +22,11 @@ pub mod config;
 pub mod identity;
 pub mod package;
 pub mod process;
+pub mod procs;
 pub mod program;
 pub mod sockowner;
 pub mod tracefs;
+pub mod whose;
 
 /// The version, as a text that scripts/version.sh finds in the binary file without running it (a daemon started
 /// by mistake would be a second copy of a running service).

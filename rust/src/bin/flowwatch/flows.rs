@@ -105,7 +105,7 @@ impl Flows {
 mod tests {
     use super::*;
     use crate::kernel::Who;
-    use crate::procs::nobody;
+    use auditd_modular::procs::nobody;
 
     fn m(sent: u64, received: u64, lport: u16) -> Moved {
         Moved { who: Who::Thread(1), family: 2, proto: 6, peer: Some("192.0.2.7".parse().unwrap()), lport, rport: 443, way: Way::Out, sent, received }

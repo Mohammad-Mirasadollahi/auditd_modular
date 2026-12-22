@@ -26,7 +26,6 @@
 mod diag;
 mod flows;
 mod kernel;
-mod procs;
 mod senders;
 mod uploads;
 
@@ -38,7 +37,7 @@ use auditd_modular::tracefs::read_ready;
 use auditd_modular::{audit_text, audit_user, install_signals, now_s, stop_signal};
 use flows::{peer, proto, Flows};
 use kernel::{Kernel, Moved, Way, Who};
-use procs::Procs;
+use auditd_modular::procs::{self, Procs};
 use senders::Senders;
 use uploads::Uploads;
 

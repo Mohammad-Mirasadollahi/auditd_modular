@@ -52,3 +52,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# the tests hash their own program file, against a time limit of the watcher
+[profile.test]
+opt-level = 1

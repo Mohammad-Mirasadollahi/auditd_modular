@@ -1,9 +1,9 @@
-//! The process of a thread that sent something, also when it is gone: the kernel tells each new thread and child with its maker,
+//! The process of a thread that did something, also when it is gone: the kernel tells each new thread and child with its maker,
 //! and each program that is started.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use auditd_modular::process::{read_process, Proc};
+use crate::process::{read_process, Proc};
 use regex::bytes::Regex;
 
 const MAX: usize = 16384;
@@ -14,14 +14,14 @@ const READS: u32 = 100;
 const CLONE_THREAD: u64 = 0x10000;
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Did {
+pub enum Did {
     /// (new thread or process, its maker, is a thread of the maker's process)
     Born(i32, i32, bool),
     Exec(i32, Vec<u8>),
 }
 
 /// The lines of the trace_pipe. A comm can hold any character but a newline breaks a line: such a line is skipped.
-pub(crate) fn parse(data: &[u8]) -> Vec<Did> {
+pub fn parse(data: &[u8]) -> Vec<Did> {
     static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let r = R.get_or_init(|| {
         Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (?:task: \([^)]*\) pid=(\d+) flags=0x([0-9a-f]+)|sched_process_exec: filename=(.*) pid=\d+ old_pid=\d+$)").unwrap()
@@ -36,7 +36,7 @@ pub(crate) fn parse(data: &[u8]) -> Vec<Did> {
     }).collect()
 }
 
-pub(crate) struct Procs {
+pub struct Procs {
     born: HashMap<i32, (i32, bool)>,
     /// pid -> the path it called execve with, and the process as it was then
     execs: HashMap<i32, (Vec<u8>, Option<Proc>)>,
@@ -49,12 +49,12 @@ fn gone(pid: i32) -> bool {
 }
 
 impl Procs {
-    pub(crate) fn new() -> Procs {
+    pub fn new() -> Procs {
         Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), reads: (Instant::now(), 0) }
     }
 
     /// Some(pid): this process runs another program now.
-    pub(crate) fn did(&mut self, d: Did) -> Option<i32> {
+    pub fn did(&mut self, d: Did) -> Option<i32> {
         match d {
             Did::Born(new, maker, thread) => {
                 if self.born.len() >= MAX {
@@ -85,7 +85,7 @@ impl Procs {
         }
     }
 
-    pub(crate) fn look(&mut self, tid: i32) -> Proc {
+    pub fn look(&mut self, tid: i32) -> Proc {
         if let Some((t, p)) = self.known.get(&tid) {
             if t.elapsed() < FRESH {
                 return p.clone();
@@ -99,11 +99,8 @@ impl Procs {
         p
     }
 
-    fn find(&self, tid: i32) -> Proc {
-        if let Some(p) = read_process(tid) {
-            return p;
-        }
-        // a thread that is gone: its process
+    /// The process that a thread belongs to, as far as the births tell.
+    fn process_of(&self, tid: i32) -> i32 {
         let mut pid = tid;
         for _ in 0..32 {
             match self.born.get(&pid) {
@@ -111,6 +108,24 @@ impl Procs {
                 _ => break,
             }
         }
+        pid
+    }
+
+    fn find(&self, tid: i32) -> Proc {
+        if let Some(p) = read_process(tid) {
+            return p;
+        }
+        // gone: its parent is the process that made it, also when that one is gone too
+        let mut p = self.gone(tid);
+        if let Some((maker, false)) = self.born.get(&p.pid) {
+            p.ppid = self.process_of(*maker) as i64;
+        }
+        p
+    }
+
+    fn gone(&self, tid: i32) -> Proc {
+        // a thread that is gone: its process
+        let pid = self.process_of(tid);
         if pid != tid {
             if let Some(p) = read_process(pid) {
                 return p;
@@ -141,7 +156,7 @@ impl Procs {
 }
 
 /// A process of which only the number is known.
-pub(crate) fn nobody(pid: i32) -> Proc {
+pub fn nobody(pid: i32) -> Proc {
     Proc { pid, ppid: -1, uid: -1, auid: "unknown".into(), ses: "unknown".into(), comm: Vec::new(), exe: Vec::new(), file: None,
            cmd: Vec::new(), argv: Vec::new(), cwd: None, live: false }
 }

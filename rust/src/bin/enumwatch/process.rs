@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-pub(crate) use auditd_modular::process::{id_of, read_process, text, Proc};
+pub(crate) use auditd_modular::process::{read_process, text, Proc};
+pub(crate) use auditd_modular::whose::{whose, Whose};
 use auditd_modular::package::Packages;
-use auditd_modular::program::{ran, Ran, INTERPRETERS, SHELLS};
+use auditd_modular::program::INTERPRETERS;
 
 /// Programs that list processes as their work; a path that ends with "/" or "-" is the start of several.
 const KNOWN: &[&str] = &[
@@ -17,23 +18,6 @@ const KNOWN: &[&str] = &[
 const MAX_EXECS: usize = 16384;
 /// A process is looked at again after this long, or when it runs another program
 const FRESH: Duration = Duration::from_secs(5);
-
-/// Whose program it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Whose {
-    /// ps, this project's programs, --ignore
-    Known,
-    Packaged,
-    /// a packaged shell without a script: what it reads itself (`while read ... < /proc/net/tcp`), someone typed or passed to it
-    Shell,
-    /// a program, script or inline code of no package
-    Foreign,
-}
-
-fn listed(path: &str, ignore: &[String]) -> bool {
-    KNOWN.iter().copied().chain(ignore.iter().map(|s| s.as_str()))
-        .any(|k| if k.ends_with('/') || k.ends_with('-') { path.starts_with(k) } else { path == k })
-}
 
 pub(crate) struct Processes {
     ignore: Vec<String>,
@@ -85,49 +69,13 @@ impl Processes {
     }
 
     pub(crate) fn whose(&mut self, p: &Proc) -> Whose {
-        let Ok(path) = std::str::from_utf8(&p.exe) else { return Whose::Foreign };
-        // the path as a mount namespace has it: a container's /usr/bin/ps, or a file mounted over it, is another file
-        // (a process that is ending has given its program file up already, but not its root: its path has to do)
-        let other = p.live && p.file.is_some() && id_of(path) != p.file && !path.ends_with(" (deleted)");
-        if listed(path, &self.ignore) && !other {
-            return Whose::Known;
-        }
-        if path.is_empty() {
-            return Whose::Packaged; // gone, and nothing says what it was: a kernel thread's child, or older than the watcher
-        }
-        if !path.starts_with('/') {
-            return Whose::Foreign; // gone, started as ./tool: an installed program is found through PATH, by its full path
-        }
-        let r: Ran = ran(path, &p.argv, p.cwd.as_deref(), "");
-        if other {
-            if id_of(&format!("/proc/{}/root", p.pid)) == id_of("/") {
-                return Whose::Foreign; // the host's own tree, with another file at this path
-            }
-            // a container: its packages are not known here, its directories have to do
-            let system = ["/usr/bin/", "/usr/sbin/", "/usr/lib", "/bin/", "/sbin/", "/lib"].iter().any(|d| r.path.starts_with(d));
-            return if system && r.kind != "inline" && r.kind != "stdin" { Whose::Packaged } else { Whose::Foreign };
-        }
-        let name = auditd_modular::program::program(path, p.argv.first().map_or("", |a| a.as_str()));
-        if !p.live && p.argv.is_empty() && (SHELLS.contains(&name) || INTERPRETERS.contains(&name)) {
-            return Whose::Shell; // which script is not known here; the enricher's exec event says it
-        }
-        match self.packages.ran(&r) {
-            Some(false) => Whose::Foreign,
-            _ if SHELLS.contains(&name) && r.kind == "file" => Whose::Shell,
-            _ => Whose::Packaged,
-        }
+        whose(p, &mut self.packages, &[KNOWN], &self.ignore)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn known_programs() {
-        assert!(listed("/usr/bin/ps", &[]) && listed("/usr/lib/systemd/systemd", &[]) && listed("/usr/local/sbin/auditd-modular-procwatch", &[]));
-        assert!(!listed("/tmp/ps", &[]) && !listed("/usr/bin/psx", &[]) && listed("/opt/agent/x", &["/opt/agent/".into()]));
-    }
 
     #[test]
     fn whose_program() {

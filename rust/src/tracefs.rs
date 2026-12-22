@@ -61,6 +61,10 @@ impl Tracefs {
         std::fs::write(self.inst().join("events").join(self.group).join(event).join("enable"), "1")
     }
 
+    pub fn disable_one(&self, event: &str) -> io::Result<()> {
+        std::fs::write(self.inst().join("events").join(self.group).join(event).join("enable"), "0")
+    }
+
     /// A condition the kernel checks before it writes an event (https://docs.kernel.org/trace/events.html, "Event filtering").
     pub fn filter(&self, event: &str, condition: &str) -> io::Result<()> {
         std::fs::write(self.inst().join("events").join(self.group).join(event).join("filter"), condition)
@@ -99,6 +103,10 @@ impl Tracefs {
     pub fn clear_hist(&self, event: &str, spec: &str) -> io::Result<()> {
         let (table, cond) = spec.split_once(" if ").map_or((spec, String::new()), |(t, c)| (t, format!(" if {}", c)));
         trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}:clear{}", table, cond))
+    }
+
+    pub fn remove_hist(&self, event: &str, spec: &str) -> io::Result<()> {
+        trigger(&self.inst().join("events").join(self.group).join(event), &format!("!hist:{}", spec))
     }
 
     /// The instance's trace_pipe, non-blocking.
