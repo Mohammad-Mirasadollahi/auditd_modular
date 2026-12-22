@@ -1,27 +1,28 @@
 [Unit]
-Description=Auditd-Modular shell watcher: every line typed into an interactive bash, as soon as Enter is pressed (EventID 134)
+Description=Auditd-Modular shell watcher: changes of the shell history (EventID 155), and the lines typed by chosen users (EventID 134)
 Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/event-ids.md
 After=auditd.service
 Wants=auditd.service
 
 [Service]
 Type=simple
-# USERS: the users whose lines are recorded (pam_tty_audit patterns, comma-separated), written by deploy.sh --tty-audit
+# USERS: the users whose lines are recorded (pam_tty_audit patterns, comma-separated), written by deploy.sh --tty-audit;
+# empty (deploy.sh --history): no typed line is recorded, only changes of the history
 EnvironmentFile=/etc/auditd-modular/shellwatch.conf
 ExecStart=/usr/local/sbin/auditd-modular-shellwatch --users ${USERS}
 Restart=always
 RestartSec=1
-# root: tracefs (/sys/kernel/tracing, mode 0700 root) is where the return probe on bash's readline() is defined and
-# read; no other capability is needed for that. CAP_SYS_PTRACE: /proc/PID/exe of other users' shells.
+# root: tracefs (/sys/kernel/tracing, mode 0700 root) is where the probes on bash's functions are defined and
+# read; no other capability is needed for that. CAP_SYS_PTRACE: /proc/PID/exe of other users' shells. CAP_DAC_READ_SEARCH: their history files (read only).
 # CAP_AUDIT_WRITE: the USER record.
 User=root
-AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE
-CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE
+AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_AUDIT_WRITE
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_AUDIT_WRITE
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/sys/kernel/tracing
-ProtectHome=yes
+ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelModules=yes
@@ -32,7 +33,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 RestrictRealtime=yes
-MemoryMax=64M
+MemoryMax=128M
 
 [Install]
 WantedBy=multi-user.target

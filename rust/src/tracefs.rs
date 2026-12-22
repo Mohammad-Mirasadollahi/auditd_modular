@@ -40,6 +40,11 @@ impl Tracefs {
         let _ = std::fs::write(self.inst().join("buffer_percent"), "0");
     }
 
+    /// The clock of the instance's time stamps (ftrace.rst, "trace_clock").
+    pub fn clock(&self, name: &str) -> io::Result<()> {
+        std::fs::write(self.inst().join("trace_clock"), name)
+    }
+
     /// One probe definition. Appends to the file (never truncates it: that would remove every probe of the system).
     pub fn define(&self, line: &str) -> io::Result<()> {
         let mut f = std::fs::OpenOptions::new().append(true).open(self.root.join(self.file))?;

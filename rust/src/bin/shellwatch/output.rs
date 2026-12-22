@@ -49,7 +49,7 @@ pub(crate) static PRINT: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// users type, so they go to the audit trail only.
 pub(crate) fn emit(text: &str) {
     let line = format!("{} {}", TAG, text);
-    if !text.starts_with("LINE ") || PRINT.load(std::sync::atomic::Ordering::Relaxed) {
+    if !(text.starts_with("LINE ") || text.starts_with("HISTORY ")) || PRINT.load(std::sync::atomic::Ordering::Relaxed) {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", line);
         let _ = out.flush();

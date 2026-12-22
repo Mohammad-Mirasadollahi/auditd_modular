@@ -13,9 +13,15 @@
 //! The line is what bash got from readline: the editing keys already applied, a leading space kept. Lines of users
 //! not in --users (patterns, as pam_tty_audit's enable=; default root) are not written.
 //!
+//! The same probes tell what a bash does with its history (history.rs), for every user, --users or not, without the text of
+//! the line unless its user is in --users:
+//!   auditd-modular-shellwatch HISTORY action=not_kept|cleared|deleted|not_saved|saved_elsewhere ... pid=.. ... exe=..
+//! and the history files of all login users are compared with what they held before (files.rs): HISTORY_FILE (EventID 155,
+//! DET-095, DET-096). A bash at another path (a copy) is probed once a process of it with a terminal is seen (2 s).
+//!
 //! Not seen: shells that do not call bash's readline (zsh, fish, dash, ksh; TTY auditing has them when they exit:
-//! lab, dash -i wrote nothing while it was open), a copy of bash outside the paths probed (its exec is recorded,
-//! DET-001), a bash started with --noediting (it does not call readline).
+//! lab, dash -i wrote nothing while it was open), the first two seconds of a copy of bash or of the bash
+//! of a container, the text of lines of a bash started with --noediting (it does not call readline).
 //! A bash replaced by a package update is probed again (checked every 30 s); shells still running the old file keep
 //! the old probe.
 //!
@@ -23,7 +29,8 @@
 //! lines a second, or lines the trace buffer lost).
 //!
 //! Runs as root (tracefs is root's: /sys/kernel/tracing is mode 0700), with only CAP_SYS_PTRACE (/proc/PID/exe of
-//! other users' shells) and CAP_AUDIT_WRITE (USER record); see the systemd unit.
+//! other users' shells), CAP_DAC_READ_SEARCH (their history files, in directories closed to others) and CAP_AUDIT_WRITE
+//! (USER record); see the systemd unit.
 //! Sources: uprobetracer https://docs.kernel.org/trace/uprobetracer.html (r[:[GRP/]EVENT] PATH:OFFSET [FETCHARGS],
 //!          $retval, +0($retval):string), ftrace instances https://docs.kernel.org/trace/ftrace.html ("instances"),
 //!          readline(3) https://man7.org/linux/man-pages/man3/readline.3.html ("readline returns the text of the line
@@ -31,15 +38,18 @@
 //!          proc_pid_stat(5) https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html (tty_nr).
 
 mod elf;
+mod files;
+mod history;
 mod output;
 mod trace;
 
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use auditd_modular::{audit_text, install_signals, stop_signal};
 use crate::output::{emit, PRINT};
 use auditd_modular::tracefs::{read_ready, Tracefs};
+use crate::history::{Facts, History, Who, FUNCTIONS, NEEDED};
 use crate::trace::parse_records;
 
 const TAG: &str = "auditd-modular-shellwatch";
@@ -78,7 +88,7 @@ fn main() {
     let mut probes: Vec<Probe> = Vec::new();
     attach(&tr, &binaries, &mut probes);
     if probes.is_empty() {
-        emit("WARN not started: no bash with a readline function to probe");
+        emit("WARN not started: no bash to probe");
         tr.close();
         std::process::exit(1);
     }
@@ -98,7 +108,12 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let mut names: HashMap<u32, Option<String>> = HashMap::new();
+    let mut sys = System { users, names: HashMap::new() };
+    let mut history = History::default();
+    let (tx, from_files) = std::sync::mpsc::channel();
+    std::thread::spawn(move || files::watch(tx));
+    let mut last_tick = Instant::now();
+    let mut known_pids: HashMap<i32, u64> = HashMap::new();
     let (mut sec, mut n_sec, mut dropped, mut lines) = (Instant::now(), 0usize, 0u64, 0u64);
     let mut last_check = Instant::now();
     let mut last_overrun = tr.overruns();
@@ -118,7 +133,17 @@ fn main() {
                         sec = Instant::now();
                         n_sec = 0;
                     }
-                    let Some(text) = line_record(r.pid, &r.line, &users, &mut names) else { continue };
+                    // the state of a shell is kept for every call; only records are limited
+                    for h in history.hit(&r, Instant::now(), &mut sys) {
+                        n_sec += 1;
+                        if n_sec > MAX_PER_SEC {
+                            dropped += 1;
+                        } else {
+                            emit(&h);
+                        }
+                    }
+                    let Some(line) = r.text.as_deref().filter(|_| r.func == "rl") else { continue };
+                    let Some(text) = line_record(r.pid, line, &sys.users, &mut sys.names) else { continue };
                     n_sec += 1;
                     if n_sec > MAX_PER_SEC {
                         dropped += 1;
@@ -133,9 +158,23 @@ fn main() {
                 break;
             }
         }
+        from_files.try_iter().for_each(|r| emit(&r));
+        if last_tick.elapsed() >= Duration::from_secs(1) {
+            last_tick = Instant::now();
+            for h in history.tick(Instant::now(), &sys) {
+                emit(&h);
+            }
+            let before = probes.len();
+            for (pid, path) in other_shells(&mut known_pids, &probes) {
+                attach_one(&tr, &format!("/proc/{}/exe", pid), &path, &mut probes);
+            }
+            if probes.len() > before {
+                let _ = tr.enable();
+            }
+        }
         if last_check.elapsed() >= Duration::from_secs(30) {
             last_check = Instant::now();
-            names.clear();
+            sys.names.clear();
             // a bash replaced by an update: probe the new file (shells still running the old one keep its probe)
             let before = probes.len();
             attach(&tr, &binaries, &mut probes);
@@ -172,21 +211,94 @@ fn attach(tr: &Tracefs, binaries: &[String], probes: &mut Vec<Probe>) {
             emit(&format!("WARN not probed: a space in the path {}", audit_text(real.as_bytes())));
             continue;
         }
-        let off = match std::fs::read(&real) {
-            Ok(b) => elf::func_offset(&b, "readline"),
-            Err(_) => None,
+        attach_one(tr, &real, &real, probes);
+    }
+}
+
+/// Probes one program: opened at `open` (a path, or /proc/PID/exe), called `name` in the records.
+fn attach_one(tr: &Tracefs, open: &str, name: &str, probes: &mut Vec<Probe>) {
+    let (Ok(md), Ok(file)) = (std::fs::metadata(open), std::fs::read(open)) else { return };
+    let n = probes.len();
+    // a program that is not bash has none of these; not looked at again
+    probes.push(Probe { path: name.to_string(), dev: md.dev(), ino: md.ino() });
+    let mut failed = Vec::new();
+    for (event, function, args, ret) in FUNCTIONS {
+        let done = match elf::func_offset(&file, function) {
+            Some(off) => trace::add_probe(tr, &format!("{}_{}", event, n), open, off, args, *ret).map_err(|e| e.to_string()),
+            None => Err("no such function".into()),
         };
-        let Some(off) = off else {
-            emit(&format!("WARN not probed: no readline function in {}", audit_text(real.as_bytes())));
-            probes.push(Probe { path: real, dev: md.dev(), ino: md.ino() }); // not again every 30 s
-            continue;
-        };
-        let event = format!("bash_{}", probes.len());
-        match trace::add_probe(tr, &event, &real, off) {
-            Ok(()) => probes.push(Probe { path: real, dev: md.dev(), ino: md.ino() }),
-            Err(e) => emit(&format!("WARN not probed: {} {}", audit_text(real.as_bytes()),
-                                    audit_text(e.to_string().as_bytes()))),
+        if let Err(e) = done {
+            failed.push((*event, format!("{}: {}", function, e)));
         }
+    }
+    if let Some((_, why)) = failed.iter().find(|(e, _)| NEEDED.contains(e)).or(failed.first()) {
+        emit(&format!("WARN {}: {} {}", if failed.len() == FUNCTIONS.len() { "not probed" } else { "history partly probed" }, audit_text(name.as_bytes()), audit_text(why.as_bytes())));
+    }
+}
+
+/// Programs with a terminal that are a bash and are not probed yet: a copy under another name or at another place, one
+/// that was deleted after its start, or the bash of a container. (process, path as that process sees it)
+fn other_shells(seen: &mut HashMap<i32, u64>, probes: &[Probe]) -> Vec<(i32, String)> {
+    let Ok(d) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let pids: Vec<i32> = d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    let (mut out, mut files): (Vec<(i32, String)>, Vec<(u64, u64)>) = (Vec::new(), Vec::new());
+    let mut now = HashMap::with_capacity(pids.len());
+    for pid in pids {
+        // the inode of the program: the same pid may run another one now
+        let Ok(m) = std::fs::metadata(format!("/proc/{}/exe", pid)) else { continue };
+        now.insert(pid, m.ino());
+        if seen.get(&pid) == Some(&m.ino()) || probes.iter().any(|p| p.dev == m.dev() && p.ino == m.ino()) || !(200_000..16 << 20).contains(&m.len()) {
+            continue;
+        }
+        let Some(tty) = stat_field(pid as u32, 4) else { continue };
+        let Ok(path) = std::fs::read_link(format!("/proc/{}/exe", pid)) else { continue };
+        let path = path.to_string_lossy().into_owned();
+        if tty != 0 && !files.contains(&(m.dev(), m.ino())) && std::fs::read(format!("/proc/{}/exe", pid)).map_or(false, |b| elf::func_offset(&b, "bash_add_history").is_some()) {
+            files.push((m.dev(), m.ino()));
+            out.push((pid, path));
+        }
+    }
+    *seen = now;
+    out
+}
+
+/// A number of /proc/PID/stat after "pid (comm)" (comm may hold spaces and parentheses): 0 state, 4 tty_nr, 19 starttime.
+fn stat_field(pid: u32, n: usize) -> Option<u64> {
+    let stat = std::fs::read(format!("/proc/{}/stat", pid)).ok()?;
+    let i = stat.iter().rposition(|&c| c == b')')?;
+    std::str::from_utf8(&stat[i + 1..]).ok()?.split_whitespace().nth(n)?.parse().ok()
+}
+
+struct System {
+    users: Vec<String>,
+    names: HashMap<u32, Option<String>>,
+}
+
+impl Facts for System {
+    fn who(&mut self, pid: u32) -> Option<Who> {
+        let (user, text) = describe(pid, &mut self.names)?;
+        let cmd = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+        let args: Vec<String> = cmd.split(|c| *c == 0).skip(1).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        use auditd_modular::program::{program_of, Program};
+        let asked = args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('i'));
+        let home = files::accounts(&std::fs::read_to_string("/etc/passwd").unwrap_or_default(), false).into_iter().find(|h| h.0 == user).map_or(String::new(), |h| h.1);
+        Some(Who { pid, text, file: format!("{}/.bash_history", home), script: !asked && program_of("bash", &args) != Program::Stdin,
+                   lines: user_matches(&user, &self.users) })
+    }
+    fn alive(&self, pid: u32) -> bool {
+        // a zombie has ended
+        std::fs::read_link(format!("/proc/{}/exe", pid)).is_ok()
+    }
+    fn watched(&self, file: &[u8]) -> bool {
+        files::homes(&std::fs::read_to_string("/etc/passwd").unwrap_or_default()).iter().any(|h| format!("{}/.bash_history", h.1).as_bytes() == file)
+    }
+    fn written_since(&self, pid: u32, file: &str, t: SystemTime) -> bool {
+        // as the shell sees it (a mount namespace of its own); the host's when it has ended
+        let own = format!("/proc/{}/root{}", pid, file);
+        std::fs::metadata(&own).or_else(|_| std::fs::metadata(file)).and_then(|m| m.modified()).map_or(false, |m| m + Duration::from_millis(20) >= t)
+    }
+    fn last_line(&self, file: &str) -> Option<Vec<u8>> {
+        files::last_line(file)
     }
 }
 
@@ -230,9 +342,8 @@ fn tty_name(nr: u64) -> String {
     }
 }
 
-/// The LINE record of a line read by process `pid`, or None when its user is not watched (or it is gone and its
-/// user unknown).
-fn line_record(pid: u32, line: &[u8], users: &[String], names: &mut HashMap<u32, Option<String>>) -> Option<String> {
+/// The user of a process, and its fields as every record has them; None when it is gone.
+fn describe(pid: u32, names: &mut HashMap<u32, Option<String>>) -> Option<(String, String)> {
     let p = format!("/proc/{}", pid);
     let status = std::fs::read_to_string(format!("{}/status", p)).unwrap_or_default();
     let field = |k: &str| status.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next())
@@ -242,15 +353,8 @@ fn line_record(pid: u32, line: &[u8], users: &[String], names: &mut HashMap<u32,
     let auid: u32 = std::fs::read_to_string(format!("{}/loginuid", p)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(u32::MAX);
     let ses: u32 = std::fs::read_to_string(format!("{}/sessionid", p)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(u32::MAX);
     let user = user_name(uid, names).unwrap_or_else(|| uid.to_string());
-    if !user_matches(&user, users) {
-        return None;
-    }
     let login = if auid == u32::MAX { "unset".to_string() } else { user_name(auid, names).unwrap_or_else(|| auid.to_string()) };
-    // /proc/PID/stat: "pid (comm) state ppid pgrp session tty_nr ..." (comm may hold spaces and parentheses)
-    let stat = std::fs::read(format!("{}/stat", p)).unwrap_or_default();
-    let tty = stat.iter().rposition(|&c| c == b')').and_then(|i| {
-        std::str::from_utf8(&stat[i + 1..]).ok()?.split_whitespace().nth(4)?.parse::<u64>().ok()
-    }).map_or("(none)".to_string(), tty_name);
+    let tty = stat_field(pid, 4).map_or("(none)".to_string(), tty_name);
     let comm = std::fs::read(format!("{}/comm", p)).map(|mut c| {
         while c.last() == Some(&b'\n') {
             c.pop();
@@ -260,9 +364,16 @@ fn line_record(pid: u32, line: &[u8], users: &[String], names: &mut HashMap<u32,
     let exe = std::fs::read_link(format!("{}/exe", p)).map(|e| e.as_os_str().as_encoded_bytes().to_vec()).unwrap_or_default();
     let ses = if ses == u32::MAX { "unset".to_string() } else { ses.to_string() };
     let auid = if auid == u32::MAX { "unset".to_string() } else { auid.to_string() };
-    Some(format!("LINE pid={} ppid={} uid={} auid={} ses={} tty={} user={} login_user={} comm={} exe={} line={}",
-                 pid, ppid, uid, auid, ses, tty, audit_text(user.as_bytes()), audit_text(login.as_bytes()),
-                 audit_text(&comm), audit_text(&exe), audit_text(line)))
+    let text = format!("pid={} ppid={} uid={} auid={} ses={} tty={} user={} login_user={} comm={} exe={}", pid, ppid, uid, auid, ses, tty,
+                       audit_text(user.as_bytes()), audit_text(login.as_bytes()), audit_text(&comm), audit_text(&exe));
+    Some((user, text))
+}
+
+/// The LINE record of a line read by process `pid`, or None when its user is not watched (or it is gone and its
+/// user unknown).
+fn line_record(pid: u32, line: &[u8], users: &[String], names: &mut HashMap<u32, Option<String>>) -> Option<String> {
+    let (user, text) = describe(pid, names)?;
+    user_matches(&user, users).then(|| format!("LINE {} line={}", text, audit_text(line)))
 }
 
 #[cfg(test)]
