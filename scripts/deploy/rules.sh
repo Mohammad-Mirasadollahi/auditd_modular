@@ -15,7 +15,7 @@ select_rules() {
       [ "$CFGMODE" -eq 0 ] && [ "$RULES" != none ] && { [ -z "$RULES" ] || case ",$RULES," in *,03,*|*,11,*|*,31,*) true ;; *) false ;; esac; } && echo "$f"
       continue
     fi
-    if [ "$p" = 51 ] && [ "$CFGMODE" -eq 0 ]; then continue; fi   # its events are sorted and dropped by the enricher
+    if { [ "$p" = 51 ] || [ "$p" = 98 ]; } && [ "$CFGMODE" -eq 0 ]; then continue; fi   # its events are sorted and dropped by the enricher
     if [ "$RULES" = "none" ]; then
       continue
     elif [ -z "$RULES" ]; then

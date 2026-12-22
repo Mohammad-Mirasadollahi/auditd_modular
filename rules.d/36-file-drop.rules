@@ -30,6 +30,7 @@
 -a always,exit -F arch=b32 -S open -F dir=/dev/shm -F a1&0x40 -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b64 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
 -a always,exit -F arch=b32 -S creat -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+# openat2(2): module 98.
 
 # DET-117 Hidden names in the temporary directories — T1564.001 https://attack.mitre.org/techniques/T1564/001/
 # The enricher marks the names that start with a dot among the files above and these directories:

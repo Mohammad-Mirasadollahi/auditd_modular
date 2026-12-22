@@ -1,6 +1,6 @@
 ## 27-process-tamper.rules — process tampering: another process's memory written through /proc, running
 ## executables written (input of EventID 25 ProcessTampering, docs/event-ids.md)
-## Registry: DET-084, DET-085.
+## Registry: DET-084, DET-085; its /proc rules also feed DET-058 and DET-066.
 ## Sorts before 35/36: an ETXTBSY open in /tmp or /var/log gets this key.
 ## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
 ## the i386 table: https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_32.tbl ; names there:
@@ -15,11 +15,19 @@
 -a always,exit -F arch=b32 -S openat -F dir=/proc -F a2&0x3 -k tactic_evasion_proc_mem
 -a always,exit -F arch=b64 -S open -F dir=/proc -F a1&0x3 -k tactic_evasion_proc_mem
 -a always,exit -F arch=b32 -S open -F dir=/proc -F a1&0x3 -k tactic_evasion_proc_mem
+# creat(2) opens an existing file for writing too; openat2(2): module 98.
+-a always,exit -F arch=b64 -S creat -F dir=/proc -k tactic_evasion_proc_mem
+-a always,exit -F arch=b32 -S creat -F dir=/proc -k tactic_evasion_proc_mem
+# The same rules record two more things, told apart by the enricher from the file's path:
+# DET-058 (module 26) a kernel parameter written at run time, /proc/sys/...: EVENT.Sysctl. proc_sys(5)
+#   https://man7.org/linux/man-pages/man5/proc_sys.5.html , sysctl(8) https://man7.org/linux/man-pages/man8/sysctl.8.html
+# DET-066 (module 45) a process name written to /proc/PID/comm instead of prctl(PR_SET_NAME): EventID 113. proc_pid_comm(5)
+#   https://man7.org/linux/man-pages/man5/proc_pid_comm.5.html
 
 # DET-085 Write to the executable of a running program refused — T1554 https://attack.mitre.org/techniques/T1554/
 # open(2) https://man7.org/linux/man-pages/man2/open.2.html ETXTBSY: "pathname refers to an executable image which
 # is currently being executed and write access was requested" (also a swap file with O_TRUNC, a file the kernel reads
 # for a module or firmware). ETXTBSY = 26 (asm-generic/errno-base.h); still returned on kernel 7.0 (lab-tested).
 # Replacing the file by rename(2) or deleting it is not refused and is not seen here (roadmap).
--a always,exit -F arch=b64 -S open,openat,creat,truncate -F exit=-26 -k tactic_evasion_exe_busy
--a always,exit -F arch=b32 -S open,openat,creat,truncate,truncate64 -F exit=-26 -k tactic_evasion_exe_busy
+-a always,exit -F arch=b64 -S open,openat,openat2,creat,truncate -F exit=-26 -k tactic_evasion_exe_busy
+-a always,exit -F arch=b32 -S open,openat,openat2,creat,truncate,truncate64 -F exit=-26 -k tactic_evasion_exe_busy

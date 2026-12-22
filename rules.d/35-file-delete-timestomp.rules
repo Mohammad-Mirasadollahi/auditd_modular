@@ -20,6 +20,14 @@
 -a always,exit -F arch=b32 -S open -F dir=/var/log -F a1&=0x200 -k tactic_evasion_log_wipe
 -a always,exit -F arch=b64 -S creat -F dir=/var/log -k tactic_evasion_log_wipe
 -a always,exit -F arch=b32 -S creat -F dir=/var/log -k tactic_evasion_log_wipe
+# A log is also falsified by writing over it in place, without O_TRUNC (one line, or an entry of wtmp). Every other open
+# for writing (O_WRONLY|O_RDWR 0x3) is recorded; a rule cannot test that O_APPEND (0x400) is absent, so the enricher
+# drops the opens that can only add to the file. openat2(2): module 98. The programs whose own files are written in place
+# (the journal, wtmp): builtin-log-* in the config file.
+-a always,exit -F arch=b64 -S openat -F dir=/var/log -F a2&0x3 -k tactic_evasion_log_write
+-a always,exit -F arch=b32 -S openat -F dir=/var/log -F a2&0x3 -k tactic_evasion_log_write
+-a always,exit -F arch=b64 -S open -F dir=/var/log -F a1&0x3 -k tactic_evasion_log_write
+-a always,exit -F arch=b32 -S open -F dir=/var/log -F a1&0x3 -k tactic_evasion_log_write
 # Known gap: ftruncate(fd) has no PATH record, so "truncate -s0 /var/log/x" is keyed tactic_evasion_file_truncate
 # (session only) and the path is only in the truncate command's EXECVE argv. SIEM must correlate.
 

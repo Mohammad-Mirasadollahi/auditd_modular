@@ -48,6 +48,7 @@
 # mount(2) https://man7.org/linux/man-pages/man2/mount.2.html ; move_mount(2) https://man7.org/linux/man-pages/man2/move_mount.2.html
 -a always,exit -F arch=b64 -S unshare,setns -F auid!=unset -k tactic_privesc_namespace
 -a always,exit -F arch=b32 -S unshare,setns -F auid!=unset -k tactic_privesc_namespace
+# clone(2) with a namespace flag: module 04 (it must come before the fork tracking of module 11).
 -a always,exit -F arch=b64 -S mount,umount2,move_mount -F auid!=unset -k tactic_evasion_mount
 -a always,exit -F arch=b32 -S mount,umount2,umount,move_mount -F auid!=unset -k tactic_evasion_mount
 

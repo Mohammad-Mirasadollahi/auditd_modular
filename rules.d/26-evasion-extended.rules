@@ -22,7 +22,8 @@
 # sysctl.d(5) https://man7.org/linux/man-pages/man5/sysctl.d.5.html
 # Elastic "Suspicious Kernel Feature Activity"
 #   https://github.com/elastic/detection-rules/blob/main/rules/linux/defense_evasion_sysctl_kernel_feature_activity.toml
-# Runtime writes to /proc/sys cannot be watched; "sysctl -w" is visible in the exec event (DET-001).
+# The files are what the next boot sets. A write to /proc/sys at run time, by sysctl(8) or any other program, is recorded
+# by the /proc rules of module 27 (EVENT.Sysctl).
 -w /etc/sysctl.conf -p wa -k tactic_evasion_sysctl
 -w /etc/sysctl.d/ -p wa -k tactic_evasion_sysctl
 -w /usr/lib/sysctl.d/ -p wa -k tactic_evasion_sysctl

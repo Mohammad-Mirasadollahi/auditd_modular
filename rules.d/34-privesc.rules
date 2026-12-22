@@ -30,6 +30,17 @@
 -a always,exit -F arch=b32 -S fchmodat -F a2&0xc00 -k tactic_privesc_suid
 -a always,exit -F arch=b64 -S 452 -F a2&0xc00 -k tactic_privesc_suid
 -a always,exit -F arch=b32 -S 452 -F a2&0xc00 -k tactic_privesc_suid
+# A file can be created with the bits already set, without any chmod: the mode argument of open(2), openat(2), creat(2)
+# and mknod(2) (the umask takes away permission bits only: umask(2) https://man7.org/linux/man-pages/man2/umask.2.html).
+# The mode counts only with O_CREAT 0x40 or O_TMPFILE 0x400000. openat2(2) has the mode in memory: module 98.
+-a always,exit -F arch=b64 -S open -F a1&0x400040 -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S open -F a1&0x400040 -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b64 -S openat -F a2&0x400040 -F a3&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S openat -F a2&0x400040 -F a3&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b64 -S creat,mknod -F a1&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S creat,mknod -F a1&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b64 -S mknodat -F a2&0xc00 -k tactic_privesc_suid
+-a always,exit -F arch=b32 -S mknodat -F a2&0xc00 -k tactic_privesc_suid
 
 # DET-070 userfaultfd — kernel exploit primitive. T1068 (inferred) https://attack.mitre.org/techniques/T1068/
 # Kernel docs (vm.unprivileged_userfaultfd): prohibiting userfaultfd from kernel mode "may make certain

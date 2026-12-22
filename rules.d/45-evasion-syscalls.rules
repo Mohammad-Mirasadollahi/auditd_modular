@@ -1,5 +1,5 @@
 ## 45-evasion-syscalls.rules — stealth and defense impairment syscalls
-## Registry: DET-062..DET-067. Sorts after 40: broad syscall rules come after the path rules, so a chown on a watched
+## Registry: DET-062..DET-067, DET-106. Sorts after 40: broad syscall rules come after the path rules, so a chown on a watched
 ## file (e.g. /etc/shadow) keeps the more specific key. Constants were read from the lab host's kernel headers.
 ## auid!=unset = any logged-in session (root included); daemons are excluded where noted.
 ## 32-bit: each arch=b64 rule has an arch=b32 twin after it (a 32-bit program, or int 0x80 from a 64-bit one, uses
@@ -27,6 +27,13 @@
 # which takes FS_IOC_SETFLAGS (lab: a 32-bit FS_IOC_GETFLAGS 0x80086601 returned 0)
 #   https://github.com/torvalds/linux/blob/master/fs/ioctl.c
 -a always,exit -F arch=b32 -S ioctl -F a1=0x40086602 -F auid!=unset -k tactic_evasion_immutable
+# The same flags have two more ways in: FS_IOC_FSSETXATTR = _IOW('X', 32, struct fsxattr) = 0x401c5820 (FS_XFLAG_IMMUTABLE,
+# FS_XFLAG_APPEND; include/uapi/linux/fs.h, link above), also what project quotas set, and file_setattr(2), Linux 6.17,
+# number 469 on every architecture https://github.com/torvalds/linux/blob/master/scripts/syscall.tbl
+-a always,exit -F arch=b64 -S ioctl -F a1=0x401c5820 -F auid!=unset -k tactic_evasion_immutable
+-a always,exit -F arch=b32 -S ioctl -F a1=0x401c5820 -F auid!=unset -k tactic_evasion_immutable
+-a always,exit -F arch=b64 -S 469 -F auid!=unset -k tactic_evasion_immutable
+-a always,exit -F arch=b32 -S 469 -F auid!=unset -k tactic_evasion_immutable
 
 # DET-064 Socket filters (classic BPF / eBPF on a socket, e.g. BPFDoor) — T1205.002
 # https://attack.mitre.org/techniques/T1205/002/
@@ -50,7 +57,8 @@
 -a always,exit -F arch=b64 -S syslog -F a0=5 -k tactic_evasion_log_wipe
 -a always,exit -F arch=b32 -S syslog -F a0=5 -k tactic_evasion_log_wipe
 
-# DET-066 Process name change (PR_SET_NAME, e.g. posing as "[kworker/0:1]") — T1036 (inferred)
+# DET-066 Process name change (PR_SET_NAME, e.g. posing as "[kworker/0:1]") — T1036 (inferred). The other way to change
+# it, a write to /proc/PID/comm, is recorded by module 27.
 # https://attack.mitre.org/techniques/T1036/
 # PR_SET_NAME(2const), value 15 (linux/prctl.h) https://man7.org/linux/man-pages/man2/PR_SET_NAME.2const.html
 # Elastic "Potential Process Name Stomping with Prctl" (auditd prctl with a0 == f)
@@ -68,3 +76,19 @@
 -a always,exit -F arch=b32 -S openat -F a2&=0x400000 -F auid!=unset -k tactic_evasion_fileless
 -a always,exit -F arch=b64 -S open -F a1&=0x400000 -F auid!=unset -k tactic_evasion_fileless
 -a always,exit -F arch=b32 -S open -F a1&=0x400000 -F auid!=unset -k tactic_evasion_fileless
+
+# DET-106 Snapshots and volumes removed, whatever the tool — T1490 https://attack.mitre.org/techniques/T1490/
+# lvremove, dmsetup and any other program end in the same ioctl(2) of the device mapper: DM_DEV_REMOVE = _IOWR(0xfd, 4,
+# struct dm_ioctl) = 0xc138fd04, DM_REMOVE_ALL 0xc138fd01 (include/uapi/linux/dm-ioctl.h
+# https://github.com/torvalds/linux/blob/master/include/uapi/linux/dm-ioctl.h ); btrfs: BTRFS_IOC_SNAP_DESTROY 0x5000940f,
+# _V2 0x5000943f (include/uapi/linux/btrfs.h https://github.com/torvalds/linux/blob/master/include/uapi/linux/btrfs.h ).
+# Values computed from the lab host's headers. Closing an encrypted volume or a multipath map uses DM_DEV_REMOVE too.
+# No auid filter: a service that is broken into removes them as well.
+-a always,exit -F arch=b64 -S ioctl -F a1=0xc138fd04 -k tactic_impact_snapshot
+-a always,exit -F arch=b32 -S ioctl -F a1=0xc138fd04 -k tactic_impact_snapshot
+-a always,exit -F arch=b64 -S ioctl -F a1=0xc138fd01 -k tactic_impact_snapshot
+-a always,exit -F arch=b32 -S ioctl -F a1=0xc138fd01 -k tactic_impact_snapshot
+-a always,exit -F arch=b64 -S ioctl -F a1=0x5000940f -k tactic_impact_snapshot
+-a always,exit -F arch=b32 -S ioctl -F a1=0x5000940f -k tactic_impact_snapshot
+-a always,exit -F arch=b64 -S ioctl -F a1=0x5000943f -k tactic_impact_snapshot
+-a always,exit -F arch=b32 -S ioctl -F a1=0x5000943f -k tactic_impact_snapshot

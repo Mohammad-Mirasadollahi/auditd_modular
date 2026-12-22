@@ -135,3 +135,7 @@
 # config file (builtin-cgroup-xattr, docs/config.md section 15), or by 03-kernel-filters.rules without the enricher.
 -a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid!=unset -k tactic_persistence_capability
 -a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid!=unset -k tactic_persistence_capability
+# setxattrat (463) and removexattrat (466), Linux 6.13, by number: older auditctl versions do not know the names. The
+# numbers are the same on every architecture https://github.com/torvalds/linux/blob/master/scripts/syscall.tbl
+-a always,exit -F arch=b64 -S 463,466 -F auid!=unset -k tactic_persistence_capability
+-a always,exit -F arch=b32 -S 463,466 -F auid!=unset -k tactic_persistence_capability

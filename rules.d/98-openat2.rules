@@ -1,0 +1,30 @@
+## 98-openat2.rules — opens by openat2(2) that no other rule matched. Installed only with the enricher.
+## Registry: DET-024, DET-058, DET-066, DET-067, DET-069, DET-083, DET-084.
+#
+# openat2(2) passes flags and mode in a structure in memory https://man7.org/linux/man-pages/man2/openat2.2.html , so the
+# rules that test the flags of open and openat do not see such a call, and any program can use it instead. The kernel
+# writes them in an OPENAT2 record (type 1337, Linux 5.16) https://github.com/torvalds/linux/blob/master/kernel/auditsc.c
+# (audit_openat2_how). These rules record every such call; the enricher (rust/src/bin/enrich/openhow.rs) reads the flags,
+# keeps what a rule for openat would have matched and drops the rest.
+# No -F perm=w, which would ask the kernel for the flags: auditctl adds every other system call of that permission to a
+# rule that has it (auditctl(8), "perm"; lab: open, openat, rename, bind and 20 more).
+# After all other modules: the first rule that matches decides the key, and a read rule (41, 32) or a watch
+# (98-config-watch) must have its file first. Few programs call openat2 (container runtimes, tar; lab: none in 60 s).
+
+# /proc/PID/mem (DET-084), kernel parameters (DET-058), /proc/PID/comm (DET-066)
+-a always,exit -F arch=b64 -S openat2 -F dir=/proc -k tactic_evasion_proc_mem
+-a always,exit -F arch=b32 -S openat2 -F dir=/proc -k tactic_evasion_proc_mem
+# A log written over (DET-024) — T1685.006 https://attack.mitre.org/techniques/T1685/006/
+-a always,exit -F arch=b64 -S openat2 -F dir=/var/log -k tactic_evasion_log_write
+-a always,exit -F arch=b32 -S openat2 -F dir=/var/log -k tactic_evasion_log_write
+# Files made in world-writable directories (DET-083)
+-a always,exit -F arch=b64 -S openat2 -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat2 -F dir=/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S openat2 -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat2 -F dir=/var/tmp -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b64 -S openat2 -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+-a always,exit -F arch=b32 -S openat2 -F dir=/dev/shm -F success=1 -k tactic_exec_file_drop
+# Anywhere else: O_TMPFILE (DET-067, T1027.011 https://attack.mitre.org/techniques/T1027/011/ ), or a file made with the
+# setuid or setgid bit (DET-069, T1548.001 https://attack.mitre.org/techniques/T1548/001/ )
+-a always,exit -F arch=b64 -S openat2 -F success=1 -k tactic_evasion_openat2
+-a always,exit -F arch=b32 -S openat2 -F success=1 -k tactic_evasion_openat2
