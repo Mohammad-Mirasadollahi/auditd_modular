@@ -36,7 +36,8 @@ impl Files {
         Ok(f)
     }
 
-    /// Marks the files that exist and are not marked, or are another file now.
+    /// Marks the files that exist. Every time, not only when the inode has another number: a file that is replaced twice (group,
+    /// by groupadd and groupdel) may get the number of the first one back, whose mark went with it. Marking twice is one mark.
     pub(crate) fn mark(&mut self) {
         for (path, k) in FILES {
             let k = kind(k);
@@ -56,9 +57,6 @@ impl Files {
     fn add(&mut self, path: &str, k: &'static str, flag: u64) {
         let Ok(m) = std::fs::metadata(path) else { return };
         let id = (m.dev(), m.ino());
-        if self.marked.get(path) == Some(&id) {
-            return;
-        }
         let Ok(p) = CString::new(path) else { return };
         if unsafe { libc::fanotify_mark(self.fd, libc::FAN_MARK_ADD, libc::FAN_OPEN | flag, libc::AT_FDCWD, p.as_ptr()) } == 0 {
             if let Some(old) = self.marked.insert(path.to_string(), id) {
