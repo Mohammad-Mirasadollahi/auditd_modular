@@ -61,7 +61,8 @@
   "151": "HiddenProcess",
   "152": "KernelHelperChange",
   "153": "ProcessListRead",
-  "154": "HostInfoRead"
+  "154": "HostInfoRead",
+  "155": "ShellHistoryChange"
  },
  "audit_units": [
   "auditd",
@@ -242,6 +243,16 @@
    [
     "prefix",
     "auditd-modular-shellwatch LINE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   155,
+   [
+    "prefix",
+    "auditd-modular-shellwatch HISTORY"
    ]
   ],
   [

@@ -54,6 +54,7 @@ mod fastmap;
 mod file_drop;
 mod filter;
 mod follower;
+mod history;
 mod host_tamper;
 mod inject;
 mod json;

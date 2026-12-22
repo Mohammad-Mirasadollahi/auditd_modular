@@ -3,6 +3,7 @@
 use auditd_modular::now_s;
 use serde_json::{Map, Value};
 use crate::file_drop::dropped_executable;
+use crate::history::{file_event, FILE_DET};
 use crate::host_tamper::{clock_event, helper_event, HELPER_DET};
 use crate::inject::inject_event;
 use crate::module_load::module_event;
@@ -46,6 +47,16 @@ impl Enricher {
             } else if let Some((det, o)) = tamper_event(ev) {
                 c = (25, vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
                 extra = Some(("Tamper", o));
+            } else if let Some(o) = file_event(ev, |pid| self.det.kind(pid, event_time(&eid))) {
+                // a program that saves its own history is no detection; what a rewrite lost is told by the shell watcher
+                if matches!(o.get("Action").and_then(|a| a.as_str()), Some("Saved" | "Rewritten")) {
+                    c.1.retain(|d| d != FILE_DET);
+                    c.2.clear();
+                }
+                if !self.learning {
+                    self.det.history_file(ev, &o, &eid);
+                }
+                extra = Some(("History", o));
             } else if let Some(o) = helper_event(ev) {
                 c = (152, vec![HELPER_DET.to_string()], self.t.det_mitre.get(HELPER_DET).cloned().unwrap_or_default());
                 extra = Some(("KernelHelper", o));

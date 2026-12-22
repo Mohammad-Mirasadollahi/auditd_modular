@@ -175,6 +175,15 @@ eventid = [106]
 "SYSCALL.exe" = { regex = '^/usr/(bin/(mysql|mariadb|psql)|lib/postgresql/[0-9]+/bin/psql)$' }
 "PATH.name" = { regex = '\.(mysql|psql)_history$' }
 
+# bash saving its own lines at the end of a session (DET-060): recognized by the flags of its open, which a redirection in
+# a command does not have (docs/event-ids.md, "Shell history")
+[[exclude]]
+name = "builtin-history-saved"
+eventid = [11, 102, 103, 104, 106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_evasion_history" }
+"EVENT.History.Action" = { is = "Saved" }
+
 # The container runtime itself on its socket (DET-102): kubelet, dockerd, containerd and its shims, k3s
 [[exclude]]
 name = "builtin-runtime-socket"

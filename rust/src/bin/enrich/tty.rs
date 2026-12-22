@@ -272,7 +272,7 @@ pub(crate) fn user_fields(msg: &str) -> Vec<(&str, Vec<u8>)> {
     msg.split(' ').filter_map(|t| t.split_once('=')).map(|(k, v)| {
         let val = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
             v[1..v.len() - 1].as_bytes().to_vec()
-        } else if k == "line" || k == "comm" || k == "exe" || k == "user" || k == "login_user" {
+        } else if k == "line" || k == "comm" || k == "exe" || k == "user" || k == "login_user" || k == "file" || k == "target" {
             hexval(v).unwrap_or_else(|| v.as_bytes().to_vec())
         } else {
             v.as_bytes().to_vec()

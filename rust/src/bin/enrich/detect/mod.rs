@@ -16,6 +16,7 @@ mod window;
 
 use serde_json::{Map, Value};
 use crate::file_drop::DROP_KEY;
+use crate::history::{watcher_event, HISTORY_ID};
 use auditd_modular::package::Packages;
 use auditd_modular::program::{ran, Ran};
 use auditd_modular::{laurel_decode, laurel_encode};
@@ -65,7 +66,12 @@ pub(crate) struct Detector {
     dns: dns::Dns,
     net: netscan::NetScan,
     packages: Packages,
+    /// history file -> the last process that changed it (DET-060), for the watcher's record of what was lost
+    history: window::Recent<String, Map<String, Value>>,
 }
+
+/// The watcher tells a change of a history file some seconds after it
+const HISTORY_SECONDS: f64 = 10.0;
 
 /// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
 pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
@@ -101,12 +107,12 @@ fn user_text(ev: &Map<String, Value>) -> Option<&str> {
 impl Detector {
     pub(crate) fn new() -> Detector {
         Detector { execs: exec::Execs::new(), files: files::Files::new(), auth: auth::Auth::new(), dns: dns::Dns::new(),
-                   net: netscan::NetScan::new(), packages: Packages::new() }
+                   net: netscan::NetScan::new(), packages: Packages::new(), history: window::Recent::new(256, HISTORY_SECONDS) }
     }
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 11 | 22 | 29 | 100 | 106 | 132 | 153 | 154)
+        matches!(eid, 1 | 3 | 11 | 22 | 29 | 100 | 106 | 132 | 153 | 154 | HISTORY_ID)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
@@ -213,6 +219,44 @@ impl Detector {
         Some(o)
     }
 
+    /// How the program of a process was started: "file", "script", "inline" or "stdin" (program.rs).
+    pub(crate) fn kind(&self, pid: i64, t: f64) -> Option<&'static str> {
+        self.execs.ran(pid, t).map(|r| r.kind)
+    }
+
+    /// A history file was changed by the process of this event.
+    pub(crate) fn history_file(&mut self, ev: &Map<String, Value>, found: &Map<String, Value>, id: &str) {
+        let (Some(sc), Some(file)) = (ev.get("SYSCALL"), found.get("File").and_then(|f| f.as_str())) else { return };
+        let t = event_time(id);
+        let mut o = Map::new();
+        for (k, n) in [("ProcessId", "pid"), ("Image", "exe"), ("User", "UID"), ("LoginUser", "AUID"), ("Session", "ses")] {
+            if let Some(v) = sc.get(n) {
+                o.insert(k.into(), v.clone());
+            }
+        }
+        if let Some(r) = sc.get("pid").and_then(py_int).and_then(|p| self.execs.ran(p, t)) {
+            o.insert("CommandLine".into(), Value::from(laurel_encode(r.cmd.as_bytes())));
+        }
+        o.insert("Action".into(), found.get("Action").cloned().unwrap_or(Value::Null));
+        o.insert("Event".into(), Value::from(id));
+        // a shell that ends right after it does not hide who changed the file before
+        if found.get("Action").and_then(|a| a.as_str()) == Some("Saved") && self.history.get(file, t).is_some() {
+            return;
+        }
+        self.history.put(file.to_string(), t, o);
+    }
+
+    /// EventID 155: what a shell did with its history, or what a history file lost and which process had changed it.
+    fn history(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let (det, o) = watcher_event(user_text(ev)?)?;
+        let by = o.get("File").and_then(|f| f.as_str()).filter(|_| !o.contains_key("ProcessId")).and_then(|f| self.history.take(f, t));
+        let mut f = Finding::new(det).with("History", o);
+        if let Some(b) = by {
+            f = f.with("ChangedBy", b);
+        }
+        Some(f)
+    }
+
     fn look(&mut self, eid: i64, ev: &Map<String, Value>, id: &str, t: f64) -> Vec<Finding> {
         let sc = |k: &str| ev.get("SYSCALL").and_then(|s| s.get(k));
         match eid {
@@ -224,6 +268,7 @@ impl Detector {
             }
             153 => self.lister(ev, t).into_iter().collect(),
             154 => self.learned(ev, t).into_iter().collect(),
+            HISTORY_ID => self.history(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
             26 => sc("pid").and_then(py_int).and_then(|p| self.files.delete(p, t)).into_iter().collect(),
             132 => self.auth.event(ev, t).into_iter().collect(),
