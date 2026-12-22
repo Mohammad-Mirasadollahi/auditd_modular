@@ -48,6 +48,20 @@ fn gone(pid: i32) -> bool {
     !std::path::Path::new(&format!("/proc/{}", pid)).exists()
 }
 
+/// The file behind the path of an execve: /usr/bin/awk is a link that no package has, to a program that one has. "/proc/self/exe" of
+/// a process that is gone says nothing.
+fn resolved(path: &[u8]) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    if path.starts_with(b"/proc/") {
+        return Vec::new();
+    }
+    let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+    if !p.is_absolute() {
+        return path.to_vec();
+    }
+    std::fs::canonicalize(p).map_or_else(|_| path.to_vec(), |c| c.as_os_str().as_bytes().to_vec())
+}
+
 impl Procs {
     pub fn new() -> Procs {
         Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), reads: (Instant::now(), 0) }
@@ -83,6 +97,11 @@ impl Procs {
                 Some(pid)
             }
         }
+    }
+
+    /// The program this very process started last, as it was then: None after a fork.
+    pub fn started(&self, pid: i32) -> Option<&Proc> {
+        self.execs.get(&pid)?.1.as_ref()
     }
 
     pub fn look(&mut self, tid: i32) -> Proc {
@@ -137,7 +156,7 @@ impl Procs {
             if let Some((path, then)) = self.execs.get(&from) {
                 return match then {
                     Some(p) => Proc { pid, live: false, ..p.clone() },
-                    None => Proc { exe: path.clone(), ..nobody(pid) },
+                    None => Proc { exe: resolved(path), ..nobody(pid) },
                 };
             }
             let Some((maker, _)) = self.born.get(&from) else { break };
@@ -190,5 +209,7 @@ mod tests {
         assert_eq!(p.did(Did::Exec(5_000_004, b"/tmp/x".to_vec())), Some(5_000_004));
         assert_eq!(p.look(5_000_004).exe, b"/tmp/x");
         assert!(p.look(5_000_009).exe.is_empty());
+        assert_eq!((resolved(b"/proc/self/exe"), resolved(b"./x"), resolved(b"/proc/../etc/../tmp/no such")), (vec![], b"./x".to_vec(), vec![]));
+        assert_eq!(resolved(b"/dev/fd/../stdin/no such"), b"/dev/fd/../stdin/no such");
     }
 }

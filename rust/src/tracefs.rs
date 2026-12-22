@@ -75,6 +75,11 @@ impl Tracefs {
         std::fs::write(self.inst().join("events").join(event).join("enable"), "1")
     }
 
+    /// The condition of an event of the kernel's own, in this instance only.
+    pub fn filter_system(&self, event: &str, condition: &str) -> io::Result<()> {
+        std::fs::write(self.inst().join("events").join(event).join("filter"), condition)
+    }
+
     /// Counts the hits of a probe for each thread in the kernel instead of a line for each
     /// (https://docs.kernel.org/trace/histogram.html). The probe itself stays off.
     pub fn count_by_thread(&self, event: &str) -> io::Result<()> {

@@ -36,7 +36,7 @@ pub fn loader_name(base: &str) -> bool {
 }
 
 /// Opens a regular file for reading and nothing else: O_PATH first, which calls no driver's open.
-fn open(path: &str) -> Option<File> {
+pub fn open(path: &str) -> Option<File> {
     let p = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(path).ok()?;
     if !p.metadata().ok()?.is_file() {
         return None;
@@ -46,7 +46,7 @@ fn open(path: &str) -> Option<File> {
 }
 
 /// The GNU build ID of a 64-bit ELF file of this machine's byte order.
-fn build_id(f: &File) -> Option<Vec<u8>> {
+pub fn build_id(f: &File) -> Option<Vec<u8>> {
     let read = |at: u64, n: usize| -> Option<Vec<u8>> {
         let mut b = vec![0u8; n];
         f.read_exact_at(&mut b, at).ok().map(|_| b)
