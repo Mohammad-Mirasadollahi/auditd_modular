@@ -344,7 +344,9 @@ WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular
             ('auditd-modular-enumwatch NAMESPACE_CLONE', 'amod_namespaces'), ('auditd-modular-enumwatch MEMORY_ACCESS', 'amod_target_pid'),
             ('auditd-modular-enumwatch AGENT_CONNECT', 'amod_agent'), ('auditd-modular-enumwatch LISTEN_UNBOUND', 'amod_listen_port'),
             ('auditd-modular-flowwatch FLOW', 'amod_flow_sent'), ('auditd-modular-flowwatch LARGE_UPLOAD', 'amod_flow_sent'),
-            ('auditd-modular-flowwatch NEW_SENDER', 'amod_flow_program'))
+            ('auditd-modular-flowwatch NEW_SENDER', 'amod_flow_program'),
+            *(('auditd-modular-collectwatch ' + r, 'amod_collect_program') for r in ('DEVICE_OPEN', 'SERVER_CONNECT', 'PASSWORD_PROMPT', 'LIBRARY_HOOK', 'BULK_READ',
+                                                                                  'MOUNT_READ', 'ARCHIVE_WRITTEN', 'FILES_COPIED', 'ARP_CLAIM', 'DHCP_SERVER', 'DATABASE_CONNECT')))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
