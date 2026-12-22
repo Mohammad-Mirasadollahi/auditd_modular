@@ -114,6 +114,8 @@ main { padding: 12px 24px 40px; }
 /* detections tab */
 table.dets { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .dets th, .dets td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+/* the ID stays on one line: code breaks anywhere elsewhere, which let this column shrink to a few letters */
+.dets td:first-child, .dets td:first-child code { white-space: nowrap; word-break: normal; }
 .dets th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--soft); }
 .dets tr.row { cursor: pointer; } .dets tr.row:hover td { background: var(--soft); }
 .chip { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 1px 3px 1px 0;
