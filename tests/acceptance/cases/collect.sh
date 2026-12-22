@@ -62,18 +62,19 @@ t108() { coll_start 108 || return
   mount -t tmpfs t "$d/share" && mount -t tmpfs t "$d/media" || { umount "$d/share" 2>/dev/null; rm -rf "$d"; echo "SKIP  #108 no mount"; return; }
   coll_own
   coll_cat "$d/kworker"; cp "$(command -v tar)" "$d/sshd"
-  coll_data; coll few; coll again; coll bulk; coll children
+  coll_data; coll few; coll again; coll same; coll bulk; coll children
   "$d/sshd" cf - -C "$d" data | wc -c > /dev/null   # tar reads nothing when it writes to /dev/null itself
   python3 -I "$d/collect.py" data "$d/share"; echo x > "$d/media/f"; sleep 1.2
   python3 -I "$d/collect.py" bulk "$d/share"; "$d/kworker" "$d/media/f" > /dev/null
   coll_own_end; umount "$d/share" "$d/media"; sleep 6
-  coll_check 108 8 <<'P'
+  coll_check 108 9 <<'P'
 ok = lambda g, *t: bool(g) and eid(g[0]) == 162 and mitre(g) == list(t)
 g = co("DET-143", " bulk ", D + " "); g = g or [e for e in co("DET-143", " bulk ") if "/share" not in cmd(e)]; report("DET-143 a program of our own", g, ok(g, "T1005", "T1119") and col(g[0])["Files"] >= 300)
 g = co("DET-143", " children "); report("DET-143 one process for each file", g, ok(g, "T1005", "T1119") and col(g[0])["By"] == "children")
 g = co("DET-143", "/sshd"); report("DET-143 renamed tar into nothing", g, ok(g, "T1005", "T1119"))
 report("DET-143 not for 50 files", [], not co("DET-143", " few "))
 report("DET-143 not for one file 1000 times", [], not co("DET-143", " again "))
+report("DET-143 not for one file in 400 processes", [], not co("DET-143", " same "))
 g = co("DET-144", " bulk ", "/share"); report("DET-144 files of a share", g, ok(g, "T1039") and col(g[0])["What"] == "network")
 g = co("DET-145", "/kworker"); report("DET-145 one file of a removable disk", g, ok(g, "T1025"))
 report("DET-144 not for local files", [], not [e for e in co("DET-144") if "/share" not in str(col(e))])

@@ -105,6 +105,15 @@ def children(d, _):
         os.wait()
 
 
+def same(d, _):
+    """400 processes that each open one and the same file: what a loop over git or curl does with their configuration."""
+    for _ in range(400):
+        if os.fork() == 0:
+            read(files(d)[0])
+            os._exit(0)
+        os.wait()
+
+
 def few(d, _):
     for f in files(d)[:50]:
         read(f)
@@ -221,5 +230,5 @@ if __name__ == "__main__":
     if way == "data":
         data(where, *map(int, sys.argv[3:]))
     else:
-        {f.__name__: f for f in (device, node, terminal, prompt, server, bulk, children, few, again, library, cipher, joined, copy, download, arp,
+        {f.__name__: f for f in (device, node, terminal, prompt, server, bulk, children, same, few, again, library, cipher, joined, copy, download, arp,
                                  dhcp, database, hook)}[way](where, sys.argv[3] if len(sys.argv) > 3 else "")

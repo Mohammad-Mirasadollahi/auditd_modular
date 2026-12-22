@@ -1,7 +1,7 @@
 //! How many different files a process, or the children of one parent, read and wrote within a minute: a tool that starts a
 //! process for each file adds up like one that reads them all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::host::Kind;
 
 /// Seconds
@@ -10,27 +10,35 @@ pub(crate) const WINDOW: u64 = 60;
 const MAX_FILES: usize = 4096;
 const MAX_PROCESSES: usize = 8192;
 
-/// Different files with the time each was seen last.
+/// Different files with the time each was seen last, and its size.
 #[derive(Default)]
-struct Set(HashMap<(u32, u64), u64>);
+struct Set(HashMap<(u32, u64), (u64, u64)>);
 
 impl Set {
     /// true: not seen within the window
-    fn add(&mut self, f: (u32, u64), t: u64) -> bool {
+    fn add(&mut self, f: (u32, u64), size: u64, t: u64) -> bool {
         if self.0.len() >= MAX_FILES && !self.0.contains_key(&f) {
-            self.0.retain(|_, s| *s + WINDOW > t);
+            self.0.retain(|_, s| s.0 + WINDOW > t);
             if self.0.len() >= MAX_FILES {
                 return true; // far above every limit: only the bytes still count
             }
         }
-        self.0.insert(f, t).map_or(true, |s| s + WINDOW <= t)
+        self.0.insert(f, (t, size)).map_or(true, |s| s.0 + WINDOW <= t)
     }
     fn count(&self, t: u64) -> u64 {
-        self.0.values().filter(|s| **s + WINDOW > t).count() as u64
+        self.0.values().filter(|s| s.0 + WINDOW > t).count() as u64
     }
     fn last(&self) -> Option<(u32, u64)> {
-        self.0.iter().max_by_key(|x| x.1).map(|x| *x.0)
+        self.0.iter().max_by_key(|x| x.1 .0).map(|x| *x.0)
     }
+}
+
+/// The different files of several sets seen within the window, and their size: one file that a hundred processes open (a program's own
+/// configuration, `known_hosts`) is one file.
+fn union<'a>(sets: impl Iterator<Item = &'a Set>, t: u64) -> (u64, u64) {
+    let mut all = HashSet::new();
+    let bytes = sets.flat_map(|s| s.0.iter()).filter(|(f, s)| s.0 + WINDOW > t && all.insert(**f)).fold(0u64, |a, (_, s)| a.saturating_add(s.1));
+    (all.len() as u64, bytes)
 }
 
 #[derive(Default)]
@@ -96,17 +104,17 @@ impl Gather {
 
     pub(crate) fn read(&mut self, pid: i32, parent: i32, file: (u32, u64), size: u64, t: u64) {
         let d = self.of(pid, parent, t);
-        if d.read.add(file, t) {
+        if d.read.add(file, size, t) {
             d.bytes = d.bytes.saturating_add(size);
         }
     }
 
     pub(crate) fn share(&mut self, pid: i32, parent: i32, file: (u32, u64), t: u64) {
-        self.of(pid, parent, t).share.entry(file.0).or_default().add(file, t);
+        self.of(pid, parent, t).share.entry(file.0).or_default().add(file, 0, t);
     }
 
     pub(crate) fn wrote(&mut self, pid: i32, parent: i32, file: (u32, u64), t: u64) {
-        self.of(pid, parent, t).written.add(file, t);
+        self.of(pid, parent, t).written.add(file, 0, t);
     }
 
     /// The number is given to a new process.
@@ -138,11 +146,26 @@ impl Gather {
         let now: std::collections::HashSet<i32> = self.all.values().filter(|d| d.seen == t).map(|d| d.parent).collect();
         for (parent, s) in &sums {
             let child_told = told.iter().any(|p| self.all.get(p).map_or(false, |d| d.parent == *parent));
-            if now.contains(parent) && !child_told {
-                self.judge(*parent, true, s, &kind, &mut out);
+            if !now.contains(parent) || child_told {
+                continue;
+            }
+            // the sum counts a file once for each child: it only tells when to look closer
+            let mut near = Vec::new();
+            self.judge(*parent, true, s, &kind, &mut near);
+            if !near.is_empty() {
+                self.judge(*parent, true, &self.different(*parent, s, t), &kind, &mut out);
             }
         }
         out
+    }
+
+    /// The sum of a parent's children with every file counted once.
+    fn different(&self, parent: i32, s: &Sum, t: u64) -> Sum {
+        let of = || self.all.values().filter(move |d| d.parent == parent && d.seen + WINDOW > t);
+        let (read, bytes) = union(of().map(|d| &d.read), t);
+        let written = union(of().map(|d| &d.written), t).0;
+        let shares = s.shares.iter().map(|(m, _, f)| (*m, union(of().filter_map(|d| d.share.get(m)), t).0, *f)).collect();
+        Sum { read, bytes, written, shares, last_read: s.last_read, last_written: s.last_written }
     }
 
     fn judge(&self, pid: i32, children: bool, d: &Sum, kind: &impl Fn(u32) -> Kind, out: &mut Vec<Passed>) {
@@ -168,9 +191,11 @@ impl Gather {
     /// Private files and bytes behind a file that `pid` wrote: its own, and those of the processes that worked beside it under the same
     /// parent since `since` (a pipeline), or of the parent. `before`: the process was there when the file was closed.
     pub(crate) fn behind(&self, pid: i32, parent: i32, since: f64, before: impl Fn(i32) -> bool) -> (u64, u64) {
-        let sum = |d: &Did| (d.read.0.len() as u64, d.bytes);
-        self.all.iter().filter(|(p, d)| **p == pid || parent > 1 && (**p == parent || d.parent == parent) && d.seen as f64 + 1.0 >= since && before(**p))
-            .map(|(_, d)| sum(d)).fold((0, 0), |a, b| (a.0 + b.0, a.1.saturating_add(b.1)))
+        let who: Vec<&Did> = self.all.iter().filter(|(p, d)| **p == pid || parent > 1 && (**p == parent || d.parent == parent) && d.seen as f64 + 1.0 >= since && before(**p))
+            .map(|(_, d)| d).collect();
+        let (files, bytes) = union(who.iter().map(|d| &d.read), 0);
+        // of one process the bytes also hold what it read again
+        (files, who.iter().map(|d| d.bytes).max().unwrap_or(0).max(bytes))
     }
 }
 
@@ -232,6 +257,12 @@ mod tests {
         let mut g = Gather::new(L);
         (0..10).for_each(|i| g.read(-20 - i, 50, (1, i as u64), 10, 100));
         assert_eq!(g.passed(100, kind).iter().map(|p| (p.pid, p.children, p.what)).collect::<Vec<_>>(), [(50, true, What::Read(10, 100))]);
+        // each of them opens the same file of its own program: one file, for the limit and behind an archive
+        let mut g = Gather::new(L);
+        (0..50).for_each(|i| g.read(-20 - i, 50, (1, 1), 10, 100));
+        (0..50).for_each(|i| g.share(-20 - i, 50, (2, 1), 100));
+        assert!(g.passed(100, kind).is_empty());
+        assert_eq!(g.behind(-20, 50, 99.0, |_| true), (1, 10));
         // children of init are strangers to each other
         let mut g = Gather::new(L);
         (0..10).for_each(|i| g.read(-20 - i, 0, (1, i as u64), 10, 100));
