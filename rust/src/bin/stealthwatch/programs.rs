@@ -1,0 +1,247 @@
+//! Each start of a program or script that no package installed: its name, its place, its content, where it came from. A thread of its
+//! own: a file system that does not answer stops only this.
+//!
+//! PROGRAM signs=a,b,.. file=.. [original=..] [maker=.. maker_pid=..] [earlier=..] [through=..]
+//! The signs and what they stand for are in docs/event-ids.md (EventID 166). The same signs of the same file and user are told once a day.
+//! Sources: T1036.003 https://attack.mitre.org/techniques/T1036/003/, T1036.005 https://attack.mitre.org/techniques/T1036/005/, T1070.006
+//! https://attack.mitre.org/techniques/T1070/006/, T1070.010 https://attack.mitre.org/techniques/T1070/010/, T1218
+//! https://attack.mitre.org/techniques/T1218/, T1574.007 https://attack.mitre.org/techniques/T1574/007/, statx(2) (stx_btime)
+//! https://man7.org/linux/man-pages/man2/statx.2.html.
+
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use auditd_modular::identity::open;
+use auditd_modular::package::Packages;
+use auditd_modular::process::{id_of, text, Proc};
+use auditd_modular::program::ran;
+use auditd_modular::whose::{listed, whose, Whose};
+use crate::content::{self, Content};
+use crate::installed::Installed;
+use crate::made::Made;
+use crate::names;
+use crate::output::{by, report, Told};
+use crate::OWN;
+
+const MAX: usize = 4096;
+/// Programs whose work is to start others for users and services
+const STARTERS: &[&str] = &["/usr/bin/sudo", "/usr/bin/sudo-rs", "/usr/bin/su", "/usr/bin/login", "/usr/sbin/runuser", "/usr/bin/doas", "/usr/sbin/cron", "/usr/sbin/crond", "/usr/sbin/sshd",
+                            "/usr/lib/openssh/", "/usr/libexec/openssh/", "/usr/lib/systemd/", "/usr/bin/systemd-", "/usr/bin/pkexec", "/usr/bin/tmux", "/usr/bin/screen"];
+
+pub(crate) struct Start {
+    pub(crate) p: Proc,
+    /// what this process ran just before, without a fork in between
+    pub(crate) before: Option<Proc>,
+}
+
+#[derive(Clone)]
+struct Facts {
+    content: Rc<(Content, String)>,
+    original: Option<PathBuf>,
+}
+
+type Id = (u64, u64, i64, i64, u64);
+
+pub(crate) struct Programs {
+    packages: Packages,
+    installed: Installed,
+    ignore: Vec<String>,
+    made: Arc<Mutex<Made>>,
+    known: HashMap<Id, Facts>,
+    /// content -> where a program with it ran first: path, device, inode
+    ran: HashMap<String, (String, u64, u64)>,
+    told: Told,
+}
+
+/// The same host, not a container: what its files are called and who owns them is known here.
+pub(crate) fn here(pid: i32) -> bool {
+    id_of(&format!("/proc/{}/root", pid)).map_or(true, |r| Some(r) == id_of("/"))
+}
+
+/// The directories where the shell looks for commands, as the process has them.
+fn search(pid: i32) -> Vec<String> {
+    let e = std::fs::read(format!("/proc/{}/environ", pid)).unwrap_or_default();
+    let p = e.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"PATH=")).unwrap_or(b"");
+    String::from_utf8_lossy(p).split(':').map(|d| d.trim_end_matches('/').to_string()).collect()
+}
+
+/// The directory comes before the one of the installed program in PATH.
+fn first_in_path(path: &[String], dir: &str, installed: &str) -> bool {
+    let at = |d: &str| path.iter().position(|p| p == d || std::fs::canonicalize(p).map_or(false, |c| c.as_os_str() == d));
+    match (at(dir), at(installed)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
+impl Programs {
+    pub(crate) fn new(ignore: Vec<String>, made: Arc<Mutex<Made>>) -> Programs {
+        Programs { packages: Packages::new(), installed: Installed::new(), ignore, made, known: HashMap::new(), ran: HashMap::new(), told: Told::default() }
+    }
+
+    pub(crate) fn run(mut self, rx: Receiver<Start>) {
+        self.installed.refresh(&mut self.packages);
+        for s in rx {
+            if let Some(r) = self.start(&s) {
+                report(&r);
+            }
+        }
+    }
+
+    pub(crate) fn start(&mut self, s: &Start) -> Option<String> {
+        let p = &s.p;
+        if whose(p, &mut self.packages, &[OWN], &self.ignore) != Whose::Foreign || !here(p.pid) {
+            return None;
+        }
+        let exe = std::str::from_utf8(&p.exe).ok()?;
+        let r = ran(exe, &p.argv, p.cwd.as_deref(), "");
+        if !matches!(r.kind, "file" | "script") || !r.path.starts_with('/') {
+            return None;
+        }
+        self.installed.refresh(&mut self.packages);
+        let path = r.path.trim_end_matches(" (deleted)").to_string();
+        let mut signs = names::odd(path.as_bytes());
+        let mut more = String::new();
+        let (dir, name) = path.rsplit_once('/')?;
+        let file = if r.kind == "file" { open(&format!("/proc/{}/exe", p.pid)) } else { None }.or_else(|| open(&path));
+        let facts = file.as_ref().and_then(|f| Some((f, f.metadata().ok()?))).map(|(f, m)| (self.facts(f, &m, name, r.kind == "file"), m));
+        let original = facts.as_ref().and_then(|f| f.0.original.clone());
+        if let Some(o) = &original {
+            let same = self.installed.named(name).map_or(false, |n| n == o) || o.file_name().map_or(false, |n| n == name);
+            signs.push(if same { "copy" } else { "renamed_copy" });
+            more += &format!(" original={}", text(o.as_os_str().as_encoded_bytes()));
+        } else if ["/usr/bin/", "/usr/sbin/", "/usr/lib", "/bin/", "/sbin/", "/lib"].iter().any(|d| path.starts_with(d)) {
+            signs.push("system_directory");
+        }
+        if let Some(o) = self.installed.named(name).filter(|o| o.to_str() != Some(&path)).cloned() {
+            if original.is_none() {
+                signs.push("installed_name");
+                more += &format!(" original={}", text(o.as_os_str().as_encoded_bytes()));
+            }
+            // gone already: what its parent has, which is the same but for `PATH=.. tool`
+            let mut path = search(p.pid);
+            if path.iter().all(|d| d.is_empty()) {
+                path = search(p.ppid as i32);
+            }
+            if ["/usr/bin", "/usr/sbin"].iter().any(|d| first_in_path(&path, dir, d)) {
+                signs.push("first_in_path");
+            }
+        }
+        if let Some((f, m)) = &facts {
+            signs.extend(f.content.0.signs.iter());
+            // an ending that says data is wrong only when the content is a program
+            if f.content.0.kind.is_empty() && r.kind == "file" {
+                signs.retain(|s| *s != "false_type");
+            }
+            let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            if original.is_none() && born > m.mtime() + 86400 && self.installed.time(m.mtime(), m.mtime_nsec()) {
+                signs.push("borrowed_time");
+            }
+            // the kernel's own form of a device number, as the probe tells it
+            let dev = (libc::major(m.dev()) << 20) | libc::minor(m.dev());
+            if let Some(k) = self.made.lock().unwrap().maker((dev, m.ino()), &path).filter(|k| k.how != "copied") {
+                signs.push(match k.how { "decoded" => "made_decoded", "compiled" => "made_compiled", "received" => "made_received", "itself" => "made_itself", _ => "made_dropped" });
+                more += &format!(" maker={} maker_pid={}", text(&k.exe), k.pid);
+            }
+            if original.is_none() {
+                if let Some(old) = self.moved(&f.content.1, &path, m, p) {
+                    signs.push("moved_copy");
+                    more += &format!(" earlier={}", text(old.as_bytes()));
+                }
+            }
+        }
+        if let Some(b) = s.before.as_ref().filter(|_| r.kind == "file") {
+            let e = String::from_utf8_lossy(&b.exe).into_owned();
+            if b.pid == p.pid && !listed(&e, &[STARTERS], &[]) && whose(b, &mut self.packages, &[OWN], &[]) == Whose::Packaged 
+                && ran(&e, &b.argv, None, "").kind == "file" {
+                signs.push("through");
+                more += &format!(" through={}", text(&b.exe));
+            }
+        }
+        if signs.is_empty() || !self.told.first(format!("{} {} {}", signs.join(","), path, p.uid)) {
+            return None;
+        }
+        Some(by(&format!("PROGRAM signs={} kind={} file={}{}", signs.join(","), r.kind, text(path.as_bytes()), more), Whose::Foreign, p))
+    }
+
+    fn facts(&mut self, f: &std::fs::File, m: &std::fs::Metadata, name: &str, program: bool) -> Facts {
+        let id = (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len());
+        if let Some(k) = self.known.get(&id) {
+            return k.clone();
+        }
+        if self.known.len() >= MAX {
+            self.known.clear();
+        }
+        let k = Facts { content: Rc::new(content::look(f, m.len())), original: if program { self.installed.original(f, name) } else { None } };
+        self.known.insert(id, k.clone());
+        k
+    }
+
+    /// The same content ran from another place before, and that file is gone or has started this one.
+    fn moved(&mut self, hash: &str, path: &str, m: &std::fs::Metadata, p: &Proc) -> Option<String> {
+        if self.ran.len() >= MAX {
+            self.ran.clear();
+        }
+        let Some((old, dev, ino)) = self.ran.get(hash).cloned() else {
+            self.ran.insert(hash.into(), (path.into(), m.dev(), m.ino()));
+            return None;
+        };
+        if old == path {
+            return None;
+        }
+        let gone = id_of(&old) != Some((dev, ino));
+        let parent = p.ppid > 0 && id_of(&format!("/proc/{}/exe", p.ppid)) == Some((dev, ino));
+        if gone {
+            self.ran.insert(hash.into(), (path.into(), m.dev(), m.ino()));
+        }
+        (gone || parent).then_some(old)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auditd_modular::process::read_process;
+
+    #[test]
+    fn starts() {
+        let d = PathBuf::from(format!("/var/tmp/amod-start-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let made = Arc::new(Mutex::new(Made::default()));
+        let mut w = Programs::new(vec![], made.clone());
+        let sleep = ["/usr/bin/gnusleep", "/usr/bin/sleep"].iter().find_map(|p| std::fs::canonicalize(p).ok()).unwrap();
+        let mut go = |name: &str, decoded: bool| {
+            let f = d.join(name);
+            if !f.exists() {
+                std::fs::copy(&sleep, &f).unwrap();
+            }
+            if decoded {
+                let m = std::fs::metadata(&f).unwrap();
+                let by = Proc { exe: b"/usr/bin/base64".to_vec(), ..auditd_modular::procs::nobody(1) };
+                made.lock().unwrap().writes(((libc::major(m.dev()) << 20) | libc::minor(m.dev()), m.ino()), &by, Whose::Packaged);
+            }
+            let mut c = std::process::Command::new(&f).arg("5").spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let r = read_process(c.id() as i32).and_then(|p| w.start(&Start { p, before: None }));
+            let _ = c.kill();
+            let _ = c.wait();
+            r
+        };
+        // a multi-call program refuses another name: then there is no process, and nothing to test here
+        if let Some(r) = go("kworker", true) {
+            assert!(r.contains("signs=renamed_copy,made_decoded kind=file") && r.contains(" original=") && r.contains(" maker=\"/usr/bin/base64\" maker_pid=1 "), "{}", r);
+            assert!(go("kworker", true).is_none(), "told twice");
+            assert!(go("photo.jpg", false).unwrap().contains("signs=false_type,renamed_copy kind"));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn order_of_directories() {
+        let p: Vec<String> = ["/usr/local/bin", "/usr/bin"].iter().map(|s| s.to_string()).collect();
+        assert!(first_in_path(&p, "/usr/local/bin", "/usr/bin") && !first_in_path(&p, "/usr/bin", "/usr/bin") && !first_in_path(&p, "/tmp", "/usr/bin"));
+    }
+}
