@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# Integrity check, enricher, config file, capacity monitor, process watcher, DNS watcher.
+# Integrity check, enricher, config file, capacity monitor, process watcher, DNS watcher, discovery watcher.
 # Part of scripts/deploy.sh, sourced by it: uses and sets its variables; not run on its own.
 if [ "$DO_INTEG" -eq 1 ]; then
   echo "== Integrity check (DET-078)"
@@ -93,4 +93,24 @@ if [ "$DO_DNS" -eq 1 ]; then
   run systemctl daemon-reload
   run systemctl enable auditd-modular-dnswatch.service
   run systemctl restart auditd-modular-dnswatch.service
+fi
+
+if [ "$DO_ENUM" -eq 1 ]; then
+  echo "== Discovery watcher (auditd-modular-enumwatch)"
+  # not every kernel has kprobe events (CONFIG_KPROBE_EVENTS); a container has no tracefs
+  if [ ! -e /sys/kernel/tracing/kprobe_events ] && [ ! -e /sys/kernel/debug/tracing/kprobe_events ]; then
+    echo "NOTE: not installed: this kernel has no kprobe_events in /sys/kernel/tracing (DET-128, DET-130 and DET-131 are not available)"
+  else
+    for pair in "rust/target/release/auditd-modular-enumwatch:/usr/local/sbin/auditd-modular-enumwatch:0755" \
+                "auditd/systemd/auditd-modular-enumwatch.service:/etc/systemd/system/auditd-modular-enumwatch.service:0644"; do
+      src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+      if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+      echo "install: $dst"
+      [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+      run install -m "$mode" "$src" "$dst"
+    done
+    run systemctl daemon-reload
+    run systemctl enable auditd-modular-enumwatch.service
+    run systemctl restart auditd-modular-enumwatch.service
+  fi
 fi

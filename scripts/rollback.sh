@@ -14,7 +14,7 @@ case "${1:-}" in
 esac
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
-MODULES="00-base 01-host-backlog 02-skip-unwatched 03-kernel-filters 04-exec-privesc 05-exec-tmpdir 10-process-tree 11-fork-tracking 12-process-end 20-execution-evasion 25-evasion-advanced 26-evasion-extended 27-process-tamper 30-persistence 31-persistence-extended 32-persistence-host 34-privesc 35-file-delete-timestomp 36-file-drop 40-cred-privesc 45-evasion-syscalls 49-network-trusted 50-network-c2 98-config-watch 99-finalize"
+MODULES="00-base 01-host-backlog 02-skip-unwatched 03-kernel-filters 04-exec-privesc 05-exec-tmpdir 10-process-tree 11-fork-tracking 12-process-end 20-execution-evasion 25-evasion-advanced 26-evasion-extended 27-process-tamper 30-persistence 31-persistence-extended 32-persistence-host 33-decoy 34-privesc 35-file-delete-timestomp 36-file-drop 40-cred-privesc 41-discovery 45-evasion-syscalls 46-clock 49-network-trusted 50-network-c2 51-socketcall 98-config-watch 99-finalize"
 BACKUP=/root/auditd-modular-backup/rollback-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP"
 
@@ -75,6 +75,19 @@ if [ -f /etc/systemd/system/auditd-modular-shellwatch.service ]; then
      /etc/auditd-modular/shellwatch.conf "$BACKUP/" 2>/dev/null || true
   systemctl daemon-reload
   echo "shell watcher removed"
+fi
+if [ -f /etc/systemd/system/auditd-modular-enumwatch.service ]; then
+  # its probes and trace buffer are removed when it stops
+  systemctl disable --now auditd-modular-enumwatch.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-enumwatch.service /usr/local/sbin/auditd-modular-enumwatch "$BACKUP/" 2>/dev/null || true
+  [ -f /etc/auditd-modular/enumwatch.conf ] && mv /etc/auditd-modular/enumwatch.conf "$BACKUP/"
+  systemctl daemon-reload
+  echo "discovery watcher removed"
+fi
+if [ -f /etc/auditd-modular/decoys ]; then
+  # deploy --decoy: only the files that deploy itself made, listed there
+  while IFS= read -r f; do [ -f "$f" ] && mv "$f" "$BACKUP/decoy-$(basename "$f")" && echo "decoy removed: $f"; done < /etc/auditd-modular/decoys
+  mv /etc/auditd-modular/decoys "$BACKUP/"
 fi
 if [ -f /usr/share/pam-configs/auditd-modular-tty ]; then
   # deploy --tty-audit: sessions that are open keep TTY auditing until they end

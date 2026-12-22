@@ -46,7 +46,8 @@ files() {
            /usr/local/sbin/auditd-modular-procwatch /etc/systemd/system/auditd-modular-procwatch.service \
            /usr/local/sbin/auditd-modular-dnswatch /etc/systemd/system/auditd-modular-dnswatch.service \
            /usr/local/sbin/auditd-modular-shellwatch /etc/systemd/system/auditd-modular-shellwatch.service \
-           /etc/auditd-modular/shellwatch.conf /usr/share/pam-configs/auditd-modular-tty \
+           /usr/local/sbin/auditd-modular-enumwatch /etc/systemd/system/auditd-modular-enumwatch.service \
+           /etc/auditd-modular/enumwatch.conf /etc/auditd-modular/shellwatch.conf /usr/share/pam-configs/auditd-modular-tty \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
            /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml /etc/ima/ima-policy \
            /usr/local/sbin/auditd-modular-integrity /etc/systemd/system/auditd-modular-integrity.service \
@@ -120,6 +121,9 @@ if [ -f /etc/systemd/system/auditd-modular-dnswatch.service ] && systemctl is-en
 fi
 if [ -f /etc/systemd/system/auditd-modular-shellwatch.service ] && systemctl is-enabled --quiet auditd-modular-shellwatch.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-shellwatch.service || add "shellwatch not running"
+fi
+if [ -f /etc/systemd/system/auditd-modular-enumwatch.service ] && systemctl is-enabled --quiet auditd-modular-enumwatch.service 2>/dev/null; then
+  systemctl is-active --quiet auditd-modular-enumwatch.service || add "enumwatch not running"
 fi
 # The skip rule (02-skip-unwatched.rules) must not hold a syscall that another loaded rule names: that rule would
 # never fire (docs/performance.md, "Skip rule for unwatched syscalls")

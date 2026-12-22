@@ -6,9 +6,10 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--dnswatch] [--net-filter] [--config] [--ima] [--tty-audit USERS|off]
+#                        [--procwatch] [--dnswatch] [--enumwatch] [--net-filter] [--config] [--ima]
+#                        [--tty-audit USERS|off] [--decoy PATHS|off]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --net-filter
 #                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
@@ -49,6 +50,9 @@
 #                    a USER record (EventID 5, DET-080) for every process killed by a signal (docs/event-ids.md)
 #   --dnswatch       install the DNS watcher (auditd-modular-dnswatch, service of the same name): a USER record
 #                    (EventID 22, DET-088) for every DNS query a process sends, with that process (docs/event-ids.md)
+#   --enumwatch      install the discovery watcher (auditd-modular-enumwatch, service of the same name): USER records for a
+#                    program, other than ps and the like, that reads the list of processes (EventID 153, DET-128) and for one
+#                    of no package that reads other information about the host (EventID 154, DET-130, DET-131). Needs kernel probes through tracefs; skipped with a note where the kernel has none.
 #   --ima            the IMA policy ima/ima-policy as /etc/ima/ima-policy (loaded at boot by systemd, and now when no
 #                    IMA policy is loaded yet): the kernel hashes every kernel module loaded from a file, and EventID 6
 #                    carries that hash (docs/event-ids.md, "Kernel modules"). Never replaces another IMA policy.
@@ -61,6 +65,11 @@
 #                    "root,admin", "*" for everyone); "off" removes it. Not part of --all: it records every key typed
 #                    (secrets on a command line too; password prompts with echo off are not recorded). Debian/Ubuntu
 #                    (pam-auth-update); elsewhere it prints the PAM line to add.
+#   --decoy PATHS    files that no program has a reason to open, comma-separated absolute paths: any open is EventID 106 or 11
+#                    with DET-127 (33-decoy.rules). A file that does not exist is made, with made-up credentials in it
+#                    (mode 0600, the owner and group of its directory); one that exists is watched as it is, never changed. "off" removes the rules
+#                    and moves the files made here to the backup. Not part of --all: choose names that fit this host and
+#                    are not in any document.
 #     --apply          actually change the system (otherwise dry run)
 # The enricher, capacity monitor, process watcher and network filter generator are Rust binaries
 # (docs/design.md, "Implementation (Rust)") from rust/target/release: built here by scripts/build.sh when they are
@@ -73,11 +82,11 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEPLOY_ARGS="$*"
 DO_CFG=0; OTHER=0; DO_IMA=0; TTY_USERS=""
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DECOYS=""
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
-  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling|--tty-audit)
+  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling|--tty-audit|--decoy)
     case "${2:-}" in ''|--*) echo "$1 needs a value (sh $0 --help)" >&2; exit 2 ;; esac ;;
   esac
   case "$1" in
@@ -101,6 +110,12 @@ while [ $# -gt 0 ]; do
     --capacity) DO_CAP=1 ;;
     --procwatch) DO_PW=1 ;;
     --dnswatch) DO_DNS=1 ;;
+    --enumwatch) DO_ENUM=1 ;;
+    --decoy) shift; DECOYS="$1"
+      # written into an audit rule file: plain absolute paths only
+      case "$DECOYS" in off) ;; *[!A-Za-z0-9/._@+,-]*|*..*|*/|*/,*|*,|*,,*) DECOYS="" ;; esac
+      for p in $(printf %s "$DECOYS" | tr ',' ' '); do case "$p" in off|/*) ;; *) DECOYS="" ;; esac; done
+      [ -n "$DECOYS" ] || { echo "--decoy needs absolute paths of files separated by commas (letters, digits and / . _ @ + -), or off" >&2; exit 2; } ;;
     --net-filter) DO_NET=1 ;;
     --ima) DO_IMA=1 ;;
     --tty-audit) shift; TTY_USERS="$1"
@@ -115,7 +130,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_NET=1; DO_CFG=1; DO_IMA=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_NET=1; DO_CFG=1; DO_IMA=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
@@ -142,4 +157,5 @@ record_deploy
 . "$REPO/scripts/deploy/network.sh"
 . "$REPO/scripts/deploy/ima.sh"
 . "$REPO/scripts/deploy/tty.sh"
+. "$REPO/scripts/deploy/decoy.sh"
 . "$REPO/scripts/deploy/load.sh"
