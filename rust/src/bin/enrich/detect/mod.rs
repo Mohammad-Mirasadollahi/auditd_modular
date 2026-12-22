@@ -12,6 +12,7 @@ mod dns;
 mod exec;
 mod files;
 mod netscan;
+mod service;
 mod window;
 
 use serde_json::{Map, Value};
@@ -112,12 +113,12 @@ impl Detector {
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 11 | 22 | 29 | 100 | 106 | 132 | 153 | 154 | HISTORY_ID)
+        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
-    pub(crate) fn delete(&mut self, pid: i64, id: &str) -> Option<Finding> {
-        self.files.delete(pid, event_time(id))
+    pub(crate) fn delete(&mut self, pid: i64, ses: Option<i64>, id: &str) -> Option<Finding> {
+        self.files.delete(pid, ses, event_time(id))
     }
 
     /// The detections that this event completes. `ev` has its EVENT object.
@@ -259,18 +260,22 @@ impl Detector {
 
     fn look(&mut self, eid: i64, ev: &Map<String, Value>, id: &str, t: f64) -> Vec<Finding> {
         let sc = |k: &str| ev.get("SYSCALL").and_then(|s| s.get(k));
+        let ses = sc("ses").and_then(py_int).and_then(session);
         match eid {
             1 => self.execs.event(ev, id, t),
             3 => {
                 let mut out = self.net.event(ev, t);
                 out.extend(stratum(ev));
+                out.extend(ssh_port(ev));
+                out.extend(self.execs.connected(ev, id, t));
                 out
             }
             153 => self.lister(ev, t).into_iter().collect(),
             154 => self.learned(ev, t).into_iter().collect(),
             HISTORY_ID => self.history(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
-            26 => sc("pid").and_then(py_int).and_then(|p| self.files.delete(p, t)).into_iter().collect(),
+            4 | 135 => service::stopped(ev).into_iter().collect(),
+            26 => sc("pid").and_then(py_int).and_then(|p| self.files.delete(p, ses, t)).into_iter().collect(),
             132 => self.auth.event(ev, t).into_iter().collect(),
             11 | 29 | 100 => {
                 let mut out = Vec::new();
@@ -278,13 +283,16 @@ impl Detector {
                     if sc("success").and_then(|s| s.as_str()) != Some("yes") {
                         return out;
                     }
-                    out.extend(sc("pid").and_then(py_int).and_then(|p| self.files.rename(ev, p, t)));
+                    out.extend(sc("pid").and_then(py_int).and_then(|p| self.files.rename(ev, p, ses, t)));
+                    self.execs.file_renamed(ev, t);
                 } else if sc("key").and_then(|k| k.as_str()) != Some(DROP_KEY) {
                     return out;
                 } else {
                     self.execs.file_created(ev, id, t);
                 }
-                if files::created(ev).map_or(false, |p| files::hidden(&p)) {
+                let exe = sc("exe").and_then(|e| e.as_str()).map(|e| String::from_utf8_lossy(&laurel_decode(e)).into_owned()).unwrap_or_default();
+                let packages = &mut self.packages;
+                if files::created(ev).map_or(false, |p| files::hidden(&p, &exe, |e| packages.has(e) == Some(true))) {
                     out.push(Finding::new(files::HIDDEN_DET));
                 }
                 out
@@ -294,18 +302,36 @@ impl Detector {
     }
 }
 
-/// A connection to a stratum port of another host.
-fn stratum(ev: &Map<String, Value>) -> Option<Finding> {
+/// A login session number; services have none (4294967295).
+pub(crate) fn session(n: i64) -> Option<i64> {
+    Some(n).filter(|n| *n >= 0 && *n != u32::MAX as i64)
+}
+
+/// Address and port of an outbound connection to another host.
+fn outbound(ev: &Map<String, Value>) -> Option<(&str, i64)> {
     let n = ev.get("EVENT")?.get("Network")?;
     let port = n.get("DestinationPort").and_then(py_int)?;
     let ip = n.get("DestinationIp")?.as_str()?;
-    if n.get("Direction").and_then(|d| d.as_str()) != Some("outbound") || !STRATUM_PORTS.contains(&port) {
-        return None;
-    }
     let a = ip.strip_prefix("::ffff:").unwrap_or(ip);
-    if a.starts_with("127.") || a == "::1" || a == "0.0.0.0" || a == "::" {
+    if n.get("Direction").and_then(|d| d.as_str()) != Some("outbound") || a.starts_with("127.") || a == "::1" || a == "0.0.0.0" || a == "::" {
         return None;
     }
+    Some((ip, port))
+}
+
+/// DET-112: a connection to the port of SSH (22, IANA), by any program. A server at another port is found only by the start of
+/// `ssh` itself (exec.rs).
+fn ssh_port(ev: &Map<String, Value>) -> Option<Finding> {
+    let (ip, _) = outbound(ev).filter(|x| x.1 == 22)?;
+    let mut o = Map::new();
+    o.insert("Destination".into(), Value::from(laurel_encode(ip.as_bytes())));
+    o.insert("By".into(), Value::from("port"));
+    Some(Finding::new("DET-112").with("Ssh", o))
+}
+
+/// A connection to a stratum port of another host.
+fn stratum(ev: &Map<String, Value>) -> Option<Finding> {
+    let (_, port) = outbound(ev).filter(|x| STRATUM_PORTS.contains(&x.1))?;
     let mut m = Map::new();
     m.insert("Indicator".into(), Value::from("StratumPort"));
     m.insert("Value".into(), Value::from(port));
@@ -416,5 +442,8 @@ mod tests {
         assert!(s(e("192.0.2.1", 3333, "outbound")) && s(e("2001:db8::1", 14444, "outbound")));
         assert!(!s(e("127.0.0.1", 3333, "outbound")) && !s(e("::ffff:127.0.0.1", 3333, "outbound")) && !s(e("192.0.2.1", 443, "outbound")));
         assert!(!s(e("192.0.2.1", 3333, "listen")) && !s(json!({})));
+        let h = |v: Value| ssh_port(v.as_object().unwrap()).map(|f| f.objects[0].1["Destination"].clone());
+        assert_eq!(h(e("192.0.2.1", 22, "outbound")), Some(json!("192.0.2.1")));
+        assert!(h(e("127.0.0.1", 22, "outbound")).is_none() && h(e("192.0.2.1", 2222, "outbound")).is_none());
     }
 }

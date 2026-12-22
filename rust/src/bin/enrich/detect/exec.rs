@@ -2,26 +2,30 @@
 //!
 //! | DET | What | Sources |
 //! | 098 | miner arguments | Sigma proc_creation_lnx_crypto_mining, XMRig's command line options |
-//! | 100 | a shell or download tool started by an application or database server | T1190, T1505 |
+//! | 077 | the dynamic loader run as a program (`ld.so --preload x.so program`) | ld.so(8), T1574.006 |
+//! | 100 | a program started by an application or database server | T1190, T1505 |
 //! | 106 | snapshots or backups removed | lvremove(8), btrfs-subvolume(8), zfs-destroy(8) |
-//! | 107 | a download piped into a shell, or a downloaded file run | T1105, T1059 |
+//! | 107 | what a program with a connection wrote into a pipe or a file is run | T1105, T1059 |
 //! | 109 | a security or logging service stopped | systemctl(1), T1685 |
 //! | 111 | many discovery commands in one session | T1082, T1083, T1087 |
 //! | 112, 113 | outbound SSH; another user's SSH agent | ssh(1), ssh-agent(1), T1021.004, T1563.001 |
 //! | 118 | a discovery command, with its technique | discovery.rs |
 //! | 114 | a process's memory dumped | gcore(1), proc_pid_mem(5), T1003.007 |
 //! | 115 | a shell started from a program run with sudo | GTFOBins, T1548.003 |
+//! A command line only labels an event: 106, 107, 109, 112, 113 and 114 have a source that does not depend on it (module 45,
+//! `connected` below, service.rs, mod.rs, enumwatch), 111 and 118 have DET-128 to DET-131, 098 has the process watcher.
 //! The URLs are in docs/detection-registry.md. The lists and limits are this project's choice.
 
 use std::sync::OnceLock;
 use auditd_modular::{laurel_decode, laurel_encode};
 use regex::Regex;
 use serde_json::{Map, Value};
+use auditd_modular::identity::{loader_name, Identity, LOADER};
 use auditd_modular::program::{base, normalize_path, program, program_of, ran, stem, Program, Ran, INTERPRETERS, SHELLS};
 use crate::json::py_int;
 use super::agent::AgentOwner;
 use super::discovery::{self, installed_script};
-use super::files::target;
+use super::files::{created, renamed, target};
 use super::window::{item, Recent, Window};
 use super::{burst, Finding, MINING_DET};
 
@@ -34,9 +38,12 @@ const SERVER_LABELS: &[&str] = &["app_server", "db_server"];
 const ESCAPE_UI: &[&str] = &["vi", "vim", "nvim", "view", "rvim", "nano", "pico", "emacs", "ed", "ex", "less", "more", "most", "man", "pg",
                              "mutt", "ftp", "sftp", "gdb", "mysql", "mariadb", "psql", "sqlite", "nmap", "tcpdump", "screen", "tmux",
                              "awk", "gawk", "mawk", "nawk", "find", "tar", "zip", "journalctl", "git", "socat", "expect", "dialog"];
-/// Programs whose work is to start other programs: only a shell that reads commands from the terminal counts
-const ESCAPE_RUN: &[&str] = &["env", "nice", "timeout", "xargs", "flock", "stdbuf", "setarch", "strace", "ltrace", "watch", "python", "perl",
-                              "ruby", "lua", "php", "node", "script", "unshare", "nsenter", "ionice", "taskset", "nohup", "busybox"];
+/// Where a user can put a program of their own
+const OWN_DIRS: &[&str] = &["/tmp/", "/var/tmp/", "/dev/shm/", "/home/"];
+
+/// Programs that sudo runs in order to give a shell
+const SHELL_GIVERS: &[&str] = &["sudo", "su", "doas", "login", "runuser", "machinectl", "sg", "newgrp"];
+pub(crate) const SERVICE_DET: &str = "DET-109";
 
 const DISCOVERY_WINDOW: f64 = 60.0;
 const DISCOVERY_COMMANDS: usize = 8;
@@ -171,6 +178,34 @@ fn ssh_destination(args: &[String]) -> Option<(Option<String>, String)> {
     if h.is_empty() { None } else { Some((u, h.trim_end_matches('/').to_string())) }
 }
 
+/// A unit name ("rsyslog.service", "splunk@x") of SECURITY_UNITS.
+pub(crate) fn security_unit(u: &str) -> bool {
+    let n = u.rsplit_once('.').filter(|x| ["service", "socket", "timer"].contains(&x.1)).map_or(u, |x| x.0).to_ascii_lowercase();
+    SECURITY_UNITS.contains(&n.split('@').next().unwrap_or(&n)) || SECURITY_PREFIXES.iter().any(|p| n.starts_with(p))
+}
+
+/// What the loader was told: (the arguments of the program behind it, --preload or --audit). None: it only lists or checks.
+fn behind_loader(args: &[String]) -> Option<(&[String], Option<&str>)> {
+    let mut i = 0;
+    let mut lib = None;
+    while let Some(a) = args.get(i) {
+        let (name, val) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        match name {
+            "--list" | "--verify" | "--help" | "--version" | "--list-diagnostics" | "--list-tunables" => return None,
+            "--preload" | "--audit" => lib = val.or(args.get(i + 1).map(|s| s.as_str())),
+            "--library-path" | "--inhibit-rpath" | "--argv0" | "--glibc-hwcaps-prepend" | "--glibc-hwcaps-mask" => {}
+            "--" => return Some((args.get(i + 1..).unwrap_or(&[]), lib)),
+            _ if !a.starts_with("--") => return Some((&args[i..], lib)),
+            _ => {
+                i += 1; // --inhibit-cache and other switches without a value
+                continue;
+            }
+        }
+        i += if val.is_some() { 1 } else { 2 };
+    }
+    None
+}
+
 /// The units that `systemctl stop|disable|mask|kill` or `service NAME stop` names, those of SECURITY_UNITS only.
 fn stopped_units(name: &str, args: &[String]) -> Option<(String, Vec<String>)> {
     let words: Vec<&str> = args.iter().map(|s| s.as_str()).filter(|a| !a.starts_with('-')).collect();
@@ -184,10 +219,7 @@ fn stopped_units(name: &str, args: &[String]) -> Option<(String, Vec<String>)> {
     if !matches!(verb, "stop" | "disable" | "mask" | "kill") {
         return None;
     }
-    let hit: Vec<String> = units.into_iter().filter(|u| {
-        let n = u.rsplit_once('.').filter(|x| ["service", "socket", "timer"].contains(&x.1)).map_or(*u, |x| x.0).to_ascii_lowercase();
-        SECURITY_UNITS.contains(&n.as_str()) || SECURITY_PREFIXES.iter().any(|p| n.starts_with(p))
-    }).map(String::from).collect();
+    let hit: Vec<String> = units.into_iter().filter(|u| security_unit(u)).map(String::from).collect();
     if hit.is_empty() { None } else { Some((verb.to_string(), hit)) }
 }
 
@@ -213,9 +245,13 @@ fn removes_backup(name: &str, args: &[String]) -> bool {
 pub(crate) struct Execs {
     /// ppid -> the download tool, or the shell that reads standard input, it last started
     pipe_get: Recent<i64, (String, String)>,
-    pipe_run: Recent<i64, String>,
+    /// ppid -> the last shell or interpreter it started that reads its program from standard input
+    pipe_run: Recent<i64, i64>,
     /// path -> (tool, event) that wrote it
     files: Recent<Vec<u8>, (String, String)>,
+    /// pid -> (program, event) of its first connection
+    net: Recent<i64, (String, String)>,
+    identity: Identity,
     /// pid -> the program sudo started there
     sudo: Recent<i64, String>,
     seen: Window,
@@ -233,8 +269,8 @@ fn obj(items: &[(&str, Value)]) -> Map<String, Value> {
 
 impl Execs {
     pub(crate) fn new() -> Execs {
-        Execs { pipe_get: Recent::new(1024, PIPE_SECONDS), pipe_run: Recent::new(1024, PIPE_SECONDS),
-                files: Recent::new(1024, 3600.0), sudo: Recent::new(4096, 86400.0), seen: Window::new(DISCOVERY_WINDOW, 1024, 256),
+        Execs { pipe_get: Recent::new(1024, PIPE_SECONDS), pipe_run: Recent::new(1024, 3600.0),
+                files: Recent::new(1024, 3600.0), net: Recent::new(4096, 3600.0), identity: Identity::new(), sudo: Recent::new(4096, 86400.0), seen: Window::new(DISCOVERY_WINDOW, 1024, 256),
                 agent: AgentOwner::new(), ran: Recent::new(8192, 86400.0) }
     }
 
@@ -242,22 +278,77 @@ impl Execs {
         self.ran.get(&pid, t).map(|(_, r)| r)
     }
 
-    /// A file created in a temporary directory (EventID 11 or 29, module 36): remembered when a download tool wrote it.
+    /// A file created in a temporary directory (EventID 11 or 29, module 36): remembered when the process that made it has
+    /// made a connection before, whatever program it is.
     pub(crate) fn file_created(&mut self, ev: &Map<String, Value>, id: &str, t: f64) {
-        let Some(exe) = ev.get("SYSCALL").and_then(|s| s.get("exe")).and_then(|e| e.as_str()) else { return };
+        let Some(sc) = ev.get("SYSCALL") else { return };
+        let Some(exe) = sc.get("exe").and_then(|e| e.as_str()) else { return };
         let tool = stem(base(exe));
-        if DOWNLOADERS.contains(&tool) {
+        let connected = sc.get("pid").and_then(py_int).map_or(false, |p| self.net.get(&p, t).is_some());
+        if connected || DOWNLOADERS.contains(&tool) {
             if let Some(p) = target(ev) {
                 self.files.put(p, t, (tool.to_string(), id.to_string()));
             }
         }
     }
 
+    /// A downloaded file under a new name (EventID 100, login sessions).
+    pub(crate) fn file_renamed(&mut self, ev: &Map<String, Value>, t: f64) {
+        if let (Some(old), Some(new)) = (renamed(ev), created(ev)) {
+            if let Some((since, w)) = self.files.get(&old, t).map(|(s, w)| (s, w.clone())) {
+                self.files.put(new, since, w);
+            }
+        }
+    }
+
+    /// An outbound connection (EventID 3): the process may write a file, or write into the pipe that a shell of the same
+    /// pipeline (the same parent, started within a second) runs.
+    pub(crate) fn connected(&mut self, ev: &Map<String, Value>, id: &str, t: f64) -> Option<Finding> {
+        let n = ev.get("EVENT")?.get("Network")?;
+        // the resolver is asked by every program
+        if n.get("Direction")?.as_str()? != "outbound" || n.get("DestinationPort").and_then(py_int).map_or(true, |p| p == 53 || p == 0) {
+            return None;
+        }
+        let sc = ev.get("SYSCALL")?;
+        let (pid, ppid) = (sc.get("pid").and_then(py_int)?, sc.get("ppid").and_then(py_int)?);
+        let tool = stem(base(sc.get("exe")?.as_str()?)).to_string();
+        let first = self.net.get(&pid, t).is_none();
+        if first {
+            self.net.put(pid, t, (tool.clone(), id.to_string()));
+        }
+        let start = self.ran.get(&pid, t)?.0;
+        let (at, shell) = self.pipe_run.get(&ppid, t)?;
+        if !first || *shell == pid || (at - start).abs() > PIPE_SECONDS {
+            return None;
+        }
+        Some(Finding::new("DET-107").with("Download", obj(&[("Type", "Pipe".into()), ("Tool", tool.into()), ("ShellProcessId", (*shell).into())])))
+    }
+
     pub(crate) fn event(&mut self, ev: &Map<String, Value>, id: &str, t: f64) -> Vec<Finding> {
         let mut out = Vec::new();
-        let Some(x) = Exec::new(ev) else { return out };
-        let args = x.argv.get(1..).unwrap_or(&[]);
+        let Some(mut x) = Exec::new(ev) else { return out };
         let line = x.argv.join(" ");
+        self.net.take(&x.pid, t); // another program: its connections are its own
+        // a copy of a shell or interpreter under another name
+        let copy = if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) { None } else { self.identity.copy_of(&x.exe) };
+        if copy == Some(LOADER) || loader_name(base(&x.exe)) {
+            // the loader is the program the kernel started; the one the user meant is its argument
+            if let Some((rest, lib)) = behind_loader(x.argv.get(1..).unwrap_or(&[])) {
+                let mut o = obj(&[("Program", rest.first().map_or(Value::Null, |p| laurel_encode(p.as_bytes()).into()))]);
+                if let Some(l) = lib {
+                    o.insert("Library".into(), laurel_encode(l.as_bytes()).into());
+                }
+                out.push(Finding::new("DET-077").mitre(&["T1574.006"]).with("Loader", o));
+                if let Some(p) = rest.first() {
+                    x.name = program(p, p).to_string();
+                }
+                x.argv = rest.to_vec();
+            }
+        } else if let Some(n) = copy {
+            x.name = n.to_string();
+        }
+        let x = x;
+        let args = x.argv.get(1..).unwrap_or(&[]);
         let name = x.name.as_str();
         let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
         self.ran.put(x.pid, t, ran(&x.exe, &x.argv, cwd.as_deref(), id));
@@ -281,7 +372,7 @@ impl Execs {
             _ => (name, args),
         };
         if let Some((verb, units)) = stopped_units(sname, sargs) {
-            out.push(Finding::new("DET-109").with("Service", obj(&[("Action", verb.into()), ("Units", units.into())])));
+            out.push(Finding::new(SERVICE_DET).with("Service", obj(&[("Action", verb.into()), ("Units", units.into())])));
         }
         let gcore = x.argv.iter().take(2).any(|a| base(a) == "gcore");
         // these name the file without reading it
@@ -315,14 +406,27 @@ impl Execs {
         out
     }
 
-    /// DET-100. A service only (auid unset): a developer who runs `npm` in a session starts shells from node all day.
+    /// DET-100: any program below a server, but the server's own program starting itself again (a cluster of workers) with a
+    /// file to run. A service only (auid unset): a developer who runs `npm` in a session starts programs from node all day.
+    /// Kind is a label: "shell", "network" (download and connection tools by name) or "program".
     fn service_shell(&self, ev: &Map<String, Value>, x: &Exec) -> Option<Finding> {
-        if x.auid.is_some() || !(x.is_shell() || DOWNLOADERS.contains(&x.name.as_str()) || NET_TOOLS.contains(&x.name.as_str())) {
+        if x.auid.is_some() {
             return None;
         }
-        let labels = ev.get("SYSCALL")?.get("LABELS")?.as_array()?;
+        let sc = ev.get("SYSCALL")?;
+        let labels = sc.get("LABELS")?.as_array()?;
         let l = labels.iter().filter_map(|l| l.as_str()).find(|l| SERVER_LABELS.contains(l))?;
-        Some(Finding::new("DET-100").with("Service", obj(&[("Role", l.into()), ("ParentProgram", x.parent.clone().into())])))
+        let by = sc.get("SPAWNED_BY").and_then(|s| s.get("exe")).and_then(|e| e.as_str()).unwrap_or("");
+        let args = x.argv.get(1..).unwrap_or(&[]);
+        let text = INTERPRETERS.contains(&x.name.as_str()) && !matches!(program_of(&x.name, args), Program::File(_));
+        // the server's own start: its parent is the service manager, or a file that is the same
+        let init = sc.get("SPAWNED_BY").and_then(|s| s.get("pid")).and_then(py_int) == Some(1) || x.ppid == 1;
+        if (init || laurel_decode(by) == x.exe.as_bytes()) && !text && !x.is_shell() {
+            return None;
+        }
+        let n = x.name.as_str();
+        let kind = if x.is_shell() { "shell" } else if DOWNLOADERS.contains(&n) || NET_TOOLS.contains(&n) { "network" } else { "program" };
+        Some(Finding::new("DET-100").with("Service", obj(&[("Role", l.into()), ("ParentProgram", x.parent.clone().into()), ("Kind", kind.into())])))
     }
 
     fn download(&mut self, ev: &Map<String, Value>, x: &Exec, id: &str, t: f64) -> Option<Finding> {
@@ -354,11 +458,11 @@ impl Execs {
         };
         if matches!(x.name.as_str(), "curl" | "wget" | "fetch" | "lynx" | "http" | "https") {
             self.pipe_get.put(x.ppid, t, (x.name.clone(), id.to_string()));
-            if self.pipe_run.get(&x.ppid, t).is_some() {
+            if self.pipe_run.get(&x.ppid, t).map_or(false, |r| (t - r.0).abs() <= PIPE_SECONDS) {
                 return Some(show("Pipe", &x.name, None, None));
             }
         } else if (SHELLS.contains(&iname) || INTERPRETERS.contains(&iname)) && program_of(iname, iargs) == Program::Stdin {
-            self.pipe_run.put(x.ppid, t, iname.to_string());
+            self.pipe_run.put(x.ppid, t, x.pid);
             if let Some((_, (tool, get))) = self.pipe_get.get(&x.ppid, t) {
                 return Some(show("Pipe", tool, None, Some(get)));
             }
@@ -390,11 +494,19 @@ impl Execs {
         let n = x.name.as_str();
         if x.is_shell() {
             let p = before.or(above)?;
+            // of a program that is no known editor or pager: a shell that reads commands
             if ESCAPE_UI.contains(&p.as_str()) || program_of(n, args) == Program::Stdin {
                 return Some(Finding::new("DET-115").with("Sudo", obj(&[("Program", p.into())])));
             }
-        } else if (x.parent == "sudo" || before.is_some() || above.is_some()) && (ESCAPE_UI.contains(&n) || ESCAPE_RUN.contains(&n)) {
+        } else if (x.parent == "sudo" || before.is_some() || above.is_some()) && !SHELL_GIVERS.contains(&n) {
+            // which programs sudo may run is the administrator's choice, so any of them counts; the user's own program run by
+            // an editor or pager (`sudo find -exec /tmp/x`) is as good as a shell
+            let from = before.or(above);
+            let own = OWN_DIRS.iter().any(|d| x.exe.starts_with(d));
             self.sudo.put(x.pid, t, n.to_string());
+            if let Some(p) = from.filter(|p| own && ESCAPE_UI.contains(&p.as_str())) {
+                return Some(Finding::new("DET-115").with("Sudo", obj(&[("Program", p.into()), ("Started", laurel_encode(x.exe.as_bytes()).into())])));
+            }
         }
         None
     }

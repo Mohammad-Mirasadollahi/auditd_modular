@@ -48,7 +48,14 @@ fn service_shells() {
     let svc = json!({"auid": 4294967295i64, "ses": 4294967295i64, "LABELS": ["app_server"]});
     assert_eq!(dets(run_as(&mut e, 1.0, 5, 4, "/usr/bin/dash", "/usr/bin/java", &["sh", "-c", "id"], svc.clone())), ["DET-100"]);
     assert_eq!(dets(run_as(&mut e, 1.0, 6, 4, "/usr/bin/curl", "/usr/bin/java", &["curl", "http://192.0.2.1/x"], svc.clone())), ["DET-100"]);
-    assert!(dets(run_as(&mut e, 5.0, 7, 4, "/usr/bin/id", "/usr/bin/java", &["id"], svc)).is_empty());
+    // any program, also one of the attacker's own; the name only labels it
+    let kind = |f: Vec<Finding>| f.iter().find(|x| x.det == "DET-100").map(|x| x.objects[0].1["Kind"].as_str().unwrap().to_string());
+    assert_eq!(kind(run_as(&mut e, 5.0, 7, 4, "/usr/bin/id", "/usr/bin/java", &["id"], svc.clone())).as_deref(), Some("program"));
+    assert_eq!(kind(run_as(&mut e, 5.0, 7, 4, "/tmp/own", "/usr/bin/java", &["java"], svc.clone())).as_deref(), Some("program"));
+    // the server itself: started by init, or a worker with a file to run; not with code in its arguments
+    assert!(kind(run_as(&mut e, 5.0, 7, 1, "/usr/bin/node", "/usr/lib/systemd/systemd", &["node", "/srv/app.js"], svc.clone())).is_none());
+    assert!(kind(run_as(&mut e, 5.0, 7, 4, "/usr/bin/node", "/usr/bin/node", &["node", "/srv/worker.js"], svc.clone())).is_none());
+    assert_eq!(kind(run_as(&mut e, 5.0, 7, 4, "/usr/bin/node", "/usr/bin/node", &["node", "-e", "x"], svc)).as_deref(), Some("program"));
     // a developer's session, a service without the label
     assert!(run_as(&mut e, 9.0, 8, 4, "/usr/bin/dash", "/usr/bin/node", &["sh", "-c", "id"], json!({"auid": 1000, "LABELS": ["app_server"]})).is_empty());
     assert!(run_as(&mut e, 9.0, 9, 4, "/usr/bin/dash", "/usr/bin/x", &["sh", "-c", "id"], json!({"auid": 4294967295i64})).is_empty());
@@ -92,6 +99,61 @@ fn downloaded_file() {
     assert_eq!(dets(run(&mut e, 60.0, 5, 4, "/usr/bin/bash", "/usr/bin/bash", &["sh", "-x", "a"])), ["DET-107"]);
     assert!(run(&mut e, 60.0, 5, 4, "/tmp/w/b", "/usr/bin/bash", &["./b"]).is_empty());
     assert!(run(&mut e, 9999.0, 5, 4, "/tmp/w/a", "/usr/bin/bash", &["./a"]).is_empty());
+}
+
+/// An outbound connection.
+fn conn(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, port: i64) -> Vec<&'static str> {
+    let ev = json!({"SYSCALL": {"pid": pid, "ppid": ppid, "exe": exe}, "EVENT": {"Network": {"Direction": "outbound", "DestinationIp": "192.0.2.1", "DestinationPort": port}}});
+    e.connected(ev.as_object().unwrap(), &format!("{}:7", t), t).iter().map(|f| f.det).collect()
+}
+
+#[test]
+fn a_tool_of_ones_own_downloads() {
+    // `./getit | sh`: found when it connects, however long the name lookup took
+    let mut e = Execs::new();
+    run(&mut e, 10.0, 11, 10, "/tmp/getit", "/usr/bin/bash", &["getit"]);
+    run(&mut e, 10.1, 12, 10, "/usr/bin/dash", "/usr/bin/bash", &["sh"]);
+    assert!(conn(&mut e, 10.2, 11, 10, "/tmp/getit", 53).is_empty());
+    assert_eq!(conn(&mut e, 14.0, 11, 10, "/tmp/getit", 443), ["DET-107"]);
+    assert!(conn(&mut e, 14.1, 11, 10, "/tmp/getit", 443).is_empty()); // once
+    // not of one pipeline: another parent, another time, the shell's own connection
+    run(&mut e, 20.0, 21, 10, "/tmp/getit", "/usr/bin/bash", &["getit"]);
+    run(&mut e, 20.0, 31, 30, "/tmp/getit", "/usr/bin/bash", &["getit"]);
+    assert!(conn(&mut e, 20.1, 21, 10, "/tmp/getit", 443).is_empty() && conn(&mut e, 20.1, 31, 30, "/tmp/getit", 443).is_empty());
+    run(&mut e, 30.0, 41, 40, "/usr/bin/python3.14", "/usr/bin/bash", &["python3", "-"]);
+    assert!(conn(&mut e, 30.1, 41, 40, "/usr/bin/python3.14", 443).is_empty());
+    // a file it wrote, renamed, then run
+    let f = |pid: i64, p: &str| json!({"SYSCALL": {"exe": "/tmp/getit", "pid": pid}, "PATH": [{"name": p, "nametype": "CREATE"}]});
+    e.file_created(f(11, "/tmp/w/a").as_object().unwrap(), "15.0:9", 15.0);
+    e.file_created(f(99, "/tmp/w/b").as_object().unwrap(), "15.0:9", 15.0);
+    e.file_renamed(json!({"PATH": [{"name": "/tmp/w/a", "nametype": "DELETE"}, {"name": "/tmp/w/c", "nametype": "CREATE"}]}).as_object().unwrap(), 16.0);
+    assert_eq!(dets(run(&mut e, 40.0, 51, 50, "/tmp/w/c", "/usr/bin/bash", &["./c"])), ["DET-107"]);
+    assert!(dets(run(&mut e, 40.0, 52, 50, "/tmp/w/b", "/usr/bin/bash", &["./b"])).is_empty());
+}
+
+#[test]
+fn loader() {
+    let mut e = Execs::new();
+    let ld = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2";
+    let mut go = |a: &[&str]| run(&mut e, 1.0, 5, 4, ld, "/usr/bin/bash", a).into_iter().find(|f| f.det == "DET-077").map(|f| Value::Object(f.objects[0].1.clone()));
+    assert_eq!(go(&["ld.so", "--preload", "/tmp/x.so", "/usr/bin/true"]), Some(json!({"Program": "/usr/bin/true", "Library": "/tmp/x.so"})));
+    assert_eq!(go(&["x", "--inhibit-cache", "--audit=/tmp/a.so", "--argv0", "ls", "/bin/id"]), Some(json!({"Program": "/bin/id", "Library": "/tmp/a.so"})));
+    assert_eq!(go(&["ld.so", "/usr/bin/true"]), Some(json!({"Program": "/usr/bin/true"})));
+    assert!(go(&["ld.so", "--verify", "/usr/bin/true"]).is_none() && go(&["ld.so", "--list", "/usr/bin/true"]).is_none() && go(&["ld.so"]).is_none());
+    // the program behind it is seen as itself
+    assert_eq!(dets(run(&mut e, 2.0, 6, 4, ld, "/usr/bin/bash", &["ld.so", "/usr/bin/ssh", "h"])), ["DET-077", "DET-112"]);
+}
+
+#[test]
+fn a_shell_under_another_name() {
+    let d = std::env::temp_dir().join(format!("amod-ex-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let p = d.join("worker").to_str().unwrap().to_string();
+    std::fs::copy("/usr/bin/bash", &p).unwrap();
+    let mut e = Execs::new();
+    run(&mut e, 1.0, 20, 10, "/usr/bin/vim.basic", "/usr/bin/sudo", &["vim"]);
+    assert_eq!(dets(run(&mut e, 2.0, 21, 20, &p, "/usr/bin/vim.basic", &["worker"])), ["DET-115"]);
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
@@ -141,6 +203,14 @@ fn sudo_escape() {
     assert_eq!(dets(run(&mut e, 8.1, 41, 40, "/usr/bin/bash", "/usr/bin/env", &["bash"])), ["DET-115"]);
     run(&mut e, 9.0, 51, 50, "/usr/bin/env", "/usr/bin/sudo", &["env", "bash", "x.sh"]);
     assert!(run(&mut e, 9.1, 51, 50, "/usr/bin/bash", "/usr/bin/env", &["bash", "x.sh"]).is_empty());
+    // a program on no list; the user's own program from a pager; su, whose work is to give a shell
+    run(&mut e, 9.0, 81, 80, "/usr/bin/foo", "/usr/bin/sudo", &["foo"]);
+    assert_eq!(dets(run(&mut e, 9.1, 82, 81, "/usr/bin/dash", "/usr/bin/foo", &["sh"])), ["DET-115"]);
+    assert!(dets(run(&mut e, 9.1, 83, 81, "/usr/bin/dash", "/usr/bin/foo", &["sh", "-c", "id"])).is_empty());
+    run(&mut e, 9.0, 85, 84, "/usr/bin/find", "/usr/bin/sudo", &["find", "/", "-exec", "/tmp/own", ";"]);
+    assert_eq!(dets(run(&mut e, 9.1, 86, 85, "/tmp/own", "/usr/bin/find", &["/tmp/own"])), ["DET-115"]);
+    run(&mut e, 9.0, 88, 87, "/usr/bin/su", "/usr/bin/sudo", &["su", "-"]);
+    assert!(dets(run(&mut e, 9.1, 89, 88, "/usr/bin/bash", "/usr/bin/su", &["-bash"])).is_empty());
     // sudo bash, and vim without sudo
     assert!(run(&mut e, 9.0, 61, 60, "/usr/bin/bash", "/usr/bin/sudo", &["bash"]).is_empty());
     run(&mut e, 9.0, 71, 70, "/usr/bin/vim.basic", "/usr/bin/bash", &["vim"]);

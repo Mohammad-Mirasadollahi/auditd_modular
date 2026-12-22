@@ -7,7 +7,7 @@
 //! clock_settime(2), settimeofday(2), adjtimex(2) https://man7.org/linux/man-pages/man2/adjtimex.2.html, linux/audit.h
 //! (AUDIT_TIME_INJOFFSET 1332, AUDIT_TIME_ADJNTPVAL 1333).
 
-use auditd_modular::laurel_decode;
+use auditd_modular::{laurel_decode, laurel_encode};
 use serde_json::{Map, Value};
 use crate::tamper::{target_path, PROC_MEM_KEY};
 
@@ -32,6 +32,67 @@ pub(crate) fn helper_event(ev: &Map<String, Value>) -> Option<Map<String, Value>
     o.insert("Name".into(), Value::from(name));
     o.insert("Source".into(), Value::from("audit"));
     Some(o)
+}
+
+/// Two more things that the write rules of module 27 (/proc) record, told by the path of the file that was opened: a kernel
+/// parameter written at run time (DET-058, EVENT.Sysctl), whatever program did it, and a process name written to
+/// /proc/PID/comm (DET-066, EventID 113; login sessions, as the prctl rule). (EventID if another, DET, object name, object)
+/// Sources: proc_sys(5) https://man7.org/linux/man-pages/man5/proc_sys.5.html, proc_pid_comm(5)
+/// https://man7.org/linux/man-pages/man5/proc_pid_comm.5.html.
+pub(crate) fn proc_write(ev: &Map<String, Value>) -> Option<(Option<i64>, &'static str, &'static str, Map<String, Value>)> {
+    let sc = ev.get("SYSCALL")?;
+    if sc.get("key")?.as_str()? != PROC_MEM_KEY || sc.get("success")?.as_str()? != "yes" {
+        return None;
+    }
+    let p = target_path(ev)?;
+    let mut o = Map::new();
+    if let Some(at) = p.windows(10).rposition(|w| w == b"/proc/sys/") {
+        o.insert("Name".into(), Value::from(laurel_encode(&p[at + 10..]).replace('/', ".")));
+        return Some((None, "DET-058", "Sysctl", o));
+    }
+    if !p.windows(6).any(|w| w == b"/proc/") {
+        // the rule matched a file below /proc, but the program named it relative to a directory descriptor
+        let raw = ev.get("PATH")?.as_array()?.last()?.get("name")?.as_str().map(laurel_decode)?;
+        let name = parameter(std::str::from_utf8(&raw).ok()?)?;
+        o.insert("Name".into(), Value::from(laurel_encode(name.as_bytes())));
+        return Some((None, "DET-058", "Sysctl", o));
+    }
+    let auid = sc.get("auid").and_then(crate::json::py_int)?;
+    let rest = &p[p.windows(6).rposition(|w| w == b"/proc/")? + 6..];
+    let parts: Vec<&[u8]> = rest.split(|b| *b == b'/').collect();
+    let pid = match parts.as_slice() {
+        [pid, b"comm"] | [pid, b"task", _, b"comm"] => std::str::from_utf8(pid).ok()?,
+        _ => return None,
+    };
+    if auid == u32::MAX as i64 || auid < 0 {
+        return None;
+    }
+    o.insert("TargetProcessId".into(), pid.parse::<i64>().ok().map_or_else(|| sc.get("pid").cloned().unwrap_or(Value::Null), Value::from));
+    Some((Some(113), "DET-066", "ProcessName", o))
+}
+
+/// The kernel parameter that a relative path names ("randomize_va_space", "kernel/yama/ptrace_scope"), from the tree of
+/// /proc/sys as it was when first asked for.
+fn parameter(rel: &str) -> Option<&'static str> {
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    fn walk(d: &std::path::Path, depth: usize, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.file_type().map_or(false, |t| t.is_dir()) {
+                if depth < 8 && out.len() < 20_000 {
+                    walk(&e.path(), depth + 1, out);
+                }
+            } else if let Some(s) = e.path().to_str().and_then(|s| s.strip_prefix("/proc/sys/")) {
+                out.push(s.replace('/', "."));
+            }
+        }
+    }
+    let want = rel.trim_start_matches("./").replace('/', ".");
+    let all = ALL.get_or_init(|| {
+        let mut v = Vec::new();
+        walk(std::path::Path::new("/proc/sys"), 0, &mut v);
+        v
+    });
+    all.iter().find(|n| n.strip_suffix(want.as_str()).map_or(false, |r| r.is_empty() || r.ends_with('.'))).map(|s| s.as_str())
 }
 
 /// A number of an audit record: auditd takes an even number of hex digits for encoded text and Laurel decodes it
@@ -69,6 +130,24 @@ pub(crate) fn clock_event(ev: &Map<String, Value>) -> Option<Map<String, Value>>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn writes_under_proc() {
+        let w = |name: &str, cwd: &str, auid: i64, ok: &str| {
+            let ev = json!({"SYSCALL": {"key": PROC_MEM_KEY, "success": ok, "pid": 7, "auid": auid}, "CWD": {"cwd": cwd},
+                            "PATH": [{"name": name, "nametype": "NORMAL"}]});
+            proc_write(ev.as_object().unwrap()).map(|(e, d, n, o)| (e, d, n, Value::Object(o)))
+        };
+        let sys = |n: &str| Some((None, "DET-058", "Sysctl", json!({"Name": n})));
+        assert_eq!(w("/proc/sys/kernel/randomize_va_space", "/", 4294967295, "yes"), sys("kernel.randomize_va_space"));
+        assert_eq!(w("/proc/1/root/proc/sys/fs/x", "/", 0, "yes"), sys("fs.x"));
+        assert_eq!(w("randomize_va_space", "/proc/sys/kernel", 0, "yes"), sys("kernel.randomize_va_space"));
+        assert_eq!(w("randomize_va_space", "/root", 0, "yes"), sys("kernel.randomize_va_space")); // openat on a descriptor
+        assert_eq!((w("/proc/sys/kernel/x", "/", 0, "no"), w("oom_score_adj", "/root", 0, "yes")), (None, None));
+        let comm = |p: i64| Some((Some(113), "DET-066", "ProcessName", json!({"TargetProcessId": p})));
+        assert_eq!((w("/proc/self/comm", "/", 0, "yes"), w("/proc/9/task/9/comm", "/", 0, "yes")), (comm(7), comm(9)));
+        assert_eq!((w("/proc/self/comm", "/", 4294967295, "yes"), w("/proc/9/oom_score_adj", "/", 0, "yes")), (None, None));
+    }
 
     #[test]
     fn helpers() {

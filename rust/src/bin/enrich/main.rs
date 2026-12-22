@@ -64,6 +64,7 @@ mod module_sig;
 mod detect;
 mod dns_enc;
 mod sockcall;
+mod openhow;
 mod output;
 mod procfs;
 mod tables;

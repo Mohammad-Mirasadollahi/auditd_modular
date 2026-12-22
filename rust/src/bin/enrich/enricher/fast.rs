@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use crate::file_drop::DROP_KEY;
 use crate::history::HISTORY_KEY;
 use crate::inject::INJECT_KEY;
+use crate::openhow::LOG_WRITE_KEY;
 use crate::json::{clearly_valid_json, memfind, py_int, trim_quotes};
 use crate::procfs::{comm_check, CommCheck, event_time, is_recent};
 use crate::tables::Kind;
@@ -154,6 +155,9 @@ impl Enricher {
         if NET_SYSCALLS.contains(&name) {
             return Res::Slow; // EVENT.Process/Network need the parsed event
         }
+        if name == b"openat2" {
+            return Res::Slow; // its flags are in another record (openhow.rs)
+        }
         let name_s = std::str::from_utf8(name).unwrap_or("");
         let pos = match self.t.syscall_ids.get(name_s) {
             Some(Kind::Open) => self.t.open_flags_arg.get(name_s).copied(),
@@ -208,7 +212,7 @@ impl Enricher {
             return Res::Slow;
         }
         if (ev_frag.starts_with(b",\"EVENT\":{\"EventID\":11,") && key_is(DROP_KEY)) || key_is(PROC_MEM_KEY)
-            || key_is(EXE_BUSY_KEY) || key_is(INJECT_KEY) || key_is(HISTORY_KEY) || ev_frag.starts_with(b",\"EVENT\":{\"EventID\":6,")
+            || key_is(EXE_BUSY_KEY) || key_is(LOG_WRITE_KEY) || key_is(INJECT_KEY) || key_is(HISTORY_KEY) || ev_frag.starts_with(b",\"EVENT\":{\"EventID\":6,")
         {
             return Res::Slow;
         }

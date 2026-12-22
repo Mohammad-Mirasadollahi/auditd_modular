@@ -4,9 +4,10 @@ use auditd_modular::now_s;
 use serde_json::{Map, Value};
 use crate::file_drop::dropped_executable;
 use crate::history::{file_event, FILE_DET};
-use crate::host_tamper::{clock_event, helper_event, HELPER_DET};
+use crate::host_tamper::{clock_event, helper_event, proc_write, HELPER_DET};
 use crate::inject::inject_event;
 use crate::module_load::module_event;
+use crate::openhow::{self, Open};
 use crate::json::{not_none, py_eq, py_int, py_str, truthy};
 use crate::procfs::{comm_check, event_time, is_recent};
 use crate::dns_enc::network_det;
@@ -26,6 +27,20 @@ impl Enricher {
         };
         if !ev.contains_key("EVENT") {
             let mut c = self.t.classify_event(ev);
+            // opens whose flags no rule could test
+            match openhow::verdict(ev) {
+                Open::AsKeyed => {}
+                Open::Noise => {
+                    self.drop_line = true;
+                    *self.stats.entry("open_dropped".into()).or_insert(0) += 1;
+                    return false;
+                }
+                Open::Found(eid, dets) => {
+                    let mut m: Vec<String> = Vec::new();
+                    m.extend(dets.iter().flat_map(|d| self.t.det_mitre.get(*d).cloned().unwrap_or_default()));
+                    c = (eid, dets.iter().map(|d| d.to_string()).collect(), m);
+                }
+            }
             // after step 2 (docs/event-ids.md): process tampering (25), executable files dropped (29), the module of a
             // module load (6)
             let mut extra: Option<(&str, Map<String, Value>)> = None;
@@ -60,6 +75,9 @@ impl Enricher {
             } else if let Some(o) = helper_event(ev) {
                 c = (152, vec![HELPER_DET.to_string()], self.t.det_mitre.get(HELPER_DET).cloned().unwrap_or_default());
                 extra = Some(("KernelHelper", o));
+            } else if let Some((eid, det, name, o)) = proc_write(ev) {
+                c = (eid.unwrap_or(c.0), vec![det.to_string()], self.t.det_mitre.get(det).cloned().unwrap_or_default());
+                extra = Some((name, o));
             } else if c.0 == 129 {
                 match clock_event(ev) {
                     Some(o) => extra = Some(("Clock", o)),

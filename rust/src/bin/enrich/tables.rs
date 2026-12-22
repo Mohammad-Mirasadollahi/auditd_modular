@@ -210,6 +210,11 @@ impl Tables {
         }
         // a unit that is not a string is "not in" any list: like no unit for "unit", unlike it for "unit_other"
         let unit_s = unit.flatten();
+        // openat2 with its flags known (OPENAT2 record): as an openat with these flags
+        if let Some(f) = crate::openhow::flags(ev).filter(|_| sc_name == Some("openat2")) {
+            let args = [Value::Null, Value::Null, Value::from(format!("0x{:x}", f))];
+            return self.classify(&types, Some("openat"), key, Some(&args), user_msg, unit_s);
+        }
         self.classify(&types, sc_name, key, args, user_msg, unit_s)
     }
 

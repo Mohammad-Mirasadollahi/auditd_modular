@@ -8,10 +8,14 @@ pub(crate) const WEB_EXEC_DET: &str = "DET-091";
 pub(crate) const WEB_LABEL: &str = "web_server";
 /// User names of web servers: nginx, Apache (Debian, Red Hat, SUSE), Caddy, lighttpd.
 pub(crate) const WEB_USERS: &[&str] = &["www-data", "nginx", "apache", "httpd", "wwwrun", "caddy", "lighttpd"];
-/// Program names of the servers themselves: a labelled server's own exec (Laurel labels a process when it first sees
-/// it, so the start of nginx carries the label, lab-observed with dpkg) and its reloads are not a web service
-/// starting a program.
-const SERVER_PREFIXES: &[&str] = &["nginx", "apache2", "httpd", "lighttpd", "caddy", "php-fpm"];
+/// The servers' own files, the ones laurel/config.toml labels: a labelled server's own exec (Laurel labels a process when
+/// it first sees it, so the start of nginx carries the label, lab-observed with dpkg) and its reloads are not a web service
+/// starting a program. The whole path, in directories that only root writes to: "/tmp/nginx-x" is a program like any other.
+const SERVERS: &[&str] = &["/usr/sbin/nginx", "/usr/sbin/apache2", "/usr/sbin/httpd", "/usr/sbin/lighttpd", "/usr/bin/caddy"];
+
+fn server(exe: &str) -> bool {
+    SERVERS.contains(&exe) || exe.strip_prefix("/usr/sbin/php-fpm").map_or(false, |v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
 
 /// The pattern the fast path uses to leave a line to the reference path: a candidate, decided by web_exec.
 pub(crate) const HINT: &str = r#""UID":"(?:www-data|nginx|apache|httpd|wwwrun|caddy|lighttpd)"|"LABELS":\[[^\]]*"web_server""#;
@@ -27,8 +31,7 @@ pub(crate) fn web_exec(ev: &Map<String, Value>) -> bool {
     let labelled = sc.get("LABELS").and_then(|v| v.as_array())
         .map_or(false, |l| l.iter().any(|x| x.as_str() == Some(WEB_LABEL)));
     let exe = sc.get("exe").and_then(|v| v.as_str()).unwrap_or("");
-    let base = exe.rsplit('/').next().unwrap_or("");
-    labelled && !SERVER_PREFIXES.iter().any(|p| base.starts_with(p))
+    labelled && !server(exe)
 }
 
 #[cfg(test)]
@@ -48,6 +51,10 @@ mod tests {
         // the server's own start, a reload, another label, other users, the effective user only
         assert!(!web_exec(&ev(json!({"SYSCALL": {"UID": "root", "LABELS": ["web_server"], "exe": "/usr/sbin/nginx"}}))));
         assert!(!web_exec(&ev(json!({"SYSCALL": {"UID": "root", "LABELS": ["web_server"], "exe": "/usr/sbin/php-fpm8.3"}}))));
+        // names like a server's
+        for exe in ["/tmp/nginx", "/tmp/nginx-x", "/usr/sbin/nginx-debug", "/usr/sbin/php-fpm8.3x", "/var/www/php-fpm"] {
+            assert!(web_exec(&ev(json!({"SYSCALL": {"UID": "root", "LABELS": ["web_server"], "exe": exe}}))), "{}", exe);
+        }
         assert!(!web_exec(&ev(json!({"SYSCALL": {"UID": "root", "LABELS": ["remote_ssh"], "exe": "/usr/bin/id"}}))));
         assert!(!web_exec(&ev(json!({"SYSCALL": {"UID": "root", "AUID": "www-data", "EUID": "www-data", "exe": "/usr/bin/id"}}))));
         assert!(!web_exec(&ev(json!({"SYSCALL": {"UID": 33, "LABELS": "web_server"}}))));

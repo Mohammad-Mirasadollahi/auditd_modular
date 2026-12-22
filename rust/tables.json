@@ -62,7 +62,9 @@
   "152": "KernelHelperChange",
   "153": "ProcessListRead",
   "154": "HostInfoRead",
-  "155": "ShellHistoryChange"
+  "155": "ShellHistoryChange",
+  "156": "SustainedCpuUse",
+  "157": "SnapshotDelete"
  },
  "audit_units": [
   "auditd",
@@ -289,6 +291,46 @@
    [
     "USER"
    ],
+   114,
+   [
+    "prefix",
+    "auditd-modular-enumwatch NAMESPACE_CLONE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   10,
+   [
+    "prefix",
+    "auditd-modular-enumwatch MEMORY_ACCESS"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   109,
+   [
+    "prefix",
+    "auditd-modular-enumwatch AGENT_CONNECT"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   125,
+   [
+    "prefix",
+    "auditd-modular-enumwatch LISTEN_UNBOUND"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
    142,
    [
     "prefix",
@@ -343,6 +385,16 @@
    [
     "prefix",
     "auditd-modular-hostwatch MEMORY_OPEN"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   156,
+   [
+    "prefix",
+    "auditd-modular-hostwatch CPU_NETWORK"
    ]
   ],
   [
@@ -417,12 +469,12 @@
   "removexattr": 105,
   "lremovexattr": 105,
   "fremovexattr": 105,
-  "ioctl": 105,
+  "ioctl": "key",
   "memfd_create": 107,
   "exit_group": 5,
   "fork": 110,
   "vfork": 110,
-  "clone": 110,
+  "clone": "key",
   "clone3": 110,
   "utimensat_time64": 2,
   "truncate64": 102,
@@ -478,7 +530,10 @@
   "stime": 129,
   "adjtimex": 129,
   "clock_adjtime": 129,
-  "clock_adjtime64": 129
+  "clock_adjtime64": 129,
+  "setxattrat": 105,
+  "removexattrat": 105,
+  "file_setattr": 105
  },
  "open_flags_arg": {
   "open": 1,
@@ -521,6 +576,14 @@
   "connect": {
    "tactic_privesc_runtime_socket": 109,
    "*": 3
+  },
+  "clone": {
+   "tactic_privesc_namespace": 114,
+   "*": 110
+  },
+  "ioctl": {
+   "tactic_impact_snapshot": 157,
+   "*": 105
   }
  },
  "key_dets": {
@@ -773,6 +836,16 @@
   ],
   "tactic_discovery_decoy": [
    "DET-127"
+  ],
+  "tactic_evasion_log_write": [
+   "DET-024"
+  ],
+  "tactic_evasion_openat2": [
+   "DET-067",
+   "DET-069"
+  ],
+  "tactic_impact_snapshot": [
+   "DET-106"
   ]
  },
  "key_det_by_syscall": {
@@ -799,6 +872,9 @@
    ],
    "pivot_root": [
     "DET-073"
+   ],
+   "clone": [
+    "DET-011"
    ]
   },
   "tactic_evasion_log_wipe": {
@@ -931,6 +1007,34 @@
   ],
   [
    [
+    "USER:auditd-modular-enumwatch NAMESPACE_CLONE"
+   ],
+   "DET-011",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-enumwatch MEMORY_ACCESS"
+   ],
+   "DET-114",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-enumwatch AGENT_CONNECT"
+   ],
+   "DET-113",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-enumwatch LISTEN_UNBOUND"
+   ],
+   "DET-030",
+   null
+  ],
+  [
+   [
     "TTY"
    ],
    "DET-094",
@@ -969,6 +1073,13 @@
     "USER:auditd-modular-hostwatch MEMORY_OPEN"
    ],
    "DET-114",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-hostwatch CPU_NETWORK"
+   ],
+   "DET-098",
    null
   ]
  ],
@@ -1424,6 +1535,10 @@
    "T1652",
    "T1654",
    "T1680"
+  ],
+  "DET-077": [
+   "T1068",
+   "T1574.006"
   ]
  }
 }

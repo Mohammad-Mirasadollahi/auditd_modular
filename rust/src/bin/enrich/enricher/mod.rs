@@ -40,16 +40,18 @@ pub(crate) struct Enricher {
     pub(crate) learning: bool,
 }
 
-/// ID and SYSCALL.pid of a fast-path line: SYSCALL is its first record after EVENT, and "pid" (after "ppid") comes
+/// ID, SYSCALL.pid and SYSCALL.ses of a fast-path line: SYSCALL is its first record after EVENT, and "pid" (after "ppid") comes
 /// before any text a program chose (Laurel's field order, see fast.rs).
-fn delete_of(v: &[u8]) -> Option<(&str, i64)> {
+fn delete_of(v: &[u8]) -> Option<(&str, i64, Option<i64>)> {
     let id = v.strip_prefix(b"{\"ID\":\"")?;
     let id = std::str::from_utf8(&id[..memfind(id, b"\"")?]).ok()?;
     let sc = &v[memfind(v, b",\"SYSCALL\":{")?..];
-    let k = b"\"pid\":";
-    let n = &sc[memfind(sc, k)? + k.len()..];
-    let d = n.iter().take_while(|b| b.is_ascii_digit()).count();
-    Some((id, std::str::from_utf8(&n[..d]).ok()?.parse().ok()?))
+    let num = |k: &[u8]| -> Option<i64> {
+        let n = &sc[memfind(sc, k)? + k.len()..];
+        std::str::from_utf8(&n[..n.iter().take_while(|b| b.is_ascii_digit()).count()]).ok()?.parse().ok()
+    };
+    // "ses" comes after "tty", which the kernel writes, and before "comm"
+    Some((id, num(b"\"pid\":")?, num(b"\"ses\":").and_then(detect::session)))
 }
 
 /// The start of the keys of detect::DISCOVERY_KEYS, as Laurel writes them.
@@ -99,7 +101,7 @@ impl Enricher {
         let Some(eid) = line_eventid(&v) else { return Res::New(v) };
         if eid == 26 {
             // counted on the line itself; parsed only when this delete crosses the limit
-            let found = delete_of(&v).and_then(|(id, pid)| self.det.delete(pid, id));
+            let found = delete_of(&v).and_then(|(id, pid, ses)| self.det.delete(pid, ses, id));
             return Res::New(match found {
                 Some(f) => self.add_to_line(v, vec![f]),
                 None => v,

@@ -1,4 +1,4 @@
-//! Files: many deletes or renames by one process within seconds (DET-105), and hidden names in the temporary
+//! Files: many deletes or renames by one process, or by one login session, within seconds (DET-105), and hidden names in the temporary
 //! directories (DET-117).
 //!
 //! The input is what the rules record: deletes and renames of login sessions anywhere (module 35), files and
@@ -50,6 +50,11 @@ pub(crate) fn created(ev: &Map<String, Value>) -> Option<Vec<u8>> {
     paths(ev, &["CREATE"]).pop()
 }
 
+/// The old name of a rename.
+pub(crate) fn renamed(ev: &Map<String, Value>) -> Option<Vec<u8>> {
+    paths(ev, &["DELETE"]).into_iter().next()
+}
+
 /// The file an event created or opened with O_CREAT.
 pub(crate) fn target(ev: &Map<String, Value>) -> Option<Vec<u8>> {
     paths(ev, &["CREATE", "NORMAL"]).pop()
@@ -65,23 +70,40 @@ fn added_extension(old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     if r.len() >= 2 && r.len() <= 64 && b".-_[".contains(&r[0]) && !base(old).is_empty() { Some(r.to_vec()) } else { None }
 }
 
-/// Dot names that the system and common programs create in the temporary directories.
-fn known(name: &[u8]) -> bool {
-    const NAMES: &[&[u8]] = &[b".X11-unix", b".ICE-unix", b".XIM-unix", b".font-unix", b".Test-unix"];
+/// The programs that create a dot name of this form in the temporary directories as a matter of course (their names without
+/// a version). A name is free for anyone to choose: it is left out only when one of these made it.
+fn makers(name: &[u8]) -> &'static [&'static str] {
+    const DIRS: &[&[u8]] = &[b".X11-unix", b".ICE-unix", b".XIM-unix", b".font-unix", b".Test-unix"];
+    const X: &[&str] = &["Xorg", "Xvfb", "Xwayland", "Xvnc", "Xtigervnc", "Xnest", "Xephyr", "systemd-tmpfiles"];
     let n = name.len();
-    NAMES.contains(&name) || (name.starts_with(b".X") && name.ends_with(b"-lock")) || name.starts_with(b".s.PGSQL.")
-        || name.starts_with(b".org.chromium.") || name.starts_with(b".#")
-        // vim's swap files: .name.swp, .swo, ...
-        || (n > 5 && name[n - 4..n - 1] == *b".sw" && name[n - 1].is_ascii_lowercase())
+    if DIRS.contains(&name) || (name.starts_with(b".X") && name.ends_with(b"-lock")) || name.starts_with(b".tX") {
+        X
+    } else if name.starts_with(b".s.PGSQL.") {
+        &["postgres"]
+    } else if name.starts_with(b".org.chromium.") {
+        &["chrome", "chromium", "chromium-browser", "msedge", "brave", "code", "electron", "slack"]
+    } else if name.starts_with(b".#") {
+        &["emacs", "emacs-gtk", "emacs-nox", "emacs-pgtk", "emacs-lucid"]
+    } else if (n > 5 && name[n - 4..n - 1] == *b".sw" && name[n - 1].is_ascii_lowercase()) || name.ends_with(b".swpx") {
+        &["vim", "vi", "view", "ex", "rvim", "nvim"] // .name.swp, .swo, ...; .swpx, made for a moment to try the file system (lab)
+    } else {
+        &[]
+    }
 }
 
 /// A hidden name below a temporary directory: its first part starts with a dot, or a part is only dots and spaces
-/// ("...", ".. "), which `ls` shows like the directory entries "." and "..".
-pub(crate) fn hidden(path: &[u8]) -> bool {
+/// ("...", ".. "), which `ls` shows like the directory entries "." and "..". `exe` is the program that made it, `installed`
+/// tells whether a package owns that file.
+pub(crate) fn hidden(path: &[u8], exe: &str, installed: impl FnOnce(&str) -> bool) -> bool {
     let Some(rest) = [&b"/tmp/"[..], b"/var/tmp/", b"/dev/shm/"].iter().find_map(|d| path.strip_prefix(*d)) else { return false };
     let mut parts = rest.split(|b| *b == b'/');
     let first = parts.next().unwrap_or(b"");
-    (first.starts_with(b".") && !known(first))
+    let usual = |n: &[u8]| {
+        let e = auditd_modular::program::base(exe);
+        let e = e.split('.').next().unwrap_or(e);
+        makers(n).contains(&e) && installed(exe)
+    };
+    (first.starts_with(b".") && !usual(first))
         || rest.split(|b| *b == b'/').any(|c| c.len() > 1 && c.iter().all(|b| *b == b'.' || *b == b' '))
 }
 
@@ -91,41 +113,44 @@ impl Files {
                 ext: Window::new(WINDOW, 1024, EXTENSIONS) }
     }
 
-    /// One delete by a process; the finding when it crosses the limit.
-    pub(crate) fn delete(&mut self, pid: i64, t: f64) -> Option<Finding> {
-        let k = pid.to_string();
-        let n = self.deletes.hit(&k, t, 0);
-        if n >= DELETES && self.deletes.fire(&k, t) {
-            return Some(Finding::new(BURST_DET).with("Burst", with_pid(burst("MassDelete", n, WINDOW), pid)));
-        }
-        None
+    /// One delete by a process of a login session; the finding when the process, or the processes of its session together
+    /// (`xargs -n1 rm`, a program that forks for each file), cross the limit.
+    pub(crate) fn delete(&mut self, pid: i64, ses: Option<i64>, t: f64) -> Option<Finding> {
+        over(&mut self.deletes, "MassDelete", "", DELETES, pid, ses, t).map(|b| Finding::new(BURST_DET).with("Burst", b))
     }
 
-    pub(crate) fn rename(&mut self, ev: &Map<String, Value>, pid: i64, t: f64) -> Option<Finding> {
-        let k = pid.to_string();
+    pub(crate) fn rename(&mut self, ev: &Map<String, Value>, pid: i64, ses: Option<i64>, t: f64) -> Option<Finding> {
         if let (Some(old), Some(new)) = (paths(ev, &["DELETE"]).pop(), created(ev).or_else(|| paths(ev, &["NORMAL"]).pop())) {
             if let Some(x) = added_extension(&old, &new) {
                 let x = laurel_encode(&x);
-                let kx = format!("{}:{}", pid, x);
-                let n = self.ext.hit(&kx, t, 0);
-                if n >= EXTENSIONS && self.ext.fire(&kx, t) {
-                    let mut b = with_pid(burst("MassRenameExtension", n, WINDOW), pid);
+                if let Some(mut b) = over(&mut self.ext, "MassRenameExtension", &x, EXTENSIONS, pid, ses, t) {
                     b.insert("Extension".into(), Value::from(x));
                     return Some(Finding::new(BURST_DET).with("Burst", b));
                 }
             }
         }
-        let n = self.renames.hit(&k, t, 0);
-        if n >= RENAMES && self.renames.fire(&k, t) {
-            return Some(Finding::new(BURST_DET).with("Burst", with_pid(burst("MassRename", n, WINDOW), pid)));
-        }
-        None
+        over(&mut self.renames, "MassRename", "", RENAMES, pid, ses, t).map(|b| Finding::new(BURST_DET).with("Burst", b))
     }
 }
 
-fn with_pid(mut b: Map<String, Value>, pid: i64) -> Map<String, Value> {
+/// Counts one hit for the process and for its session (or only the process, without one): EVENT.Burst when the session
+/// reaches the limit, once. `By` says whether one process did most of it.
+fn over(w: &mut Window, kind: &str, what: &str, limit: usize, pid: i64, ses: Option<i64>, t: f64) -> Option<Map<String, Value>> {
+    let (kp, ks) = (format!("p{}:{}", pid, what), ses.map(|s| format!("s{}:{}", s, what)));
+    let np = w.hit(&kp, t, 0);
+    let ns = ks.as_ref().map_or(0, |k| w.hit(k, t, 0));
+    let (n, key) = ks.as_ref().map_or((np, &kp), |k| (ns, k));
+    if n < limit || !w.fire(key, t) {
+        return None;
+    }
+    let by_process = np * 2 >= n;
+    let mut b = burst(kind, n, WINDOW);
     b.insert("ProcessId".into(), Value::from(pid));
-    b
+    b.insert("By".into(), Value::from(if by_process { "process" } else { "session" }));
+    if let Some(s) = ses {
+        b.insert("Session".into(), Value::from(s));
+    }
+    Some(b)
 }
 
 #[cfg(test)]
@@ -141,23 +166,36 @@ mod tests {
     #[test]
     fn bursts() {
         let mut f = Files::new();
-        let got: Vec<_> = (0..40).filter_map(|i| f.rename(&mv(&format!("d{}.doc", i), &format!("d{}.doc.locked", i)), 9, i as f64 / 10.0)).collect();
+        let got: Vec<_> = (0..40).filter_map(|i| f.rename(&mv(&format!("d{}.doc", i), &format!("d{}.doc.locked", i)), 9, None, i as f64 / 10.0)).collect();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].objects[0].1["Extension"], ".locked");
         // package managers take an extension away; slow renames stay below the limit
-        assert!((0..100).all(|i| f.rename(&mv(&format!("d{}.dpkg-new", i), &format!("d{}", i)), 10, i as f64 / 100.0).is_none()));
-        assert!((0..100).all(|i| f.rename(&mv(&format!("d{}", i), &format!("d{}.x", i)), 11, i as f64).is_none()));
-        assert_eq!((0..DELETES + 50).filter_map(|i| f.delete(5, i as f64 / 1000.0)).count(), 1);
-        assert_eq!((0..DELETES + 50).filter_map(|i| f.delete(6, i as f64)).count(), 0);
+        assert!((0..100).all(|i| f.rename(&mv(&format!("d{}.dpkg-new", i), &format!("d{}", i)), 10, None, i as f64 / 100.0).is_none()));
+        assert!((0..100).all(|i| f.rename(&mv(&format!("d{}", i), &format!("d{}.x", i)), 11, None, i as f64).is_none()));
+        assert_eq!((0..DELETES + 50).filter_map(|i| f.delete(5, Some(1), i as f64 / 1000.0)).count(), 1);
+        assert_eq!((0..DELETES + 50).filter_map(|i| f.delete(6, Some(2), i as f64)).count(), 0);
+        // a process for each file: the session
+        let got: Vec<_> = (0..DELETES as i64 + 50).filter_map(|i| f.delete(1000 + i, Some(3), 9000.0 + i as f64 / 100.0)).collect();
+        assert_eq!((got.len(), got[0].objects[0].1["By"].as_str(), got[0].objects[0].1["Session"].as_i64()), (1, Some("session"), Some(3)));
+        let got: Vec<_> = (0..40).filter_map(|i| f.rename(&mv(&format!("e{}", i), &format!("e{}.x1", i)), 3000 + i, Some(4), 9000.0 + i as f64 / 10.0)).collect();
+        assert_eq!((got.len(), got[0].objects[0].1["Extension"].as_str()), (1, Some(".x1")));
+        // services have no session: each process alone
+        assert_eq!((0..DELETES as i64 + 50).filter_map(|i| f.delete(5000 + i, None, 9500.0 + i as f64 / 1000.0)).count(), 0);
     }
 
     #[test]
     fn hidden_names() {
         for p in ["/tmp/.x", "/tmp/.x/y", "/var/tmp/...", "/dev/shm/.a", "/tmp/a/.../b", "/tmp/a/.. /b"] {
-            assert!(hidden(p.as_bytes()), "{}", p);
+            assert!(hidden(p.as_bytes(), "/usr/bin/touch", |_| true), "{}", p);
         }
-        for p in ["/tmp/x", "/tmp/.X11-unix/X0", "/tmp/.X0-lock", "/tmp/.notes.swp", "/tmp/build/.git/HEAD", "/home/u/.x", "/tmp/", "/tmp"] {
-            assert!(!hidden(p.as_bytes()), "{}", p);
+        for p in ["/tmp/x", "/tmp/build/.git/HEAD", "/home/u/.x", "/tmp/", "/tmp"] {
+            assert!(!hidden(p.as_bytes(), "/tmp/own", |_| false), "{}", p);
+        }
+        // the usual names: only from the installed program that makes them
+        for (p, exe) in [("/tmp/.X11-unix", "/usr/bin/systemd-tmpfiles"), ("/tmp/.X0-lock", "/usr/lib/xorg/Xorg"), ("/tmp/.notes.swp", "/usr/bin/vim.basic"),
+                         ("/tmp/.org.chromium.Chromium.a1", "/opt/google/chrome/chrome"), ("/tmp/.s.PGSQL.5432.lock", "/usr/lib/postgresql/18/bin/postgres")] {
+            assert!(!hidden(p.as_bytes(), exe, |_| true), "{}", p);
+            assert!(hidden(p.as_bytes(), exe, |_| false) && hidden(p.as_bytes(), "/usr/bin/cp", |_| true), "{}", p);
         }
         assert_eq!(created(&mv("a", "../x")).unwrap(), b"/home/x");
         assert!(created(json!({"PATH": 1}).as_object().unwrap()).is_none());
