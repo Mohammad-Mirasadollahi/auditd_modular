@@ -4,7 +4,7 @@ use std::time::Instant;
 use auditd_modular::{Netlink, nlmsg, stop_signal};
 use std::collections::HashMap;
 use crate::output::{emit, emit_as, enc, enc_cap};
-use crate::sockowner::{find_owners, Owner, BUDGET};
+use auditd_modular::sockowner::{find_owners, Owner, BUDGET};
 
 const NETLINK_SOCK_DIAG: i32 = 4;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;

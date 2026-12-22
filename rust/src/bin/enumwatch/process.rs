@@ -1,9 +1,8 @@
 //! The process behind a hit, and whether its program belongs to the system.
 
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
-use auditd_modular::audit_text;
+pub(crate) use auditd_modular::process::{id_of, read_process, text, Proc};
 use auditd_modular::package::Packages;
 use auditd_modular::program::{ran, Ran, INTERPRETERS, SHELLS};
 
@@ -19,29 +18,6 @@ const MAX_EXECS: usize = 16384;
 /// A process is looked at again after this long, or when it runs another program
 const FRESH: Duration = Duration::from_secs(5);
 
-/// Untrusted text for a record; long text is cut (the kernel cuts a USER record at 8 560 bytes).
-pub(crate) fn text(raw: &[u8]) -> String {
-    const MAX: usize = 1024;
-    if raw.len() <= MAX { audit_text(raw) } else { audit_text(&[&raw[..MAX - 3], b"..."].concat()) }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Proc {
-    pub(crate) pid: i32,
-    pub(crate) ppid: i64,
-    pub(crate) uid: i64,
-    pub(crate) auid: String,
-    ses: String,
-    comm: Vec<u8>,
-    pub(crate) exe: Vec<u8>,
-    /// device and inode of the program file
-    pub(crate) file: Option<(u64, u64)>,
-    cmd: Vec<u8>,
-    argv: Vec<String>,
-    cwd: Option<Vec<u8>>,
-    live: bool,
-}
-
 /// Whose program it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Whose {
@@ -52,55 +28,6 @@ pub(crate) enum Whose {
     Shell,
     /// a program, script or inline code of no package
     Foreign,
-}
-
-fn id_of(path: &str) -> Option<(u64, u64)> {
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
-pub(crate) fn read_process(tid: i32) -> Option<Proc> {
-    let status = std::fs::read(format!("/proc/{}/status", tid)).ok()?;
-    let field = |k: &str| status.split(|b| *b == b'\n').find_map(|l| l.strip_prefix(k.as_bytes()))
-        .and_then(|v| std::str::from_utf8(v).ok()).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<i64>().ok());
-    let pid = field("Tgid:")? as i32;
-    let p = format!("/proc/{}", pid);
-    let id = |f: &str| match std::fs::read_to_string(format!("{}/{}", p, f)).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
-        Some(u32::MAX) | None => "unset".to_string(),
-        Some(n) => n.to_string(),
-    };
-    let mut comm = std::fs::read(format!("{}/comm", p)).unwrap_or_default();
-    while comm.last() == Some(&b'\n') {
-        comm.pop();
-    }
-    let mut cmd = std::fs::read(format!("{}/cmdline", p)).unwrap_or_default();
-    while cmd.last() == Some(&0) {
-        cmd.pop();
-    }
-    let argv = cmd.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-    cmd.iter_mut().filter(|b| **b == 0).for_each(|b| *b = b' ');
-    // a process that ended between two of these reads has no program any more: gone
-    let exe = std::fs::read_link(format!("{}/exe", p)).ok()?.as_os_str().as_encoded_bytes().to_vec();
-    Some(Proc { pid, ppid: field("PPid:").unwrap_or(-1), uid: field("Uid:").unwrap_or(-1), auid: id("loginuid"), ses: id("sessionid"), comm, exe,
-                file: id_of(&format!("{}/exe", p)), cmd, argv,
-                cwd: std::fs::read_link(format!("{}/cwd", p)).ok().map(|c| c.as_os_str().as_encoded_bytes().to_vec()), live: true })
-}
-
-impl Proc {
-    pub(crate) fn fields(&self) -> String {
-        let n = |v: i64| if self.live || v >= 0 { v.to_string() } else { "unknown".into() };
-        format!("pid={} ppid={} uid={} auid={} ses={}", self.pid, n(self.ppid), n(self.uid), self.auid, self.ses)
-    }
-    pub(crate) fn names(&self) -> String {
-        format!("state={} comm={} exe={} cmdline={}", if self.live { "live" } else { "gone" }, text(&self.comm), text(&self.exe), text(&self.cmd))
-    }
-    /// The same program doing the same: reported once in a while. Without a command line, two scripts of one interpreter
-    /// look the same and one would hide the other: then each process is its own.
-    pub(crate) fn same(&self) -> (Vec<u8>, Vec<u8>, i64) {
-        if !self.live && self.argv.is_empty() {
-            return (self.exe.clone(), self.pid.to_string().into_bytes(), -1);
-        }
-        (self.exe.clone(), self.cmd.clone(), self.uid)
-    }
 }
 
 fn listed(path: &str, ignore: &[String]) -> bool {

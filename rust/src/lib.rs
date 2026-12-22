@@ -15,13 +15,15 @@ pub use encoding::{audit_text, laurel_decode, laurel_encode};
 pub use netlink::{ack_status, audit_status, audit_user, nlmsg, AuditStatus, Netlink, AUDIT_GET, AUDIT_USER, NETLINK_AUDIT,
                   NLM_F_ACK, NLM_F_REQUEST};
 pub use signals::{install_reload_signal, install_signals, reload_pending, stop_signal, take_reload};
-pub use sha256::sha256_hex;
+pub use sha256::{sha256_hex, sha256_reader};
 pub use time::{now_s, sleep_s, strftime};
 
 pub mod config;
 pub mod identity;
 pub mod package;
+pub mod process;
 pub mod program;
+pub mod sockowner;
 pub mod tracefs;
 
 /// The version, as a text that scripts/version.sh finds in the binary file without running it (a daemon started

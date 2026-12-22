@@ -1,17 +1,17 @@
-//! The process that owns an accepted connection: the one that holds its socket inode in /proc/PID/fd.
+//! The process that owns a connection: the one that holds its socket inode in /proc/PID/fd.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// At most this long a look at /proc for one batch of new connections (a second tick may follow at once).
-pub(crate) const BUDGET: Duration = Duration::from_millis(50);
+pub const BUDGET: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Owner {
-    pub(crate) pid: i32,
-    pub(crate) comm: Vec<u8>,
-    pub(crate) exe: Vec<u8>,
+pub struct Owner {
+    pub pid: i32,
+    pub comm: Vec<u8>,
+    pub exe: Vec<u8>,
 }
 
 /// "socket:[1234]" -> 1234
@@ -33,7 +33,7 @@ fn link_bytes(p: &Path) -> Option<Vec<u8>> {
 /// processes only, and an inode of a connection already closed costs one whole pass (<= budget).
 /// The second value counts the processes whose descriptors could not be listed for lack of permission.
 /// `root` is /proc (a directory of the same shape in the tests).
-pub(crate) fn find_owners(root: &Path, wanted: &HashMap<u32, u32>, budget: Duration) -> (HashMap<u32, Owner>, usize) {
+pub fn find_owners(root: &Path, wanted: &HashMap<u32, u32>, budget: Duration) -> (HashMap<u32, Owner>, usize) {
     let start = Instant::now();
     let mut found: HashMap<u32, (i32, i32)> = HashMap::new(); // inode -> (pid, fd)
     let pids: Vec<i32> = match std::fs::read_dir(root) {

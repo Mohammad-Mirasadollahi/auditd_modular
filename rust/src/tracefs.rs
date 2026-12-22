@@ -1,4 +1,4 @@
-//! tracefs without eBPF: probes of a group of one's own (uprobe_events or kprobe_events), an ftrace instance (its buffer
+//! tracefs without eBPF: probes of a group of one's own (uprobe_events, kprobe_events, dynamic_events), an ftrace instance (its buffer
 //! holds only these probes, and the system's main trace buffer is left alone), and its trace_pipe.
 //! Sources: https://docs.kernel.org/trace/uprobetracer.html, https://docs.kernel.org/trace/kprobetrace.html,
 //! https://docs.kernel.org/trace/ftrace.html ("instances", "buffer_percent").
@@ -11,7 +11,7 @@ const BUFFER_KB: u32 = 256;
 
 pub struct Tracefs {
     root: PathBuf,
-    /// "uprobe_events" or "kprobe_events"
+    /// "uprobe_events", "kprobe_events", or "dynamic_events" (every kind, also probes on tracepoints)
     file: &'static str,
     group: &'static str,
     instance: &'static str,
@@ -85,6 +85,22 @@ impl Tracefs {
         parse_counts(&h)
     }
 
+    /// Sums in the kernel, kept until clear_hist(): `spec` is a hist trigger without "hist:" ("keys=..:vals=..:size=N if ..").
+    /// An event can have several.
+    pub fn hist(&self, event: &str, spec: &str) -> io::Result<()> {
+        trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}", spec))
+    }
+
+    /// The tables of all sums of an event, as text.
+    pub fn read_hist(&self, event: &str) -> io::Result<String> {
+        std::fs::read_to_string(self.inst().join("events").join(self.group).join(event).join("hist"))
+    }
+
+    pub fn clear_hist(&self, event: &str, spec: &str) -> io::Result<()> {
+        let (table, cond) = spec.split_once(" if ").map_or((spec, String::new()), |(t, c)| (t, format!(" if {}", c)));
+        trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}:clear{}", table, cond))
+    }
+
     /// The instance's trace_pipe, non-blocking.
     pub fn pipe(&self) -> io::Result<i32> {
         let p = std::ffi::CString::new(self.inst().join("trace_pipe").as_os_str().as_encoded_bytes()).unwrap();
@@ -112,8 +128,8 @@ impl Tracefs {
             let _ = std::fs::write(inst.join("events").join(self.group).join("enable"), "0");
             // a histogram holds its probe
             for e in std::fs::read_dir(inst.join("events").join(self.group)).into_iter().flatten().flatten() {
-                if std::fs::read_to_string(e.path().join("trigger")).map_or(false, |x| x.lines().any(|l| l.starts_with("hist:"))) {
-                    let _ = trigger(&e.path(), "!hist:keys=common_pid:size=4096");
+                for l in std::fs::read_to_string(e.path().join("trigger")).unwrap_or_default().lines().filter(|l| l.starts_with("hist:")) {
+                    let _ = trigger(&e.path(), &format!("!{}", l.trim_end_matches(" [active]").trim_end_matches(" [paused]")));
                 }
             }
         }

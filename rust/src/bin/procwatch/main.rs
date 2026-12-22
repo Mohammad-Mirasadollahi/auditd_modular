@@ -56,7 +56,6 @@ mod hostwatch;
 mod memopen;
 mod output;
 mod proc_info;
-mod sockowner;
 mod stdio;
 
 use std::time::Instant;

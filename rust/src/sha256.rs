@@ -1,5 +1,6 @@
 //! SHA-256 (FIPS 180-4, https://csrc.nist.gov/pubs/fips/180-4/upd1/final), for the fingerprint of the config file in
-//! the start and reload records: the same value as `sha256sum FILE`. Small files only (no streaming).
+//! the start and reload records: the same value as `sha256sum FILE`; and for program
+//! files (flowwatch).
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -14,13 +15,42 @@ const K: [u32; 64] = [
 
 /// The SHA-256 of `data` as 64 lowercase hex digits.
 pub fn sha256_hex(data: &[u8]) -> String {
+    sha256_reader(data).unwrap_or_default() // reading memory does not fail
+}
+
+/// The SHA-256 of all that `r` gives, a part at a time.
+pub fn sha256_reader(mut r: impl std::io::Read) -> std::io::Result<String> {
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut msg = data.to_vec();
+    let mut buf = vec![0u8; 65536];
+    let (mut n, mut total) = (0, 0u64);
+    loop {
+        let got = match r.read(&mut buf[n..]) {
+            Ok(g) => g,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        n += got;
+        total += got as u64;
+        if got == 0 {
+            break;
+        }
+        if n == buf.len() {
+            blocks(&mut h, &buf);
+            n = 0;
+        }
+    }
+    let mut msg = buf[..n].to_vec();
     msg.push(0x80);
     while msg.len() % 64 != 56 {
         msg.push(0);
     }
-    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    msg.extend_from_slice(&total.wrapping_mul(8).to_be_bytes());
+    blocks(&mut h, &msg);
+    Ok(h.iter().map(|x| format!("{:08x}", x)).collect())
+}
+
+/// Whole blocks of 64 bytes.
+fn blocks(h: &mut [u32; 8], msg: &[u8]) {
     for block in msg.chunks_exact(64) {
         let mut w = [0u32; 64];
         for (i, c) in block.chunks_exact(4).enumerate() {
@@ -31,7 +61,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
             w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
@@ -52,7 +82,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
             *x = x.wrapping_add(y);
         }
     }
-    h.iter().map(|x| format!("{:08x}", x)).collect()
 }
 
 #[cfg(test)]
@@ -71,5 +100,23 @@ mod tests {
         assert_eq!(sha256_hex(&[b'a'; 56]), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
         assert_eq!(sha256_hex(&[b'a'; 64]), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
         assert_eq!(sha256_hex(&[b'a'; 1_000]), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    #[test]
+    fn in_parts() {
+        // longer than the buffer, and read in odd pieces
+        struct Odd<'a>(&'a [u8]);
+        impl std::io::Read for Odd<'_> {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = b.len().min(self.0.len()).min(977);
+                b[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let a = vec![b'a'; 1_000_000]; // the third example of FIPS 180-2, B.3
+        let want = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+        assert_eq!(super::sha256_reader(Odd(&a)).unwrap(), want);
+        assert_eq!(super::sha256_hex(&a), want);
     }
 }
