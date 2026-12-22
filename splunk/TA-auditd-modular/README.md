@@ -58,7 +58,7 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | 133 | FirewallConfigChange | Change (Network_Changes) | `change` `network` | all |
 | 6, 115, 120, 121 | DriverLoad, MountChange, KernelModuleUnload, KernelImageLoad | Change (Endpoint_Changes) | `change` `endpoint` | all |
 | 132 | UserAuthentication | Authentication | `authentication` | every `USER_AUTH`, `USER_LOGIN` with `res=success` |
-| 150-155 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange | Alerts | `alert` | all |
+| 150-157 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange, SustainedCpuUse, SnapshotDelete | Alerts | `alert` | all |
 | 140-143 | IntegrityCheck, CapacityWarning, ProcessWatchStatus, EnricherStatus | Alerts | `alert` | level `ALERT` or `WARN` |
 
 Not in any data model, searchable as they are (by `auditd_event_id`, `EVENT.*` and the JSON fields; the common
@@ -151,8 +151,12 @@ made it), `dest` = host. A password login over SSH that succeeds gives two event
 with a key may give the second only. Field names and values: Splunk's
 [Authentication model](https://github.com/splunk/pytest-splunk-addon/blob/main/pytest_splunk_addon/data_models/Authentication.json).
 
-Alerts (150-155): `severity=high` (`medium` for 153, 154 and 155), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
+Alerts (150-157): `severity=high` (`medium` for 153 to 157), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
 command line of the process for an audit event.
+
+The discovery watcher also writes events of 10, 109, 114 and 125 (what no audit rule can see); they have the process fields and
+`amod_target_pid`, `amod_agent`, `amod_namespaces` or `amod_listen_port`. They have no `SYSCALL`, so a 125 of this kind is not in
+Endpoint (Ports).
 
 Alerts (140-143, `ALERT` and `WARN` only): `app=auditd-modular`, `severity` (`critical` for the integrity check's
 `ALERT`, `high` for other `ALERT`s, `medium` for `WARN`), `type` (`alarm`, `warning`), `signature` (the program and the
@@ -215,7 +219,7 @@ whether one of these changed, and update the add-on in the same change:
 | :--- | :--- |
 | An EventID added, removed or renumbered (`rust/tables.json`, [docs/event-ids.md](../../docs/event-ids.md)) | An event type in `default/eventtypes.conf` (and its tags), or the list of unmapped EventIDs under [Mapping](#mapping), with its reason |
 | A field of `EVENT` (`Process`, `Network`, `Burst`, `Discovery`, `Program`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
-| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `CPU_NETWORK`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`, `NAMESPACE_CLONE`, `MEMORY_ACCESS`, `AGENT_CONNECT`, `LISTEN_UNBOUND`) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
 | The log's path, rotation or first keys (`ID`, then `EVENT`) | `default/inputs.conf`, the index-time settings of `default/props.conf`, `default/transforms.conf` |
 
 Then run `python3 -I tests/splunk/check.py`: it fails when an EventID of `rust/tables.json` is neither in an event

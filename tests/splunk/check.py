@@ -338,7 +338,9 @@ WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular
             ('auditd-modular-procwatch KILLED', 'amod_signal'), ('auditd-modular-hostwatch ', 'amod_host_finding'),
             ('auditd-modular-hostwatch SOCKET_SHELL', 'amod_pid'), ('auditd-modular-hostwatch HIDDEN_PROCESS', 'amod_pid'),
             ('auditd-modular-hostwatch MEMORY_OPEN', 'amod_target_pid'), ('auditd-modular-enumwatch PROCESS_LIST', 'amod_list_how'),
-            ('auditd-modular-enumwatch HOST_', 'amod_enum_what'))
+            ('auditd-modular-enumwatch HOST_', 'amod_enum_what'), ('auditd-modular-hostwatch CPU_NETWORK', 'amod_pid'),
+            ('auditd-modular-enumwatch NAMESPACE_CLONE', 'amod_namespaces'), ('auditd-modular-enumwatch MEMORY_ACCESS', 'amod_target_pid'),
+            ('auditd-modular-enumwatch AGENT_CONNECT', 'amod_agent'), ('auditd-modular-enumwatch LISTEN_UNBOUND', 'amod_listen_port'))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
