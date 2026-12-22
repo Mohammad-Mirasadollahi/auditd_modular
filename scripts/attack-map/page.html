@@ -84,6 +84,10 @@ main { padding: 12px 24px 40px; }
 .cell.l4 { background: var(--c4); color: var(--c4ink); } .cell.l4 .id, .cell.l4 .nsub { color: inherit; opacity: .8; }
 .cell.plan { box-shadow: inset 4px 0 0 var(--plan); }
 .cell.siem:not(.l1):not(.l2):not(.l3):not(.l4) { border-style: dashed; border-color: var(--siem); }
+/* not for Linux: hatched and grey, with its platforms in place of a number */
+.cell.na { color: var(--muted); border-style: dotted;
+  background: repeating-linear-gradient(135deg, var(--soft) 0 5px, var(--bg) 5px 10px); }
+.cell .plat { margin-left: auto; font-size: 10.5px; text-align: right; }
 .cell.dim { opacity: .28; }
 .cell.sel { outline: 2px solid var(--focus); z-index: 2; }
 /* the technique and its sub-techniques: the bar is as tall as the column of sub-techniques */
@@ -119,6 +123,7 @@ table.dets { width: 100%; border-collapse: collapse; background: var(--panel); b
 .pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); } .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.inf { background: var(--warn-bg); color: var(--warn); }
+.pill.na { background: var(--soft); color: var(--ink); border: 1px dotted var(--muted); }
 .pill.plan { background: var(--plan-bg); color: var(--plan); }
 /* drawer */
 .scrim { position: fixed; inset: 0; background: rgba(10, 15, 25, .25); z-index: 20; display: none; }
@@ -181,11 +186,13 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-matrix" aria-selected="true">Matrix</button>
     <button role="tab" id="tab-dets" aria-selected="false">Detections</button>
+    <button role="tab" id="tab-na" aria-selected="false">Not Linux</button>
   </div>
   <input type="search" id="q" placeholder="Search: T1059, DET-091, sudo, cron…" aria-label="Search">
   <label class="tg" data-for="matrix"><input type="checkbox" id="subs" checked> Sub-techniques</label>
   <label class="tg" data-for="matrix"><input type="checkbox" id="only"> Only covered</label>
   <label class="tg" data-for="matrix"><input type="checkbox" id="plan" checked> Planned</label>
+  <label class="tg" data-for="matrix"><input type="checkbox" id="na" checked> Not Linux</label>
   <div class="links" id="links"></div>
 </div>
 <div class="legend" id="legend">
@@ -195,6 +202,7 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
   <span><i style="background:var(--c4)"></i>5 or more</span>
   <span><i style="background:var(--c0);border:1px dashed var(--siem)"></i>SIEM rule only</span>
   <span><i style="background:var(--c0);box-shadow:inset 4px 0 0 var(--plan)"></i>Planned (roadmap)</span>
+  <span><i style="background:repeating-linear-gradient(135deg,var(--soft) 0 3px,var(--bg) 3px 6px);border-style:dotted"></i>Not for Linux (Windows, macOS, cloud…): not a gap</span>
   <span>A parent counts the detections of its sub-techniques. Click a technique for its detections.</span>
 </div>
 <main>
@@ -203,6 +211,7 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
     <table class="dets"><thead><tr><th>ID</th><th>Detection</th><th>Techniques</th><th>Status</th></tr></thead>
     <tbody id="det-rows"></tbody></table>
   </section>
+  <section id="view-na" hidden></section>
 </main>
 <footer id="foot"></footer>
 <div class="scrim" id="scrim"></div>
@@ -245,6 +254,8 @@ const level = (n) => n === 0 ? 0 : n === 1 ? 1 : n === 2 ? 2 : n <= 4 ? 3 : 4;
 // header
 const covered = Object.keys(direct);
 const mapped = DATA.detections.filter((d) => d.maps.length).length;
+const naTech = Object.keys(T).filter((t) => T[t].na);
+const naGroup = Object.fromEntries(DATA.notLinux.map((g) => [g.key, g]));
 const linuxTech = Object.keys(T).filter((t) => T[t].platforms.includes("Linux"));
 const coveredParents = new Set(covered.map(parentOf));
 $("sub").textContent = "ATT&CK " + DATA.attack.version + " (Enterprise, Linux) · generated from the detection registry";
@@ -254,6 +265,7 @@ $("stats").innerHTML = [
   [DATA.detections.length, "detections (" + mapped + " mapped)"],
   [DATA.siem.length, "SIEM rules over telemetry"],
   [DATA.planned.length, "planned attacks"],
+  [naTech.length, "not for Linux (" + naTech.filter((t) => T[t].na === "windows").length + " Windows only)"],
 ].map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
 $("links").innerHTML = [
   [L.navigator, "Open in ATT&CK Navigator"], [L.registry, "Registry"], [L.coverage, "Table"], [L.repo, "GitHub"],
@@ -263,14 +275,25 @@ $("foot").innerHTML = 'MITRE ATT&amp;CK® data from <a href="' + esc(DATA.attack
   '<a href="https://attack.mitre.org/resources/legal-and-branding/terms-of-use/">terms of use</a>.';
 
 // matrix
-const state = {subs: true, only: false, plan: true, q: "", open: new Set(), sel: null};
+const state = {subs: true, only: false, plan: true, na: true, q: "", open: new Set(), sel: null};
 function matches(t) {
   const q = state.q;
   if (!q) return true;
   if (t.toLowerCase().includes(q) || T[t].name.toLowerCase().includes(q)) return true;
   return detsOf(t, false).some((d) => d.id.toLowerCase().includes(q) || d.name.toLowerCase().includes(q) || strip(d.key).toLowerCase().includes(q));
 }
+/** a technique outside Linux: no number, its platforms instead */
+function naCell(t, isSub) {
+  const subs = isSub ? [] : visibleSubs(t);
+  const cls = "cell na" + (state.sel === t ? " sel" : "") + (state.q && !matches(t) && !subs.some(matches) ? " dim" : "");
+  const p = T[t].platforms, all = p.join(", ");
+  const plat = T[t].na === "pre" ? "Pre-intrusion" : p.length === 1 ? p[0] + " only" : p.length === 2 ? p.join(", ") : naGroup[T[t].na].key === "containers" ? "Containers, cloud" : "Cloud, SaaS";
+  return `<button class="${cls}" data-t="${t}" title="${esc(`${t} ${T[t].name}: not for Linux (${all})`)}">${esc(T[t].name)}<span class="foot">` +
+    `<span class="id">${t}</span>` + (subs.length ? `<span class="nsub">· ${subs.length} sub</span>` : "") +
+    `<span class="plat">${esc(plat)}</span></span></button>`;
+}
 function cellHtml(t, isSub) {
+  if (T[t].na) return naCell(t, isSub);
   const withSubs = !isSub;
   const n = detsOf(t, withSubs).length;
   const plan = state.plan && anyOf(planBy, t, withSubs);
@@ -287,7 +310,7 @@ function cellHtml(t, isSub) {
     `<span class="id">${t}</span>` + (subs.length ? `<span class="nsub">· ${subs.length} sub</span>` : "") +
     (n ? `<span class="n" title="${n} detection${n === 1 ? "" : "s"}">${n}</span>` : "") + "</span></button>";
 }
-const visibleSubs = (t) => (subsOf[t] || []).filter((s) => T[s].platforms.includes("Linux") || direct[s] || siemBy[s] || planBy[s]);
+const visibleSubs = (t) => (subsOf[t] || []).filter((s) => state.na || !T[s].na);
 /** a technique: its cell, the bar, and (when open) its sub-techniques in a column to the right */
 function techRow(t) {
   const subs = visibleSubs(t);
@@ -357,20 +380,21 @@ function setOpen(t, open) {
     }
   }
 }
-const parents = () => Object.keys(T).filter((t) => !t.includes(".") && visibleSubs(t).length);
+const parents = () => Object.keys(T).filter((t) => !t.includes(".") && !T[t].na && visibleSubs(t).length);
 function drawMatrix() {
-  const cols = [];
+  const cols = [], naCols = []; // a tactic with nothing for Linux goes after the others
   for (const ta of DATA.attack.tactics) {
-    const ts = Object.keys(T).filter((t) => !t.includes(".") && T[t].tactics.includes(ta.short) &&
-      (T[t].platforms.includes("Linux") || anyOf(direct, t, true) || anyOf(planBy, t, true)));
-    if (!ts.length) continue;
-    ts.sort((a, b) => T[a].name.localeCompare(T[b].name));
+    const ts = Object.keys(T).filter((t) => !t.includes(".") && T[t].tactics.includes(ta.short) && (state.na || !T[t].na));
+    // the techniques of Linux first, then the others
+    ts.sort((a, b) => !!T[a].na - !!T[b].na || T[a].name.localeCompare(T[b].name));
+    const own = ts.filter((t) => !T[t].na).length;
     const cov = ts.filter((t) => detsOf(t, true).length).length;
     const shown = ts.filter((t) => !state.only || detsOf(t, true).length || (state.plan && anyOf(planBy, t, true)) || anyOf(siemBy, t, true));
-    cols.push(`<div class="col"><h2>${esc(ta.name)}<small>${cov} of ${ts.length} covered</small></h2>` +
+    if (!own && !shown.length) continue;
+    (own ? cols : naCols).push(`<div class="col"><h2>${esc(ta.name)}<small>${own ? `${cov} of ${own} covered` : "not on a Linux host"}</small></h2>` +
       `<div class="tlist">${shown.map(techRow).join("")}</div></div>`);
   }
-  $("matrix").innerHTML = cols.join("");
+  $("matrix").innerHTML = cols.concat(naCols).join("");
   watchWidth();
 }
 
@@ -382,6 +406,20 @@ function drawDets() {
     .map((d) => `<tr class="row" data-d="${d.id}"><td><code>${d.id}</code></td><td>${d.nameHtml}<div class="note">${d.key}</div></td>` +
       `<td>${d.maps.length ? d.maps.map((m) => chip(m.t, m.inferred)).join("") : '<span class="note">telemetry, no technique</span>'}</td>` +
       `<td>${statusPill(d.status)}</td></tr>`).join("");
+}
+// techniques outside Linux, by reason
+function drawNa() {
+  const q = state.q;
+  $("view-na").innerHTML = `<p class="note">These techniques are not for Linux, by the platforms on their ATT&amp;CK page, and have no detection here. They are not gaps in the coverage.</p>` +
+    DATA.notLinux.map((g) => {
+      const all = naTech.filter((t) => T[t].na === g.key);
+      const ts = all.filter((t) => !q || (t + " " + T[t].name + " " + T[t].platforms.join(" ")).toLowerCase().includes(q));
+      if (!ts.length) return "";
+      return `<h3>${esc(g.name)} (${q ? ts.length + " of " : ""}${all.length})</h3><p class="note">${esc(g.why)}</p>` +
+        `<table class="dets"><thead><tr><th>ID</th><th>Technique</th><th>Platforms in ATT&amp;CK</th></tr></thead><tbody>` +
+        ts.map((t) => `<tr class="row" data-t="${t}"><td><code>${t}</code></td><td>${t.includes(".") ? `<span class="note">${esc(T[parentOf(t)].name)}:</span> ` : ""}${esc(T[t].name)}</td>` +
+          `<td>${esc(T[t].platforms.join(", "))}</td></tr>`).join("") + "</tbody></table>";
+    }).join("");
 }
 const chip = (t, inf) => `<button class="chip${inf ? " inf" : ""}" data-t="${t}" title="${esc(T[t].name)}${inf ? " (inferred)" : ""}">${t}</button>`;
 function statusPill(s) {
@@ -411,6 +449,13 @@ function openTech(t, how) {
     (isSub ? ` · sub-technique of <button class="chip" data-t="${parentOf(t)}">${parentOf(t)} ${esc(T[parentOf(t)].name)}</button>` : "") +
     ` · ${tactics.map(esc).join(", ")} · <b>${all.length} detection${all.length === 1 ? "" : "s"}</b></div>`;
   let h = "";
+  if (T[t].na) {
+    const g = naGroup[T[t].na];
+    h = `<h4>Not for Linux</h4><div class="card"><div class="t"><span class="pill na">${esc(g.name)}</span></div>` +
+      `<dl><dt>Platforms</dt><dd>${esc(T[t].platforms.join(", "))}</dd><dt>Why</dt><dd>${esc(g.why)}</dd></dl></div>`;
+    showDrawer({kind: "t", id: t, label: t + " " + T[t].name}, head, h, how);
+    return;
+  }
   h += `<h4>Detections on ${t} (${own.length})</h4>`;
   h += own.length ? own.map((x) => detCard(x.d, x.m)).join("") : `<div class="empty">None directly on ${t}.</div>`;
   if (!isSub) {
@@ -523,25 +568,26 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (nav.back.length && ((e.key === "Backspace" && !typing) || (e.key === "ArrowLeft" && e.altKey))) { e.preventDefault(); goBack(); }
 });
-$("q").addEventListener("input", (e) => { state.q = e.target.value.trim().toLowerCase(); drawMatrix(); drawDets(); });
+$("q").addEventListener("input", (e) => { state.q = e.target.value.trim().toLowerCase(); drawMatrix(); drawDets(); drawNa(); });
 $("subs").onchange = (e) => { state.subs = e.target.checked; for (const t of parents()) setOpen(t, state.subs); };
 if (state.subs) for (const t of parents()) state.open.add(t);
 $("only").onchange = (e) => { state.only = e.target.checked; drawMatrix(); };
+$("na").onchange = (e) => { state.na = e.target.checked; drawMatrix(); };
 $("plan").onchange = (e) => { state.plan = e.target.checked; drawMatrix(); };
 function tab(which) {
   const m = which === "matrix";
-  $("tab-matrix").setAttribute("aria-selected", m); $("tab-dets").setAttribute("aria-selected", !m);
-  $("view-matrix").hidden = !m; $("view-dets").hidden = m; $("legend").hidden = !m;
+  for (const w of ["matrix", "dets", "na"]) { $("tab-" + w).setAttribute("aria-selected", w === which); $("view-" + w).hidden = w !== which; }
+  $("legend").hidden = !m;
   document.querySelectorAll('label.tg[data-for="matrix"]').forEach((x) => { x.hidden = !m; });
 }
 follow($("matrix"), hs()); follow(hs(), $("matrix"));
-$("tab-matrix").onclick = () => { tab("matrix"); syncWidth(); }; $("tab-dets").onclick = () => tab("dets");
+$("tab-matrix").onclick = () => { tab("matrix"); syncWidth(); }; $("tab-dets").onclick = () => tab("dets"); $("tab-na").onclick = () => tab("na");
 function fromHash() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (T[h]) openTech(h, "new"); else if (detById[h]) openDet(h, "new");
 }
 window.addEventListener("hashchange", fromHash);
-drawMatrix(); drawDets(); fromHash();
+drawMatrix(); drawDets(); drawNa(); fromHash();
 </script>
 </body>
 </html>

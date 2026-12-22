@@ -287,6 +287,44 @@ def parse_roadmap(att):
     return planned
 
 
+# ---------- techniques outside Linux ----------
+
+# Why a technique has no place on a Linux host, from the platforms ATT&CK gives it. The
+# cloud and container ones can still leave a trace on one: those with a detection are not marked (build).
+NOT_LINUX = [
+    {"key": "windows", "name": "Windows only",
+     "why": "ATT&CK defines the technique for Windows alone (its components, or the way it is done there), so there is "
+            "nothing for a detection on a Linux host to see."},
+    {"key": "other", "name": "Other systems and devices",
+     "why": "ATT&CK lists only other systems (macOS, ESXi, network devices, Windows): the technique does not take "
+            "place on a Linux host, so there is nothing for a detection to see there."},
+    {"key": "pre", "name": "Before the intrusion",
+     "why": "ATT&CK platform PRE: the attacker prepares outside the victim's systems, before there is anything on the "
+            "host to record."},
+    {"key": "cloud", "name": "Cloud, SaaS, identity and Office",
+     "why": "ATT&CK does not list Linux: the technique takes place in a cloud, SaaS, identity or Office service, whose "
+            "own logs show it. A Linux host sees at most a client that talks to the service."},
+    {"key": "containers", "name": "Containers",
+     "why": "ATT&CK lists the container platform, not Linux: the technique takes place in the container engine or "
+            "orchestrator, whose own logs show it. A Linux host that runs containers can see part of it."},
+]
+CLOUD = {"IaaS", "SaaS", "Identity Provider", "Office Suite"}
+
+
+def not_linux(platforms):
+    """The NOT_LINUX group of a technique, None for a Linux one."""
+    p = set(platforms)
+    if "Linux" in p or not p:
+        return None
+    if "Containers" in p:
+        return "containers"
+    if p & CLOUD:
+        return "cloud"
+    if "PRE" in p:
+        return "pre"
+    return "windows" if p == {"Windows"} else "other"
+
+
 # ---------- outputs ----------
 
 def build(att):
@@ -299,19 +337,16 @@ def build(att):
         used.update(s["t"])
     for p in planned:
         used.update(p["t"])
-    # the Linux matrix, plus every technique the project names (some are not tagged Linux)
+    # every technique; "na" marks one outside Linux, unless the project names it or one of its sub-techniques
+    used |= {t.split(".")[0] for t in used}
     tech = {}
     for tid, t in att["techniques"].items():
-        if "Linux" in t["platforms"] or tid in used or tid.split(".")[0] in used:
-            tech[tid] = t
-    for tid in list(used):
-        parent = tid.split(".")[0]
-        if parent not in tech and parent in att["techniques"]:
-            tech[parent] = att["techniques"][parent]
+        group = None if tid in used else not_linux(t["platforms"])
+        tech[tid] = dict(t, na=group) if group else t
     data = {
         "attack": {"version": att["version"], "source": att["source"], "tactics": att["tactics"],
                    "techniques": tech},
-        "detections": dets, "siem": siem, "planned": planned,
+        "detections": dets, "siem": siem, "planned": planned, "notLinux": NOT_LINUX,
         "links": {"registry": BLOB + REGISTRY, "roadmap": BLOB + ROADMAP, "blob": BLOB, "repo": GITHUB,
                   "navigator": NAVIGATOR + LAYER_RAW, "layer": BLOB + OUT_LAYER, "coverage": BLOB + OUT_MD},
     }
@@ -439,6 +474,23 @@ def render_md(data):
         for p in data["planned"]:
             lines.append("| %d | %s | %s |" % (p["priority"], html.unescape(re.sub("<[^>]+>", "", p["attack"])),
                                                 ", ".join("[%s](%s)" % (t, url_of(t)) for t in p["t"])))
+        lines.append("")
+    na = [t for t in sorted(tech) if tech[t].get("na")]
+    lines += ["## Not Linux", "",
+              "%d of the %d techniques and sub-techniques of ATT&CK Enterprise are not for Linux (the platforms on their "
+              "ATT&CK page)" % (len(na), len(tech)),
+              "and have no detection here. They are not gaps in the coverage.", ""]
+    for g in NOT_LINUX:
+        rows = [t for t in na if tech[t]["na"] == g["key"]]
+        if not rows:
+            continue
+        lines += ["### %s (%d)" % (g["name"], len(rows)), "", g["why"], "",
+                  "| Technique | Platforms |", "| :--- | :--- |"]
+        for t in rows:
+            name = tech[t]["name"]
+            if "." in t:
+                name = "%s: %s" % (tech[t.split(".")[0]]["name"], name)
+            lines.append("| [%s](%s) %s | %s |" % (t, url_of(t), name, ", ".join(tech[t]["platforms"])))
         lines.append("")
     return "\n".join(lines)
 

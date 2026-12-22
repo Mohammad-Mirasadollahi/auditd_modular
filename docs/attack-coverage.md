@@ -260,3 +260,385 @@ Behaviors the registry leaves to SIEM rules (no extra audit rule).
 | unshare -r / --map-root-user followed by a root process | [T1068](https://attack.mitre.org/techniques/T1068/) |
 | interpreters (python, perl...) or shells with -c followed by sudo/su/pkexec | [T1548.001](https://attack.mitre.org/techniques/T1548/001/) |
 | wildcard injection (tar --checkpoint-action, rsync -e) | [T1068](https://attack.mitre.org/techniques/T1068/) |
+
+## Not Linux
+
+342 of the 706 techniques and sub-techniques of ATT&CK Enterprise are not for Linux (the platforms on their ATT&CK page)
+and have no detection here. They are not gaps in the coverage.
+
+### Windows only (130)
+
+ATT&CK defines the technique for Windows alone (its components, or the way it is done there), so there is nothing for a detection on a Linux host to see.
+
+| Technique | Platforms |
+| :--- | :--- |
+| [T1003.001](https://attack.mitre.org/techniques/T1003/001/) OS Credential Dumping: LSASS Memory | Windows |
+| [T1003.002](https://attack.mitre.org/techniques/T1003/002/) OS Credential Dumping: Security Account Manager | Windows |
+| [T1003.003](https://attack.mitre.org/techniques/T1003/003/) OS Credential Dumping: NTDS | Windows |
+| [T1003.004](https://attack.mitre.org/techniques/T1003/004/) OS Credential Dumping: LSA Secrets | Windows |
+| [T1003.006](https://attack.mitre.org/techniques/T1003/006/) OS Credential Dumping: DCSync | Windows |
+| [T1012](https://attack.mitre.org/techniques/T1012/) Query Registry | Windows |
+| [T1021.001](https://attack.mitre.org/techniques/T1021/001/) Remote Services: Remote Desktop Protocol | Windows |
+| [T1021.002](https://attack.mitre.org/techniques/T1021/002/) Remote Services: SMB/Windows Admin Shares | Windows |
+| [T1021.003](https://attack.mitre.org/techniques/T1021/003/) Remote Services: Distributed Component Object Model | Windows |
+| [T1021.006](https://attack.mitre.org/techniques/T1021/006/) Remote Services: Windows Remote Management | Windows |
+| [T1027.007](https://attack.mitre.org/techniques/T1027/007/) Obfuscated Files or Information: Dynamic API Resolution | Windows |
+| [T1027.012](https://attack.mitre.org/techniques/T1027/012/) Obfuscated Files or Information: LNK Icon Smuggling | Windows |
+| [T1036.007](https://attack.mitre.org/techniques/T1036/007/) Masquerading: Double File Extension | Windows |
+| [T1037.001](https://attack.mitre.org/techniques/T1037/001/) Boot or Logon Initialization Scripts: Logon Script (Windows) | Windows |
+| [T1037.003](https://attack.mitre.org/techniques/T1037/003/) Boot or Logon Initialization Scripts: Network Logon Script | Windows |
+| [T1047](https://attack.mitre.org/techniques/T1047/) Windows Management Instrumentation | Windows |
+| [T1053.005](https://attack.mitre.org/techniques/T1053/005/) Scheduled Task/Job: Scheduled Task | Windows |
+| [T1055.001](https://attack.mitre.org/techniques/T1055/001/) Process Injection: Dynamic-link Library Injection | Windows |
+| [T1055.002](https://attack.mitre.org/techniques/T1055/002/) Process Injection: Portable Executable Injection | Windows |
+| [T1055.003](https://attack.mitre.org/techniques/T1055/003/) Process Injection: Thread Execution Hijacking | Windows |
+| [T1055.004](https://attack.mitre.org/techniques/T1055/004/) Process Injection: Asynchronous Procedure Call | Windows |
+| [T1055.005](https://attack.mitre.org/techniques/T1055/005/) Process Injection: Thread Local Storage | Windows |
+| [T1055.011](https://attack.mitre.org/techniques/T1055/011/) Process Injection: Extra Window Memory Injection | Windows |
+| [T1055.012](https://attack.mitre.org/techniques/T1055/012/) Process Injection: Process Hollowing | Windows |
+| [T1055.013](https://attack.mitre.org/techniques/T1055/013/) Process Injection: Process Doppelgänging | Windows |
+| [T1055.015](https://attack.mitre.org/techniques/T1055/015/) Process Injection: ListPlanting | Windows |
+| [T1059.003](https://attack.mitre.org/techniques/T1059/003/) Command and Scripting Interpreter: Windows Command Shell | Windows |
+| [T1059.010](https://attack.mitre.org/techniques/T1059/010/) Command and Scripting Interpreter: AutoHotKey & AutoIT | Windows |
+| [T1070.005](https://attack.mitre.org/techniques/T1070/005/) Indicator Removal: Network Share Connection Removal | Windows |
+| [T1091](https://attack.mitre.org/techniques/T1091/) Replication Through Removable Media | Windows |
+| [T1112](https://attack.mitre.org/techniques/T1112/) Modify Registry | Windows |
+| [T1114.001](https://attack.mitre.org/techniques/T1114/001/) Email Collection: Local Email Collection | Windows |
+| [T1127](https://attack.mitre.org/techniques/T1127/) Trusted Developer Utilities Proxy Execution | Windows |
+| [T1127.001](https://attack.mitre.org/techniques/T1127/001/) Trusted Developer Utilities Proxy Execution: MSBuild | Windows |
+| [T1127.002](https://attack.mitre.org/techniques/T1127/002/) Trusted Developer Utilities Proxy Execution: ClickOnce | Windows |
+| [T1127.003](https://attack.mitre.org/techniques/T1127/003/) Trusted Developer Utilities Proxy Execution: JamPlus | Windows |
+| [T1134](https://attack.mitre.org/techniques/T1134/) Access Token Manipulation | Windows |
+| [T1134.001](https://attack.mitre.org/techniques/T1134/001/) Access Token Manipulation: Token Impersonation/Theft | Windows |
+| [T1134.002](https://attack.mitre.org/techniques/T1134/002/) Access Token Manipulation: Create Process with Token | Windows |
+| [T1134.003](https://attack.mitre.org/techniques/T1134/003/) Access Token Manipulation: Make and Impersonate Token | Windows |
+| [T1134.004](https://attack.mitre.org/techniques/T1134/004/) Access Token Manipulation: Parent PID Spoofing | Windows |
+| [T1134.005](https://attack.mitre.org/techniques/T1134/005/) Access Token Manipulation: SID-History Injection | Windows |
+| [T1185](https://attack.mitre.org/techniques/T1185/) Browser Session Hijacking | Windows |
+| [T1187](https://attack.mitre.org/techniques/T1187/) Forced Authentication | Windows |
+| [T1197](https://attack.mitre.org/techniques/T1197/) BITS Jobs | Windows |
+| [T1202](https://attack.mitre.org/techniques/T1202/) Indirect Command Execution | Windows |
+| [T1207](https://attack.mitre.org/techniques/T1207/) Rogue Domain Controller | Windows |
+| [T1216](https://attack.mitre.org/techniques/T1216/) System Script Proxy Execution | Windows |
+| [T1216.001](https://attack.mitre.org/techniques/T1216/001/) System Script Proxy Execution: PubPrn | Windows |
+| [T1216.002](https://attack.mitre.org/techniques/T1216/002/) System Script Proxy Execution: SyncAppvPublishingServer | Windows |
+| [T1218.001](https://attack.mitre.org/techniques/T1218/001/) System Binary Proxy Execution: Compiled HTML File | Windows |
+| [T1218.002](https://attack.mitre.org/techniques/T1218/002/) System Binary Proxy Execution: Control Panel | Windows |
+| [T1218.003](https://attack.mitre.org/techniques/T1218/003/) System Binary Proxy Execution: CMSTP | Windows |
+| [T1218.004](https://attack.mitre.org/techniques/T1218/004/) System Binary Proxy Execution: InstallUtil | Windows |
+| [T1218.005](https://attack.mitre.org/techniques/T1218/005/) System Binary Proxy Execution: Mshta | Windows |
+| [T1218.007](https://attack.mitre.org/techniques/T1218/007/) System Binary Proxy Execution: Msiexec | Windows |
+| [T1218.008](https://attack.mitre.org/techniques/T1218/008/) System Binary Proxy Execution: Odbcconf | Windows |
+| [T1218.009](https://attack.mitre.org/techniques/T1218/009/) System Binary Proxy Execution: Regsvcs/Regasm | Windows |
+| [T1218.010](https://attack.mitre.org/techniques/T1218/010/) System Binary Proxy Execution: Regsvr32 | Windows |
+| [T1218.011](https://attack.mitre.org/techniques/T1218/011/) System Binary Proxy Execution: Rundll32 | Windows |
+| [T1218.012](https://attack.mitre.org/techniques/T1218/012/) System Binary Proxy Execution: Verclsid | Windows |
+| [T1218.013](https://attack.mitre.org/techniques/T1218/013/) System Binary Proxy Execution: Mavinject | Windows |
+| [T1218.014](https://attack.mitre.org/techniques/T1218/014/) System Binary Proxy Execution: MMC | Windows |
+| [T1220](https://attack.mitre.org/techniques/T1220/) XSL Script Processing | Windows |
+| [T1221](https://attack.mitre.org/techniques/T1221/) Template Injection | Windows |
+| [T1222.001](https://attack.mitre.org/techniques/T1222/001/) File and Directory Permissions Modification: Windows Permissions | Windows |
+| [T1482](https://attack.mitre.org/techniques/T1482/) Domain Trust Discovery | Windows |
+| [T1484.001](https://attack.mitre.org/techniques/T1484/001/) Domain or Tenant Policy Modification: Group Policy Modification | Windows |
+| [T1505.004](https://attack.mitre.org/techniques/T1505/004/) Server Software Component: IIS Components | Windows |
+| [T1505.005](https://attack.mitre.org/techniques/T1505/005/) Server Software Component: Terminal Services DLL | Windows |
+| [T1543.003](https://attack.mitre.org/techniques/T1543/003/) Create or Modify System Process: Windows Service | Windows |
+| [T1546.001](https://attack.mitre.org/techniques/T1546/001/) Event Triggered Execution: Change Default File Association | Windows |
+| [T1546.002](https://attack.mitre.org/techniques/T1546/002/) Event Triggered Execution: Screensaver | Windows |
+| [T1546.003](https://attack.mitre.org/techniques/T1546/003/) Event Triggered Execution: Windows Management Instrumentation Event Subscription | Windows |
+| [T1546.007](https://attack.mitre.org/techniques/T1546/007/) Event Triggered Execution: Netsh Helper DLL | Windows |
+| [T1546.008](https://attack.mitre.org/techniques/T1546/008/) Event Triggered Execution: Accessibility Features | Windows |
+| [T1546.009](https://attack.mitre.org/techniques/T1546/009/) Event Triggered Execution: AppCert DLLs | Windows |
+| [T1546.010](https://attack.mitre.org/techniques/T1546/010/) Event Triggered Execution: AppInit DLLs | Windows |
+| [T1546.011](https://attack.mitre.org/techniques/T1546/011/) Event Triggered Execution: Application Shimming | Windows |
+| [T1546.012](https://attack.mitre.org/techniques/T1546/012/) Event Triggered Execution: Image File Execution Options Injection | Windows |
+| [T1546.013](https://attack.mitre.org/techniques/T1546/013/) Event Triggered Execution: PowerShell Profile | Windows |
+| [T1546.015](https://attack.mitre.org/techniques/T1546/015/) Event Triggered Execution: Component Object Model Hijacking | Windows |
+| [T1547.001](https://attack.mitre.org/techniques/T1547/001/) Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder | Windows |
+| [T1547.002](https://attack.mitre.org/techniques/T1547/002/) Boot or Logon Autostart Execution: Authentication Package | Windows |
+| [T1547.003](https://attack.mitre.org/techniques/T1547/003/) Boot or Logon Autostart Execution: Time Providers | Windows |
+| [T1547.004](https://attack.mitre.org/techniques/T1547/004/) Boot or Logon Autostart Execution: Winlogon Helper DLL | Windows |
+| [T1547.005](https://attack.mitre.org/techniques/T1547/005/) Boot or Logon Autostart Execution: Security Support Provider | Windows |
+| [T1547.008](https://attack.mitre.org/techniques/T1547/008/) Boot or Logon Autostart Execution: LSASS Driver | Windows |
+| [T1547.009](https://attack.mitre.org/techniques/T1547/009/) Boot or Logon Autostart Execution: Shortcut Modification | Windows |
+| [T1547.010](https://attack.mitre.org/techniques/T1547/010/) Boot or Logon Autostart Execution: Port Monitors | Windows |
+| [T1547.012](https://attack.mitre.org/techniques/T1547/012/) Boot or Logon Autostart Execution: Print Processors | Windows |
+| [T1547.014](https://attack.mitre.org/techniques/T1547/014/) Boot or Logon Autostart Execution: Active Setup | Windows |
+| [T1548.002](https://attack.mitre.org/techniques/T1548/002/) Abuse Elevation Control Mechanism: Bypass User Account Control | Windows |
+| [T1550.002](https://attack.mitre.org/techniques/T1550/002/) Use Alternate Authentication Material: Pass the Hash | Windows |
+| [T1550.003](https://attack.mitre.org/techniques/T1550/003/) Use Alternate Authentication Material: Pass the Ticket | Windows |
+| [T1552.002](https://attack.mitre.org/techniques/T1552/002/) Unsecured Credentials: Credentials in Registry | Windows |
+| [T1552.006](https://attack.mitre.org/techniques/T1552/006/) Unsecured Credentials: Group Policy Preferences | Windows |
+| [T1553.003](https://attack.mitre.org/techniques/T1553/003/) Subvert Trust Controls: SIP and Trust Provider Hijacking | Windows |
+| [T1553.005](https://attack.mitre.org/techniques/T1553/005/) Subvert Trust Controls: Mark-of-the-Web Bypass | Windows |
+| [T1555.004](https://attack.mitre.org/techniques/T1555/004/) Credentials from Password Stores: Windows Credential Manager | Windows |
+| [T1556.001](https://attack.mitre.org/techniques/T1556/001/) Modify Authentication Process: Domain Controller Authentication | Windows |
+| [T1556.002](https://attack.mitre.org/techniques/T1556/002/) Modify Authentication Process: Password Filter DLL | Windows |
+| [T1556.005](https://attack.mitre.org/techniques/T1556/005/) Modify Authentication Process: Reversible Encryption | Windows |
+| [T1556.008](https://attack.mitre.org/techniques/T1556/008/) Modify Authentication Process: Network Provider DLL | Windows |
+| [T1557.001](https://attack.mitre.org/techniques/T1557/001/) Adversary-in-the-Middle: Name Resolution Poisoning and SMB Relay | Windows |
+| [T1558.001](https://attack.mitre.org/techniques/T1558/001/) Steal or Forge Kerberos Tickets: Golden Ticket | Windows |
+| [T1558.002](https://attack.mitre.org/techniques/T1558/002/) Steal or Forge Kerberos Tickets: Silver Ticket | Windows |
+| [T1558.003](https://attack.mitre.org/techniques/T1558/003/) Steal or Forge Kerberos Tickets: Kerberoasting | Windows |
+| [T1558.004](https://attack.mitre.org/techniques/T1558/004/) Steal or Forge Kerberos Tickets: AS-REP Roasting | Windows |
+| [T1559.001](https://attack.mitre.org/techniques/T1559/001/) Inter-Process Communication: Component Object Model | Windows |
+| [T1559.002](https://attack.mitre.org/techniques/T1559/002/) Inter-Process Communication: Dynamic Data Exchange | Windows |
+| [T1563.002](https://attack.mitre.org/techniques/T1563/002/) Remote Service Session Hijacking: RDP Hijacking | Windows |
+| [T1564.004](https://attack.mitre.org/techniques/T1564/004/) Hide Artifacts: NTFS File Attributes | Windows |
+| [T1564.010](https://attack.mitre.org/techniques/T1564/010/) Hide Artifacts: Process Argument Spoofing | Windows |
+| [T1569.002](https://attack.mitre.org/techniques/T1569/002/) System Services: Service Execution | Windows |
+| [T1574.001](https://attack.mitre.org/techniques/T1574/001/) Hijack Execution Flow: DLL | Windows |
+| [T1574.005](https://attack.mitre.org/techniques/T1574/005/) Hijack Execution Flow: Executable Installer File Permissions Weakness | Windows |
+| [T1574.008](https://attack.mitre.org/techniques/T1574/008/) Hijack Execution Flow: Path Interception by Search Order Hijacking | Windows |
+| [T1574.009](https://attack.mitre.org/techniques/T1574/009/) Hijack Execution Flow: Path Interception by Unquoted Path | Windows |
+| [T1574.010](https://attack.mitre.org/techniques/T1574/010/) Hijack Execution Flow: Services File Permissions Weakness | Windows |
+| [T1574.011](https://attack.mitre.org/techniques/T1574/011/) Hijack Execution Flow: Services Registry Permissions Weakness | Windows |
+| [T1574.012](https://attack.mitre.org/techniques/T1574/012/) Hijack Execution Flow: COR_PROFILER | Windows |
+| [T1574.013](https://attack.mitre.org/techniques/T1574/013/) Hijack Execution Flow: KernelCallbackTable | Windows |
+| [T1574.014](https://attack.mitre.org/techniques/T1574/014/) Hijack Execution Flow: AppDomainManager | Windows |
+| [T1615](https://attack.mitre.org/techniques/T1615/) Group Policy Discovery | Windows |
+| [T1679](https://attack.mitre.org/techniques/T1679/) Selective Exclusion | Windows |
+| [T1685.001](https://attack.mitre.org/techniques/T1685/001/) Disable or Modify Tools: Disable or Modify Windows Event Log | Windows |
+| [T1685.005](https://attack.mitre.org/techniques/T1685/005/) Disable or Modify Tools: Clear Windows Event Logs | Windows |
+| [T1686.003](https://attack.mitre.org/techniques/T1686/003/) Disable or Modify System Firewall: Windows Host Firewall | Windows |
+| [T1688](https://attack.mitre.org/techniques/T1688/) Safe Mode Boot | Windows |
+
+### Other systems and devices (43)
+
+ATT&CK lists only other systems (macOS, ESXi, network devices, Windows): the technique does not take place on a Linux host, so there is nothing for a detection to see there.
+
+| Technique | Platforms |
+| :--- | :--- |
+| [T1006](https://attack.mitre.org/techniques/T1006/) Direct Volume Access | Network Devices, Windows |
+| [T1036.001](https://attack.mitre.org/techniques/T1036/001/) Masquerading: Invalid Code Signature | Windows, macOS |
+| [T1037.002](https://attack.mitre.org/techniques/T1037/002/) Boot or Logon Initialization Scripts: Login Hook | macOS |
+| [T1037.005](https://attack.mitre.org/techniques/T1037/005/) Boot or Logon Initialization Scripts: Startup Items | macOS |
+| [T1059.002](https://attack.mitre.org/techniques/T1059/002/) Command and Scripting Interpreter: AppleScript | macOS |
+| [T1059.008](https://attack.mitre.org/techniques/T1059/008/) Command and Scripting Interpreter: Network Device CLI | Network Devices |
+| [T1059.012](https://attack.mitre.org/techniques/T1059/012/) Command and Scripting Interpreter: Hypervisor CLI | ESXi |
+| [T1505.006](https://attack.mitre.org/techniques/T1505/006/) Server Software Component: vSphere Installation Bundles | ESXi |
+| [T1542.001](https://attack.mitre.org/techniques/T1542/001/) Pre-OS Boot: System Firmware | Network Devices, Windows |
+| [T1542.004](https://attack.mitre.org/techniques/T1542/004/) Pre-OS Boot: ROMMONkit | Network Devices |
+| [T1542.005](https://attack.mitre.org/techniques/T1542/005/) Pre-OS Boot: TFTP Boot | Network Devices |
+| [T1543.001](https://attack.mitre.org/techniques/T1543/001/) Create or Modify System Process: Launch Agent | macOS |
+| [T1543.004](https://attack.mitre.org/techniques/T1543/004/) Create or Modify System Process: Launch Daemon | macOS |
+| [T1546.006](https://attack.mitre.org/techniques/T1546/006/) Event Triggered Execution: LC_LOAD_DYLIB Addition | macOS |
+| [T1546.014](https://attack.mitre.org/techniques/T1546/014/) Event Triggered Execution: Emond | macOS |
+| [T1547.007](https://attack.mitre.org/techniques/T1547/007/) Boot or Logon Autostart Execution: Re-opened Applications | macOS |
+| [T1547.015](https://attack.mitre.org/techniques/T1547/015/) Boot or Logon Autostart Execution: Login Items | macOS |
+| [T1548.004](https://attack.mitre.org/techniques/T1548/004/) Abuse Elevation Control Mechanism: Elevated Execution with Prompt | macOS |
+| [T1548.006](https://attack.mitre.org/techniques/T1548/006/) Abuse Elevation Control Mechanism: TCC Manipulation | macOS |
+| [T1553.001](https://attack.mitre.org/techniques/T1553/001/) Subvert Trust Controls: Gatekeeper Bypass | macOS |
+| [T1553.002](https://attack.mitre.org/techniques/T1553/002/) Subvert Trust Controls: Code Signing | Windows, macOS |
+| [T1553.006](https://attack.mitre.org/techniques/T1553/006/) Subvert Trust Controls: Code Signing Policy Modification | Windows, macOS |
+| [T1555.001](https://attack.mitre.org/techniques/T1555/001/) Credentials from Password Stores: Keychain | macOS |
+| [T1556.004](https://attack.mitre.org/techniques/T1556/004/) Modify Authentication Process: Network Device Authentication | Network Devices |
+| [T1557.004](https://attack.mitre.org/techniques/T1557/004/) Adversary-in-the-Middle: Evil Twin | Network Devices |
+| [T1559.003](https://attack.mitre.org/techniques/T1559/003/) Inter-Process Communication: XPC Services | macOS |
+| [T1564.009](https://attack.mitre.org/techniques/T1564/009/) Hide Artifacts: Resource Forking | macOS |
+| [T1569.001](https://attack.mitre.org/techniques/T1569/001/) System Services: Launchctl | macOS |
+| [T1574.004](https://attack.mitre.org/techniques/T1574/004/) Hijack Execution Flow: Dylib Hijacking | macOS |
+| [T1599](https://attack.mitre.org/techniques/T1599/) Network Boundary Bridging | Network Devices |
+| [T1599.001](https://attack.mitre.org/techniques/T1599/001/) Network Boundary Bridging: Network Address Translation Traversal | Network Devices |
+| [T1600](https://attack.mitre.org/techniques/T1600/) Weaken Encryption | Network Devices |
+| [T1600.001](https://attack.mitre.org/techniques/T1600/001/) Weaken Encryption: Reduce Key Space | Network Devices |
+| [T1600.002](https://attack.mitre.org/techniques/T1600/002/) Weaken Encryption: Disable Crypto Hardware | Network Devices |
+| [T1601](https://attack.mitre.org/techniques/T1601/) Modify System Image | Network Devices |
+| [T1601.001](https://attack.mitre.org/techniques/T1601/001/) Modify System Image: Patch System Image | Network Devices |
+| [T1601.002](https://attack.mitre.org/techniques/T1601/002/) Modify System Image: Downgrade System Image | Network Devices |
+| [T1602](https://attack.mitre.org/techniques/T1602/) Data from Configuration Repository | Network Devices |
+| [T1602.001](https://attack.mitre.org/techniques/T1602/001/) Data from Configuration Repository: SNMP (MIB Dump) | Network Devices |
+| [T1602.002](https://attack.mitre.org/techniques/T1602/002/) Data from Configuration Repository: Network Device Configuration Dump | Network Devices |
+| [T1647](https://attack.mitre.org/techniques/T1647/) Plist File Modification | macOS |
+| [T1675](https://attack.mitre.org/techniques/T1675/) ESXi Administration Command | ESXi |
+| [T1686.002](https://attack.mitre.org/techniques/T1686/002/) Disable or Modify System Firewall: Network Device Firewall | Network Devices |
+
+### Before the intrusion (97)
+
+ATT&CK platform PRE: the attacker prepares outside the victim's systems, before there is anything on the host to record.
+
+| Technique | Platforms |
+| :--- | :--- |
+| [T1583](https://attack.mitre.org/techniques/T1583/) Acquire Infrastructure | PRE |
+| [T1583.001](https://attack.mitre.org/techniques/T1583/001/) Acquire Infrastructure: Domains | PRE |
+| [T1583.002](https://attack.mitre.org/techniques/T1583/002/) Acquire Infrastructure: DNS Server | PRE |
+| [T1583.003](https://attack.mitre.org/techniques/T1583/003/) Acquire Infrastructure: Virtual Private Server | PRE |
+| [T1583.004](https://attack.mitre.org/techniques/T1583/004/) Acquire Infrastructure: Server | PRE |
+| [T1583.005](https://attack.mitre.org/techniques/T1583/005/) Acquire Infrastructure: Botnet | PRE |
+| [T1583.006](https://attack.mitre.org/techniques/T1583/006/) Acquire Infrastructure: Web Services | PRE |
+| [T1583.007](https://attack.mitre.org/techniques/T1583/007/) Acquire Infrastructure: Serverless | PRE |
+| [T1583.008](https://attack.mitre.org/techniques/T1583/008/) Acquire Infrastructure: Malvertising | PRE |
+| [T1584](https://attack.mitre.org/techniques/T1584/) Compromise Infrastructure | PRE |
+| [T1584.001](https://attack.mitre.org/techniques/T1584/001/) Compromise Infrastructure: Domains | PRE |
+| [T1584.002](https://attack.mitre.org/techniques/T1584/002/) Compromise Infrastructure: DNS Server | PRE |
+| [T1584.003](https://attack.mitre.org/techniques/T1584/003/) Compromise Infrastructure: Virtual Private Server | PRE |
+| [T1584.004](https://attack.mitre.org/techniques/T1584/004/) Compromise Infrastructure: Server | PRE |
+| [T1584.005](https://attack.mitre.org/techniques/T1584/005/) Compromise Infrastructure: Botnet | PRE |
+| [T1584.006](https://attack.mitre.org/techniques/T1584/006/) Compromise Infrastructure: Web Services | PRE |
+| [T1584.007](https://attack.mitre.org/techniques/T1584/007/) Compromise Infrastructure: Serverless | PRE |
+| [T1584.008](https://attack.mitre.org/techniques/T1584/008/) Compromise Infrastructure: Network Devices | PRE |
+| [T1585](https://attack.mitre.org/techniques/T1585/) Establish Accounts | PRE |
+| [T1585.001](https://attack.mitre.org/techniques/T1585/001/) Establish Accounts: Social Media Accounts | PRE |
+| [T1585.002](https://attack.mitre.org/techniques/T1585/002/) Establish Accounts: Email Accounts | PRE |
+| [T1585.003](https://attack.mitre.org/techniques/T1585/003/) Establish Accounts: Cloud Accounts | PRE |
+| [T1586](https://attack.mitre.org/techniques/T1586/) Compromise Accounts | PRE |
+| [T1586.001](https://attack.mitre.org/techniques/T1586/001/) Compromise Accounts: Social Media Accounts | PRE |
+| [T1586.002](https://attack.mitre.org/techniques/T1586/002/) Compromise Accounts: Email Accounts | PRE |
+| [T1586.003](https://attack.mitre.org/techniques/T1586/003/) Compromise Accounts: Cloud Accounts | PRE |
+| [T1587](https://attack.mitre.org/techniques/T1587/) Develop Capabilities | PRE |
+| [T1587.001](https://attack.mitre.org/techniques/T1587/001/) Develop Capabilities: Malware | PRE |
+| [T1587.002](https://attack.mitre.org/techniques/T1587/002/) Develop Capabilities: Code Signing Certificates | PRE |
+| [T1587.003](https://attack.mitre.org/techniques/T1587/003/) Develop Capabilities: Digital Certificates | PRE |
+| [T1587.004](https://attack.mitre.org/techniques/T1587/004/) Develop Capabilities: Exploits | PRE |
+| [T1588](https://attack.mitre.org/techniques/T1588/) Obtain Capabilities | PRE |
+| [T1588.001](https://attack.mitre.org/techniques/T1588/001/) Obtain Capabilities: Malware | PRE |
+| [T1588.002](https://attack.mitre.org/techniques/T1588/002/) Obtain Capabilities: Tool | PRE |
+| [T1588.003](https://attack.mitre.org/techniques/T1588/003/) Obtain Capabilities: Code Signing Certificates | PRE |
+| [T1588.004](https://attack.mitre.org/techniques/T1588/004/) Obtain Capabilities: Digital Certificates | PRE |
+| [T1588.005](https://attack.mitre.org/techniques/T1588/005/) Obtain Capabilities: Exploits | PRE |
+| [T1588.006](https://attack.mitre.org/techniques/T1588/006/) Obtain Capabilities: Vulnerabilities | PRE |
+| [T1588.007](https://attack.mitre.org/techniques/T1588/007/) Obtain Capabilities: Artificial Intelligence | PRE |
+| [T1589](https://attack.mitre.org/techniques/T1589/) Gather Victim Identity Information | PRE |
+| [T1589.001](https://attack.mitre.org/techniques/T1589/001/) Gather Victim Identity Information: Credentials | PRE |
+| [T1589.002](https://attack.mitre.org/techniques/T1589/002/) Gather Victim Identity Information: Email Addresses | PRE |
+| [T1589.003](https://attack.mitre.org/techniques/T1589/003/) Gather Victim Identity Information: Employee Names | PRE |
+| [T1590](https://attack.mitre.org/techniques/T1590/) Gather Victim Network Information | PRE |
+| [T1590.001](https://attack.mitre.org/techniques/T1590/001/) Gather Victim Network Information: Domain Properties | PRE |
+| [T1590.002](https://attack.mitre.org/techniques/T1590/002/) Gather Victim Network Information: DNS | PRE |
+| [T1590.003](https://attack.mitre.org/techniques/T1590/003/) Gather Victim Network Information: Network Trust Dependencies | PRE |
+| [T1590.004](https://attack.mitre.org/techniques/T1590/004/) Gather Victim Network Information: Network Topology | PRE |
+| [T1590.005](https://attack.mitre.org/techniques/T1590/005/) Gather Victim Network Information: IP Addresses | PRE |
+| [T1590.006](https://attack.mitre.org/techniques/T1590/006/) Gather Victim Network Information: Network Security Appliances | PRE |
+| [T1591](https://attack.mitre.org/techniques/T1591/) Gather Victim Org Information | PRE |
+| [T1591.001](https://attack.mitre.org/techniques/T1591/001/) Gather Victim Org Information: Determine Physical Locations | PRE |
+| [T1591.002](https://attack.mitre.org/techniques/T1591/002/) Gather Victim Org Information: Business Relationships | PRE |
+| [T1591.003](https://attack.mitre.org/techniques/T1591/003/) Gather Victim Org Information: Identify Business Tempo | PRE |
+| [T1591.004](https://attack.mitre.org/techniques/T1591/004/) Gather Victim Org Information: Identify Roles | PRE |
+| [T1592](https://attack.mitre.org/techniques/T1592/) Gather Victim Host Information | PRE |
+| [T1592.001](https://attack.mitre.org/techniques/T1592/001/) Gather Victim Host Information: Hardware | PRE |
+| [T1592.002](https://attack.mitre.org/techniques/T1592/002/) Gather Victim Host Information: Software | PRE |
+| [T1592.003](https://attack.mitre.org/techniques/T1592/003/) Gather Victim Host Information: Firmware | PRE |
+| [T1592.004](https://attack.mitre.org/techniques/T1592/004/) Gather Victim Host Information: Client Configurations | PRE |
+| [T1593](https://attack.mitre.org/techniques/T1593/) Search Open Websites/Domains | PRE |
+| [T1593.001](https://attack.mitre.org/techniques/T1593/001/) Search Open Websites/Domains: Social Media | PRE |
+| [T1593.002](https://attack.mitre.org/techniques/T1593/002/) Search Open Websites/Domains: Search Engines | PRE |
+| [T1593.003](https://attack.mitre.org/techniques/T1593/003/) Search Open Websites/Domains: Code Repositories | PRE |
+| [T1594](https://attack.mitre.org/techniques/T1594/) Search Victim-Owned Websites | PRE |
+| [T1595](https://attack.mitre.org/techniques/T1595/) Active Scanning | PRE |
+| [T1595.001](https://attack.mitre.org/techniques/T1595/001/) Active Scanning: Scanning IP Blocks | PRE |
+| [T1595.002](https://attack.mitre.org/techniques/T1595/002/) Active Scanning: Vulnerability Scanning | PRE |
+| [T1595.003](https://attack.mitre.org/techniques/T1595/003/) Active Scanning: Wordlist Scanning | PRE |
+| [T1596](https://attack.mitre.org/techniques/T1596/) Search Open Technical Databases | PRE |
+| [T1596.001](https://attack.mitre.org/techniques/T1596/001/) Search Open Technical Databases: DNS/Passive DNS | PRE |
+| [T1596.002](https://attack.mitre.org/techniques/T1596/002/) Search Open Technical Databases: WHOIS | PRE |
+| [T1596.003](https://attack.mitre.org/techniques/T1596/003/) Search Open Technical Databases: Digital Certificates | PRE |
+| [T1596.004](https://attack.mitre.org/techniques/T1596/004/) Search Open Technical Databases: CDNs | PRE |
+| [T1596.005](https://attack.mitre.org/techniques/T1596/005/) Search Open Technical Databases: Scan Databases | PRE |
+| [T1597](https://attack.mitre.org/techniques/T1597/) Search Closed Sources | PRE |
+| [T1597.001](https://attack.mitre.org/techniques/T1597/001/) Search Closed Sources: Threat Intel Vendors | PRE |
+| [T1597.002](https://attack.mitre.org/techniques/T1597/002/) Search Closed Sources: Purchase Technical Data | PRE |
+| [T1598](https://attack.mitre.org/techniques/T1598/) Phishing for Information | PRE |
+| [T1598.001](https://attack.mitre.org/techniques/T1598/001/) Phishing for Information: Spearphishing Service | PRE |
+| [T1598.002](https://attack.mitre.org/techniques/T1598/002/) Phishing for Information: Spearphishing Attachment | PRE |
+| [T1598.003](https://attack.mitre.org/techniques/T1598/003/) Phishing for Information: Spearphishing Link | PRE |
+| [T1598.004](https://attack.mitre.org/techniques/T1598/004/) Phishing for Information: Spearphishing Voice | PRE |
+| [T1608](https://attack.mitre.org/techniques/T1608/) Stage Capabilities | PRE |
+| [T1608.001](https://attack.mitre.org/techniques/T1608/001/) Stage Capabilities: Upload Malware | PRE |
+| [T1608.002](https://attack.mitre.org/techniques/T1608/002/) Stage Capabilities: Upload Tool | PRE |
+| [T1608.003](https://attack.mitre.org/techniques/T1608/003/) Stage Capabilities: Install Digital Certificate | PRE |
+| [T1608.004](https://attack.mitre.org/techniques/T1608/004/) Stage Capabilities: Drive-by Target | PRE |
+| [T1608.005](https://attack.mitre.org/techniques/T1608/005/) Stage Capabilities: Link Target | PRE |
+| [T1608.006](https://attack.mitre.org/techniques/T1608/006/) Stage Capabilities: SEO Poisoning | PRE |
+| [T1608.007](https://attack.mitre.org/techniques/T1608/007/) Stage Capabilities: AI Result Poisoning | PRE |
+| [T1650](https://attack.mitre.org/techniques/T1650/) Acquire Access | PRE |
+| [T1681](https://attack.mitre.org/techniques/T1681/) Search Threat Vendor Data | PRE |
+| [T1682](https://attack.mitre.org/techniques/T1682/) Query Public AI Services | PRE |
+| [T1683](https://attack.mitre.org/techniques/T1683/) Generate Content | PRE |
+| [T1683.001](https://attack.mitre.org/techniques/T1683/001/) Generate Content: Written Content | PRE |
+| [T1683.002](https://attack.mitre.org/techniques/T1683/002/) Generate Content: Audio-Visual Content | PRE |
+
+### Cloud, SaaS, identity and Office (61)
+
+ATT&CK does not list Linux: the technique takes place in a cloud, SaaS, identity or Office service, whose own logs show it. A Linux host sees at most a client that talks to the service.
+
+| Technique | Platforms |
+| :--- | :--- |
+| [T1020.001](https://attack.mitre.org/techniques/T1020/001/) Automated Exfiltration: Traffic Duplication | IaaS, Network Devices |
+| [T1021.007](https://attack.mitre.org/techniques/T1021/007/) Remote Services: Cloud Services | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1021.008](https://attack.mitre.org/techniques/T1021/008/) Remote Services: Direct Cloud VM Connections | IaaS |
+| [T1059.009](https://attack.mitre.org/techniques/T1059/009/) Command and Scripting Interpreter: Cloud API | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1078.004](https://attack.mitre.org/techniques/T1078/004/) Valid Accounts: Cloud Accounts | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1087.003](https://attack.mitre.org/techniques/T1087/003/) Account Discovery: Email Account | Office Suite, Windows |
+| [T1098.001](https://attack.mitre.org/techniques/T1098/001/) Account Manipulation: Additional Cloud Credentials | IaaS, Identity Provider, SaaS |
+| [T1098.002](https://attack.mitre.org/techniques/T1098/002/) Account Manipulation: Additional Email Delegate Permissions | Office Suite, Windows |
+| [T1098.003](https://attack.mitre.org/techniques/T1098/003/) Account Manipulation: Additional Cloud Roles | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1098.005](https://attack.mitre.org/techniques/T1098/005/) Account Manipulation: Device Registration | Identity Provider, Windows |
+| [T1114.002](https://attack.mitre.org/techniques/T1114/002/) Email Collection: Remote Email Collection | Office Suite, Windows |
+| [T1136.003](https://attack.mitre.org/techniques/T1136/003/) Create Account: Cloud Account | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1137](https://attack.mitre.org/techniques/T1137/) Office Application Startup | Office Suite, Windows |
+| [T1137.001](https://attack.mitre.org/techniques/T1137/001/) Office Application Startup: Office Template Macros | Office Suite, Windows |
+| [T1137.002](https://attack.mitre.org/techniques/T1137/002/) Office Application Startup: Office Test | Office Suite, Windows |
+| [T1137.003](https://attack.mitre.org/techniques/T1137/003/) Office Application Startup: Outlook Forms | Office Suite, Windows |
+| [T1137.004](https://attack.mitre.org/techniques/T1137/004/) Office Application Startup: Outlook Home Page | Office Suite, Windows |
+| [T1137.005](https://attack.mitre.org/techniques/T1137/005/) Office Application Startup: Outlook Rules | Office Suite, Windows |
+| [T1137.006](https://attack.mitre.org/techniques/T1137/006/) Office Application Startup: Add-ins | Office Suite, Windows |
+| [T1213.001](https://attack.mitre.org/techniques/T1213/001/) Data from Information Repositories: Confluence | SaaS |
+| [T1213.002](https://attack.mitre.org/techniques/T1213/002/) Data from Information Repositories: Sharepoint | Office Suite, Windows |
+| [T1213.003](https://attack.mitre.org/techniques/T1213/003/) Data from Information Repositories: Code Repositories | SaaS |
+| [T1213.004](https://attack.mitre.org/techniques/T1213/004/) Data from Information Repositories: Customer Relationship Management Software | SaaS |
+| [T1213.005](https://attack.mitre.org/techniques/T1213/005/) Data from Information Repositories: Messaging Applications | Office Suite, SaaS |
+| [T1484](https://attack.mitre.org/techniques/T1484/) Domain or Tenant Policy Modification | Identity Provider, Windows |
+| [T1484.002](https://attack.mitre.org/techniques/T1484/002/) Domain or Tenant Policy Modification: Trust Modification | Identity Provider, Windows |
+| [T1485.001](https://attack.mitre.org/techniques/T1485/001/) Data Destruction: Lifecycle-Triggered Deletion | IaaS |
+| [T1496.003](https://attack.mitre.org/techniques/T1496/003/) Resource Hijacking: SMS Pumping | SaaS |
+| [T1496.004](https://attack.mitre.org/techniques/T1496/004/) Resource Hijacking: Cloud Service Hijacking | SaaS |
+| [T1530](https://attack.mitre.org/techniques/T1530/) Data from Cloud Storage | IaaS, Office Suite, SaaS |
+| [T1535](https://attack.mitre.org/techniques/T1535/) Unused/Unsupported Cloud Regions | IaaS |
+| [T1537](https://attack.mitre.org/techniques/T1537/) Transfer Data to Cloud Account | IaaS, Office Suite, SaaS |
+| [T1538](https://attack.mitre.org/techniques/T1538/) Cloud Service Dashboard | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1548.005](https://attack.mitre.org/techniques/T1548/005/) Abuse Elevation Control Mechanism: Temporary Elevated Cloud Access | IaaS, Identity Provider, Office Suite |
+| [T1550.004](https://attack.mitre.org/techniques/T1550/004/) Use Alternate Authentication Material: Web Session Cookie | IaaS, Office Suite, SaaS |
+| [T1552.008](https://attack.mitre.org/techniques/T1552/008/) Unsecured Credentials: Chat Messages | Office Suite, SaaS |
+| [T1555.006](https://attack.mitre.org/techniques/T1555/006/) Credentials from Password Stores: Cloud Secrets Management Stores | IaaS |
+| [T1556.007](https://attack.mitre.org/techniques/T1556/007/) Modify Authentication Process: Hybrid Identity | IaaS, Identity Provider, Office Suite, SaaS, Windows |
+| [T1556.009](https://attack.mitre.org/techniques/T1556/009/) Modify Authentication Process: Conditional Access Policies | IaaS, Identity Provider |
+| [T1578](https://attack.mitre.org/techniques/T1578/) Modify Cloud Compute Infrastructure | IaaS |
+| [T1578.001](https://attack.mitre.org/techniques/T1578/001/) Modify Cloud Compute Infrastructure: Create Snapshot | IaaS |
+| [T1578.002](https://attack.mitre.org/techniques/T1578/002/) Modify Cloud Compute Infrastructure: Create Cloud Instance | IaaS |
+| [T1578.003](https://attack.mitre.org/techniques/T1578/003/) Modify Cloud Compute Infrastructure: Delete Cloud Instance | IaaS |
+| [T1578.004](https://attack.mitre.org/techniques/T1578/004/) Modify Cloud Compute Infrastructure: Revert Cloud Instance | IaaS |
+| [T1578.005](https://attack.mitre.org/techniques/T1578/005/) Modify Cloud Compute Infrastructure: Modify Cloud Compute Configurations | IaaS |
+| [T1606.002](https://attack.mitre.org/techniques/T1606/002/) Forge Web Credentials: SAML Tokens | IaaS, Identity Provider, Office Suite, SaaS, Windows |
+| [T1648](https://attack.mitre.org/techniques/T1648/) Serverless Execution | IaaS, Office Suite, SaaS |
+| [T1651](https://attack.mitre.org/techniques/T1651/) Cloud Administration Command | IaaS |
+| [T1666](https://attack.mitre.org/techniques/T1666/) Modify Cloud Resource Hierarchy | IaaS |
+| [T1671](https://attack.mitre.org/techniques/T1671/) Cloud Application Integration | Office Suite, SaaS |
+| [T1677](https://attack.mitre.org/techniques/T1677/) Poisoned Pipeline Execution | SaaS |
+| [T1685.002](https://attack.mitre.org/techniques/T1685/002/) Disable or Modify Tools: Disable or Modify Cloud Log | IaaS, Identity Provider, Office Suite, SaaS |
+| [T1685.007](https://attack.mitre.org/techniques/T1685/007/) Disable or Modify Tools: Impair Autonomous Defenses | SaaS, Windows |
+| [T1686.001](https://attack.mitre.org/techniques/T1686/001/) Disable or Modify System Firewall: Cloud Firewall | IaaS |
+| [T1696](https://attack.mitre.org/techniques/T1696/) Anti-Automation Evasion | SaaS |
+| [T1696.001](https://attack.mitre.org/techniques/T1696/001/) Anti-Automation Evasion: Automate CAPTCHA Completion | SaaS |
+| [T1696.002](https://attack.mitre.org/techniques/T1696/002/) Anti-Automation Evasion: Avoid CAPTCHA | SaaS |
+| [T1697](https://attack.mitre.org/techniques/T1697/) Steal Application Specific Passwords | Identity Provider, Office Suite, SaaS |
+| [T1698](https://attack.mitre.org/techniques/T1698/) Indirect Prompt Injection | SaaS, Windows |
+| [T1699](https://attack.mitre.org/techniques/T1699/) Direct Prompt Injection | SaaS, Windows |
+| [T1700](https://attack.mitre.org/techniques/T1700/) AI-Enabled Exfiltration | SaaS, Windows |
+
+### Containers (11)
+
+ATT&CK lists the container platform, not Linux: the technique takes place in the container engine or orchestrator, whose own logs show it. A Linux host that runs containers can see part of it.
+
+| Technique | Platforms |
+| :--- | :--- |
+| [T1053.007](https://attack.mitre.org/techniques/T1053/007/) Scheduled Task/Job: Container Orchestration Job | Containers |
+| [T1059.013](https://attack.mitre.org/techniques/T1059/013/) Command and Scripting Interpreter: Container CLI/API | Containers |
+| [T1098.006](https://attack.mitre.org/techniques/T1098/006/) Account Manipulation: Additional Container Cluster Roles | Containers |
+| [T1204.003](https://attack.mitre.org/techniques/T1204/003/) User Execution: Malicious Image | Containers, IaaS |
+| [T1525](https://attack.mitre.org/techniques/T1525/) Implant Internal Image | Containers, IaaS |
+| [T1528](https://attack.mitre.org/techniques/T1528/) Steal Application Access Token | Containers, IaaS, Identity Provider, Office Suite, SaaS |
+| [T1543.005](https://attack.mitre.org/techniques/T1543/005/) Create or Modify System Process: Container Service | Containers |
+| [T1550.001](https://attack.mitre.org/techniques/T1550/001/) Use Alternate Authentication Material: Application Access Token | Containers, IaaS, Identity Provider, Office Suite, SaaS |
+| [T1609](https://attack.mitre.org/techniques/T1609/) Container Administration Command | Containers |
+| [T1610](https://attack.mitre.org/techniques/T1610/) Deploy Container | Containers |
+| [T1612](https://attack.mitre.org/techniques/T1612/) Build Image on Host | Containers |

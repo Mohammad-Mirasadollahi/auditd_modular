@@ -2,7 +2,8 @@
 
 > **Check the coverage:** which MITRE ATT&CK techniques are detected, and by which detections:
 > **[interactive ATT&CK matrix](https://mohammad-mirasadollahi.github.io/auditd_modular/)** (click a technique to
-> see every detection behind it, with its rules and test status) ·
+> see every detection behind it, with its rules and test status; techniques that are not for Linux, such as the
+> Windows-only ones, are marked) ·
 > [coverage table](docs/attack-coverage.md) ·
 > [open in ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/#layerURL=https://raw.githubusercontent.com/Mohammad-Mirasadollahi/auditd_modular/main/docs/attack/layer.json)
 
