@@ -115,8 +115,8 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --net-filter --config --ima --laurel-log ram` with all rule modules.
-Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`,
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --net-filter --config --ima --laurel-log ram` with all rule modules.
+Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`, `--enumwatch`,
 `--net-filter`, `--ima`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 Not in `--all`, opt-in: `--tty-audit root` (or `root,admin`, `*`) records what those users type in their sessions, to
@@ -200,10 +200,10 @@ name (`/etc/auditd-modular/laurel-roles.conf`, merged into Laurel's config), so 
 ```sh
 auditd-modular-version                           # versions: Auditd-Modular, each binary and service, auditd, Laurel, kernel, OS
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
-systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-capacity   # expect: active ×4
+systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-capacity   # expect: active ×5
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 93)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 99)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -313,10 +313,12 @@ Notes:
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles |
 | `31-persistence-extended.rules` | generators, user units, init.d, at/anacron, MOTD, udev, module autoload, boot chain, binaries, capabilities |
 | `32-persistence-host.rules` | generated per host: per-user files, Python hooks, PAM modules, polkit, D-Bus, dispatchers, package hooks, firewall/AppArmor/SELinux/rsyslog config, CA stores, users' shell and program history |
+| `33-decoy.rules` | written per host by `deploy.sh --decoy`: decoy files (DET-127) |
 | `34-privesc.rules` | SUID/SGID bits, exploit primitives (userfaultfd, AF_ALG), kexec, chroot, sudo.conf, pam_cap, nsswitch.conf |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe |
 | `36-file-drop.rules` | files and directories created in `/tmp`, `/var/tmp`, `/dev/shm` (input of EventID 29 and of hidden names, DET-117) |
 | `40-cred-privesc.rules` | chmod, setuid family (the shadow and sudoers watches are in `34-privesc.rules`) |
+| `41-discovery.rules` | sudoers, password policy and authentication log read (DET-121 to DET-123) |
 | `45-evasion-syscalls.rules` | chown, chattr flags, socket filters, ring buffer clear, process rename, `O_TMPFILE` |
 | `46-clock.rules` | the system clock set or adjusted, except adjustments by the time services (EventID 129) |
 | `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
@@ -347,6 +349,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch/` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
 | `rust/src/bin/shellwatch/` | Shell watcher `auditd-modular-shellwatch`: each line typed into an interactive bash, as soon as Enter is pressed (a return probe on `readline()` through tracefs), for the users of `deploy.sh --tty-audit` |
+| `rust/src/bin/enumwatch/` | Discovery watcher `auditd-modular-enumwatch`: programs that read the list of processes, or information about the host without belonging to a package, whatever their name (kernel probes through tracefs, fanotify) (`deploy.sh --enumwatch`) |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |
 | `scripts/package-splunk.sh` | Checks the Splunk add-on and builds its installable package, `dist/TA-auditd-modular-<version>.tgz` |

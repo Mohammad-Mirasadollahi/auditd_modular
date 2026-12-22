@@ -28,6 +28,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-procwatch: kernel process events (killed processes), host state read from /proc ──> USER records ──> kernel audit
 (optional) auditd-modular-dnswatch: DNS packets (UDP 53) + sending process ──> USER records ──> kernel audit
 (optional) auditd-modular-shellwatch: bash's readline() (uprobe, tracefs) ──> USER records ──> kernel audit
+(optional) auditd-modular-enumwatch: who reads the host's tables and files (kprobes, fanotify) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below), less the events the config file
@@ -72,6 +73,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087; shells on a network connection, changed kernel helpers, hidden processes, opens of credential processes' memory, DET-097/101/108/114) |
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
 | `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (each line typed into bash at once, EventID 134, DET-094/095/096; `deploy.sh --tty-audit`) |
+| `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
@@ -113,10 +115,12 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `30-persistence.rules` | systemd, cron, ld.so, SSH, PAM, accounts, shell profiles | DET-015..021 |
 | `31-persistence-extended.rules` | user/runtime systemd units, generators, SysV init, at/anacron, MOTD, udev, module autoload config, shell/env files, boot chain, system binaries, file capabilities | DET-033..052 |
 | `32-persistence-host.rules` | **generated per host** by `scripts/gen-host-rules.sh`: per-user files, Python site dirs, PAM module dir, polkit, D-Bus, dispatchers, XDG autostart, package hooks, web roots, RHEL paths; defense evasion: CA stores, firewall config, AppArmor/SELinux, rsyslog, users' shell history | DET-033..061 |
+| `33-decoy.rules` | **written per host** by `deploy.sh --decoy`: decoy files | DET-127 |
 | `34-privesc.rules` | shadow and sudoers watches (before 35: an edit by rename keeps their key), SUID/SGID chmod, userfaultfd, AF_ALG sockets, kexec, chroot/pivot_root, sudo.conf, pam_cap, nsswitch.conf, subuid/subgid (before 35 and 40) | DET-025, DET-026, DET-069..075 |
 | `35-file-delete-timestomp.rules` | timestomp, delete/rename/truncate, log wipe | DET-022..024 |
 | `36-file-drop.rules` | files and directories created in `/tmp`, `/var/tmp`, `/dev/shm` | DET-083, DET-117 |
 | `40-cred-privesc.rules` | chmod/SUID, setuid family | DET-027..028 |
+| `41-discovery.rules` | sudoers, password policy and authentication log read (after 34 and 35: an open for writing keeps their keys) | DET-121..123 |
 | `45-evasion-syscalls.rules` | chown family, chattr flags, socket filters, kernel ring buffer clear, `PR_SET_NAME`, `O_TMPFILE` (broad rules, after 40) | DET-062..067 |
 | `46-clock.rules` | the system clock set or adjusted | DET-116 |
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |

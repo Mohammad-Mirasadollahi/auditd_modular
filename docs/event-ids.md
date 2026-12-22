@@ -122,11 +122,13 @@ connection. The original records stay unchanged next to `EVENT`.
 | 136 | InterfacePromiscuous | a network interface entered (`prom` not 0) or left (`prom` 0) promiscuous mode | — |
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
-| 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS and shell watchers gives the version that runs from then on | — |
+| 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS, shell and discovery watchers gives the version that runs from then on | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); its start with its version, the deployed version and git commit (`INFO started version=X deployed=X commit=GIT config=PATH`); config file loaded with its SHA-256, time and revision label, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
 | 150 | SocketShell | a shell or interpreter runs with a network connection as its standard input or output (process watcher, `USER` record `auditd-modular-hostwatch SOCKET_SHELL`) | — |
 | 151 | HiddenProcess | a process answers a system call but is not listed in `/proc` (process watcher, `auditd-modular-hostwatch HIDDEN_PROCESS`) | — |
 | 152 | KernelHelperChange | a value that names a program the kernel starts as root on the host (`core_pattern`, `modprobe`, `release_agent`, ...) was opened for writing (audit) or has changed (process watcher, `auditd-modular-hostwatch KERNEL_HELPER`) | — |
+| 153 | ProcessListRead | a program that is not a known tool read the list of processes from `/proc` (discovery watcher, `USER` record `auditd-modular-enumwatch PROCESS_LIST`) | — |
+| 154 | HostInfoRead | a program of no package, or a shell itself, read information about the host: connections, neighbours, modules, hardware, logs, ... (discovery watcher, `auditd-modular-enumwatch HOST_INFO`, `HOST_SURVEY`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -148,7 +150,7 @@ event also has a `SYSCALL` record:
 | `USER_AUTH`, `USER_LOGIN` | 132 | — |
 | `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch` or `auditd-modular-shellwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch` or `auditd-modular-enumwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -159,6 +161,9 @@ event also has a `SYSCALL` record:
 | `USER` | 142 | text starts with `auditd-modular-dnswatch` (any other) |
 | `USER` | 134 | text starts with `auditd-modular-shellwatch LINE` |
 | `USER` | 142 | text starts with `auditd-modular-shellwatch` (any other) |
+| `USER` | 153 | text starts with `auditd-modular-enumwatch PROCESS_LIST` |
+| `USER` | 154 | text starts with `auditd-modular-enumwatch HOST_` |
+| `USER` | 142 | text starts with `auditd-modular-enumwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
@@ -406,6 +411,13 @@ only the matching one is listed.
 | `tactic_cred_files` | DET-099 | |
 | `tactic_privesc_runtime_socket` | DET-102 | |
 | `tactic_evasion_clock` | DET-116 | |
+| `tactic_discovery_sudoers` | DET-121 | |
+| `tactic_discovery_policy` | DET-122 | |
+| `tactic_discovery_log` | DET-123 | |
+| `tactic_discovery_wifi` | DET-124 | |
+| `tactic_discovery_browser` | DET-125 | |
+| `tactic_discovery_history` | DET-126 | |
+| `tactic_discovery_decoy` | DET-127 | |
 | `tactic_persistence_generator` | DET-034 | |
 | `tactic_persistence_motd` | DET-037 | |
 | `tactic_persistence_udev` | DET-038 | |
@@ -459,6 +471,7 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-hostwatch MEMORY_OPEN` | DET-114 | from the registry |
 | `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-shellwatch LINE` | DET-094 | from the registry (none: hunting telemetry) |
+| `USER` `auditd-modular-enumwatch PROCESS_LIST` | DET-128 | from the registry |
 | `TTY` | DET-094 | from the registry (none: hunting telemetry) |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
@@ -486,6 +499,16 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-114 | 1 | `Memory` | `Tool`, `TargetProcessId` |
 | DET-115 | 1 | `Sudo` | `Program` |
 | DET-117 | 11, 29, 100 | — | |
+| DET-118 | 1 | `Discovery` | `Command` (the command's name and what matters of its arguments) |
+| DET-119 | 3 | `Burst` | `Type` (`PortScan`, `HostSweep`), `Count`, `WindowSeconds`, `CountedBy` (`process`, `parent`), `ProcessId`, `Target` (address or network) |
+| DET-120 | 3 | `Directory` | `Service` (`LDAP`, `SMB`, `NFS`, `CloudMetadata`), `Target` |
+| DET-128 | 153 | `Process` | `ProcessId`, `ProcessGuid`, `Image`, `CommandLine`: from the program's exec event, also when the process was gone |
+| DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path`, `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`) |
+| DET-130 | 154 (`HOST_INFO`) | `Discovery`, `Process` | `Information`: one kind; `Process` as for DET-128 |
+| DET-131 | 154 (`HOST_SURVEY`) | `Discovery`, `Process` | `Information`: the kinds; the process is the one that completed them |
+
+- DET-118 to DET-120, DET-130 and DET-131 cover several techniques: `EVENT.MITRE` gets only those of the command, service or
+  information found.
 
 - A burst is reported once when it reaches its limit, on the event that reaches it, and again only after a full window:
   `Count` is the number at that moment, not the final one. The limits and windows: [detection-registry.md](detection-registry.md).
@@ -612,6 +635,46 @@ auditd-modular-hostwatch MEMORY_OPEN target_pid=900 target=sshd pid=4242 uid=0 c
 
 `comm`, `cmdline`, `old` and `new` are quoted or hex as in the `KILLED` record. More than 50 findings in one look are
 counted in `ALERT host watch dropped=N` (EventID 141).
+
+### What programs learn about the host (discovery watcher)
+`auditd-modular-enumwatch` (its own service, `deploy.sh --enumwatch`) does not look at commands: it sees in the kernel that
+information about the host is read, whatever the program is called and however it asks. Audit rules cannot: procfs cannot be
+watched for one reader, and nearly every program opens `/etc/passwd`. Three sources, no eBPF program:
+
+| Source | What it shows |
+| :--- | :--- |
+| kernel probes on functions that only print or dump a table ([kprobetrace](https://docs.kernel.org/trace/kprobetrace.html), an ftrace instance of its own) | the list of processes; connections, neighbours, routes and interfaces, from `/proc/net` or over netlink; modules; mounts; DMI data; CPU and kernel version |
+| [fanotify(7)](https://man7.org/linux/man-pages/man7/fanotify.7.html) on a few files, by inode | users, groups, `hosts`, `resolv.conf`, `os-release`, `fstab`, `crontab`, logins, logs and the journal, the package list |
+| a count of the directories each thread reads, made in the kernel ([histogram trigger](https://docs.kernel.org/trace/histogram.html)) | a walk through the file system |
+
+```
+auditd-modular-enumwatch PROCESS_LIST pid=4242 ppid=4100 uid=0 auid=1000 ses=3 how=list count=1 state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-enumwatch HOST_INFO what=connections pid=4242 ppid=4100 uid=0 auid=1000 ses=3 state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-enumwatch HOST_SURVEY what=processes,connections,modules,users,network by=process pid=4242 ... state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `how`, `count` | `list`, or `lookup` with the number of pids tried by name without a listing (100 within 10 s) |
+| `what` | `processes`, `connections`, `neighbours`, `modules`, `hardware`, `software`, `logs`, `logins`, `schedule`, `tree`: one is enough for a `HOST_INFO`; `network`, `mounts`, `system`, `users`, `groups`: libraries read them in every program, so they count for a `HOST_SURVEY` only |
+| `by` | the five kinds came from one `process`, or from the children of one `parent` |
+| `state` | `live`, or `gone`: the process ended before the watcher looked. An interpreter (Python, Perl, ...) is read when it starts, so its script is known all the same. For another program `exe` is the path it was executed by (from the kernel's exec tracepoint), `ppid`, `uid`, `auid`, `ses` are `unknown`, `cmdline` is empty; `EVENT.Process` has them when the enricher saw its exec event |
+| `comm`, `exe`, `cmdline` | quoted or hex as in the `KILLED` record, at most 1 024 bytes |
+
+**Whose program.** `PROCESS_LIST` is written for every program but the known tools (ps, top, pgrep, pidof, lsof, fuser, ss,
+systemd, Laurel, this project's). `HOST_INFO` and `HOST_SURVEY` are written for a program, script or inline code (`python3 -c`)
+that no installed package has, and for a shell that reads by itself. The answer comes from the program file, never from its
+name: the path must be in a package list, and the running file must be the host's file at that path (device and inode), so a
+program called `ps`, a copy of a tool, or a file mounted over one does not pass. In a container the packages are not known:
+a program in its system directories passes. `IGNORE=` in `/etc/auditd-modular/enumwatch.conf` leaves out more programs of the
+host (a path that ends with `/` is a directory); ignore an agent's own program, not `/usr/bin/python3`.
+
+The same program, command line and user is reported once in 10 minutes for each kind, a survey once for each parent. Own
+state: EventID 142 (`INFO started ... probes=N files=N`, `INFO stopping`, `WARN not started`, `WARN files not watched`, `ALERT
+dropped=N`). A function that a kernel does not have is left out (`probes` is then lower).
+
+Not seen: what a program learns without one of these sources (`uname(2)`, `getuid(2)`, the clock, the time zone, its own
+environment), code injected into a packaged program, and a program that the attacker installed as a package.
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any

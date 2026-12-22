@@ -68,6 +68,52 @@
    ]
   },
   {
+   "techniqueID": "T1007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1007"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1010",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1010"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1014",
    "enabled": true,
    "showSubtechniques": false,
@@ -83,6 +129,102 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1016",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1016"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1016.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1016.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1016.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-124 Saved Wi-Fi networks read",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-124",
+     "value": "Saved Wi-Fi networks read (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1016.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1018",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 4,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-119 Port scan, host sweep; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-119",
+     "value": "Port scan, host sweep (Lab tested (#95))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1018"
     }
    ]
   },
@@ -139,6 +281,33 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.011"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1033",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1033"
     }
    ]
   },
@@ -207,8 +376,8 @@
    "techniqueID": "T1040",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 2,
-   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET); DET-110 Network interface in promiscuous mode",
+   "score": 3,
+   "comment": "DET-031 Raw socket creation (AF_INET, AF_INET6, AF_PACKET); DET-110 Network interface in promiscuous mode; DET-118 Discovery command, labelled with its technique",
    "metadata": [
     {
      "name": "DET-031",
@@ -217,12 +386,66 @@
     {
      "name": "DET-110",
      "value": "Network interface in promiscuous mode (Lab tested (#93))"
+    },
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
     }
    ],
    "links": [
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1040"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1046",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-119 Port scan, host sweep",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-119",
+     "value": "Port scan, host sweep (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1046"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1049",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1049"
     }
    ]
   },
@@ -393,6 +616,33 @@
    ]
   },
   {
+   "techniqueID": "T1057",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-128 List of processes read from /proc by a program that is not a known tool; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-128",
+     "value": "List of processes read from /proc by a program that is not a known tool (Lab tested (#98))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1057"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1059",
    "enabled": true,
    "showSubtechniques": true,
@@ -470,6 +720,90 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1068"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1069",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1069"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1069.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1069.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1069.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-120 Connection to a directory, file sharing or cloud metadata service",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-120",
+     "value": "Connection to a directory, file sharing or cloud metadata service (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1069.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1069.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1069.003"
     }
    ]
   },
@@ -630,12 +964,24 @@
    "techniqueID": "T1082",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-111 Discovery burst",
+   "score": 4,
+   "comment": "DET-111 Discovery burst; DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
    "metadata": [
     {
      "name": "DET-111",
      "value": "Discovery burst (Lab tested (#88))"
+    },
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
     }
    ],
    "links": [
@@ -649,12 +995,28 @@
    "techniqueID": "T1083",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-111 Discovery burst",
+   "score": 5,
+   "comment": "DET-111 Discovery burst; DET-118 Discovery command, labelled with its technique; DET-127 Decoy file opened; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
    "metadata": [
     {
      "name": "DET-111",
      "value": "Discovery burst (Lab tested (#88))"
+    },
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-127",
+     "value": "Decoy file opened (Lab tested (#97))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
     }
    ],
    "links": [
@@ -667,7 +1029,7 @@
   {
    "techniqueID": "T1087",
    "enabled": true,
-   "showSubtechniques": false,
+   "showSubtechniques": true,
    "score": 1,
    "comment": "DET-111 Discovery burst",
    "metadata": [
@@ -680,6 +1042,75 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1087"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1087.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-121 sudoers read; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-121",
+     "value": "sudoers read (Lab tested (#96))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1087.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1087.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-120 Connection to a directory, file sharing or cloud metadata service",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-120",
+     "value": "Connection to a directory, file sharing or cloud metadata service (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1087.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1087.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1087.004"
     }
    ]
   },
@@ -842,6 +1273,67 @@
    ]
   },
   {
+   "techniqueID": "T1120",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1120"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1124",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1124"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1135",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-120 Connection to a directory, file sharing or cloud metadata service",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-120",
+     "value": "Connection to a directory, file sharing or cloud metadata service (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1135"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1136",
    "enabled": true,
    "showSubtechniques": true
@@ -885,6 +1377,29 @@
    ]
   },
   {
+   "techniqueID": "T1201",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-122 Password policy read",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-122",
+     "value": "Password policy read (Lab tested (#96))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1201"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1205",
    "enabled": true,
    "showSubtechniques": true
@@ -909,6 +1424,29 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1205.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1217",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-125 Browser history, bookmarks or logins read",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-125",
+     "value": "Browser history, bookmarks or logins read (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1217"
     }
    ]
   },
@@ -1030,6 +1568,61 @@
    ]
   },
   {
+   "techniqueID": "T1497",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1497.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1497.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1497.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-126 Shell or client history read",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-126",
+     "value": "Shell or client history read (Lab tested (#96))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1497.002"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1505",
    "enabled": true,
    "showSubtechniques": true,
@@ -1068,6 +1661,90 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1505.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1518",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1518"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1518.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1518.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1518.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1518.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1526",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1526"
     }
    ]
   },
@@ -1387,18 +2064,41 @@
    "techniqueID": "T1552.001",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-099 Credential file read",
+   "score": 2,
+   "comment": "DET-099 Credential file read; DET-127 Decoy file opened",
    "metadata": [
     {
      "name": "DET-099",
      "value": "Credential file read (Lab tested (#93))"
+    },
+    {
+     "name": "DET-127",
+     "value": "Decoy file opened (Lab tested (#97))"
     }
    ],
    "links": [
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-126 Shell or client history read",
+   "metadata": [
+    {
+     "name": "DET-126",
+     "value": "Shell or client history read (Lab tested (#96))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.003"
     }
    ]
   },
@@ -1418,6 +2118,25 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1552.005",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-120 Connection to a directory, file sharing or cloud metadata service",
+   "metadata": [
+    {
+     "name": "DET-120",
+     "value": "Connection to a directory, file sharing or cloud metadata service (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1552.005"
     }
    ]
   },
@@ -1704,6 +2423,29 @@
    ]
   },
   {
+   "techniqueID": "T1580",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-120 Connection to a directory, file sharing or cloud metadata service",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-120",
+     "value": "Connection to a directory, file sharing or cloud metadata service (Lab tested (#95))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1580"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1611",
    "enabled": true,
    "showSubtechniques": false,
@@ -1747,6 +2489,82 @@
    ]
   },
   {
+   "techniqueID": "T1613",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1613"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1614",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1614"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1614.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1614.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1619",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1619"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1620",
    "enabled": true,
    "showSubtechniques": false,
@@ -1762,6 +2580,125 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1620"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1622",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1622"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1652",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1652"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1654",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 4,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-123 Authentication log read; DET-130 Host information read by a program of no package, or by a shell itself; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-123",
+     "value": "Authentication log read (Lab tested (#96))"
+    },
+    {
+     "name": "DET-130",
+     "value": "Host information read by a program of no package, or by a shell itself (Lab tested (#99))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1654"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1673",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-118 Discovery command, labelled with its technique",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1673"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1680",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-131 Survey of the host by one program",
+   "metadata": [
+    {
+     "name": "DET-118",
+     "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-131",
+     "value": "Survey of the host by one program (Lab tested (#99))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1680"
     }
    ]
   },

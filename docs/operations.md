@@ -233,6 +233,8 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   recorded (see below).
 - `shellwatch not running`: the service `auditd-modular-shellwatch` is installed but stopped: bash lines arrive only
   when the shell exits (TTY auditing).
+- `enumwatch not running`: the service `auditd-modular-enumwatch` is installed but stopped: programs that read the list of
+  processes and other information about the host are not recorded.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -300,6 +302,22 @@ queries from the socket itself; for a program that closes its socket within mill
 unit (EventID 4); hunt on names (`name`), `NXDOMAIN` bursts, `TXT` queries and unusual programs (`exe`). Fields,
 `owner` values and what it cannot see: [event-ids.md](event-ids.md#dns-queries-dns-watcher).
 
+### Discovery
+`sh scripts/deploy.sh --enumwatch --apply` (part of `--all`) installs the discovery watcher: EventID 153 (DET-128) for a
+program, other than ps and the like, that reads the list of processes, and EventID 154 (DET-130, DET-131) for a program of no
+package that reads connections, modules, logs, ... or surveys the host. It does not go by command names. A monitoring agent
+that was not installed as a package does the same all day: put its program in `/etc/auditd-modular/enumwatch.conf` as `IGNORE=/path/of/agent,/opt/monitor/` and restart the service.
+
+`sh scripts/deploy.sh --decoy /root/.db-backup.cnf,/srv/passwords.txt --apply` (not part of `--all`) watches files that nobody has a
+reason to open (DET-127). A path that does not exist is made, with made-up credentials in it; an existing file is watched as
+it is. Give all of them each time: the rule file is written new. `--decoy off` removes the rules and moves the files made
+here to the backup. Do not write the names down where an attacker reads them, and leave the directory out of backup and
+indexing programs.
+
+What to alert on: DET-127, DET-131, DET-119, and DET-129 with any of DET-119 to DET-130 (a scan, a list of processes or a read
+of sudoers by a program that no package installed). DET-118 is a label for hunting; DET-111 says that one session ran
+many. The first days show which programs of the host do such things as their work: exclude them ([config.md](config.md)).
+
 ### Kernel module hashes (IMA)
 `sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,
 `audit func=MODULE_CHECK`): the kernel then hashes every kernel module it loads from a file and EventID 6 carries
@@ -339,7 +357,7 @@ Before turning it on:
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the
-command-line enricher, the capacity monitor, the process watcher, the DNS watcher, the shell watcher and TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+command-line enricher, the capacity monitor, the process watcher, the DNS watcher, the shell watcher, the discovery watcher, decoy files made by `--decoy` and TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
 The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
 `augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 

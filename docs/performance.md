@@ -451,6 +451,12 @@ Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two run
 with the detections (1.5.0), about 30 and 41 microseconds a line. Program starts, connections, DNS queries, renames and
 created files are parsed once more; deletes are counted on the raw line.
 
+## Discovery watcher (EventIDs 153, 154)
+Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of one core), 7 MB of memory, most of it the hashes of
+148 330 package paths. In 40 s of ordinary work the probed functions were called by this project's own programs, git and the
+virtual machine's agent only; walks through directories are counted in the kernel. No record but those of the tests.
+Under a load of 600 program starts in 6.7 s, half of them Python (whose command line is read at each start), it used 0.15 s of CPU.
+
 ## DNS watcher (EventID 22)
 The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
 when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:

@@ -60,6 +60,14 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 | Shell escape from a program run with sudo | DET-115 |
 | System time changed | DET-116 (129) |
 | Hidden names in temporary directories | DET-117 |
+| Discovery commands, labelled with their technique | DET-118 |
+| Port scan, host sweep, by any program | DET-119 |
+| Directory and file sharing services asked | DET-120 |
+| sudoers, password policy, logs, Wi-Fi, browser and history files read | DET-121 to DET-126 (106) |
+| Decoy files | DET-127 |
+| List of processes read by a program of any name | DET-128 (153) |
+| Discovery by a program that no package installed | DET-129 |
+| Connections, neighbours, modules, hardware, logs, ... read, or a survey of the host, by a tool of any name | DET-130, DET-131 (154) |
 
 ## To do
 

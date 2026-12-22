@@ -413,7 +413,8 @@ section of their own:
 
 Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-tools` (a credential file read by the
 program it belongs to), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
-runtime on its own socket). They belong to DET-099 and DET-102 ([detection-registry.md](detection-registry.md)).
+runtime on its own socket) for DET-099 and DET-102, and `builtin-discovery-*` (the programs whose work it is to read sudoers,
+the password policy, the authentication log, Wi-Fi, browser and history files) for DET-121 to DET-126 ([detection-registry.md](detection-registry.md)).
 
 What changes:
 
