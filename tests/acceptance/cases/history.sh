@@ -1,6 +1,7 @@
 # shellcheck shell=sh
 # Shell history evasion: terminal input with TTY auditing (#85, EventID 134, DET-094/095/096), the history files
-# and variables of other programs (#86, DET-060), and the shell watcher's lines while the shell is open (#87).
+# and variables of other programs (#86, DET-060), the shell watcher's lines while the shell is open (#87), what
+# a shell does with its history (#100) and changes of the files (#101), both without any usual command (EventID 155).
 # Part of tests/acceptance/run.sh.
 
 # An interactive bash on a pseudo-terminal, with TTY auditing turned on for it only (as pam_tty_audit does at login):
@@ -108,3 +109,101 @@ for n, ok in res:
 sys.exit(bad)' "$CAP/EVENT-test87.json" "$TAG" "$open"
         tally 87 4
         wait "$sp" 2>/dev/null; }
+
+# Changes of the history in the shell's memory (EventID 155), each made without the usual text of the command
+t100() { elog=/var/log/auditd-modular/audit.log
+        systemctl is-active --quiet auditd-modular-shellwatch 2>/dev/null || { echo "SKIP  #100 shell watcher not running (deploy.sh --history)"; return; }
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test100.json"
+        pids=$(python3 -I "$REPO/tests/acceptance/history_session.py" shells "$TAG") || { echo "FAIL  #100 history_session.py failed"; FAIL=$((FAIL + 1)); return; }
+        sleep 5
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
+import json, sys
+cap, tag, pids = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+got = {n: [] for n in pids}
+for ln in sys.stdin:
+    if "auditd-modular-shellwatch HISTORY" not in ln:
+        continue
+    e = json.loads(ln)
+    h = e.get("EVENT", {}).get("History", {})
+    for n, p in pids.items():
+        if h.get("ProcessId") == p and e["EVENT"]["EventID"] == 155:
+            got[n].append((h["Action"], h.get("Reason"), tuple(e["EVENT"].get("DET", [])), tuple(e["EVENT"].get("MITRE", [])), h))
+            open(cap, "a").write(json.dumps(e) + "\n")
+P, C = (("DET-095",), ("T1690",)), (("DET-096",), ("T1070.003",))
+def one(n, action, reason, det, more=lambda h: True):
+    return [x[:4] for x in got[n]] == [(action, reason) + det] and more(got[n][0][4])
+res = [
+    ("a: an ordinary session, a repeated line and !!: nothing", not got["normal"]),
+    ("b: PROMPT_COMMAND with history -a, -c, -r: nothing", not got["prompt"]),
+    ("c: input of read -e: nothing", not got["read_e"]),
+    ("d: a line after a space: NotKept, Filter", one("space", "NotKept", "Filter", P)),
+    ("e: history off through a variable: NotKept, HistoryOff, for each line after it; and NotSaved, Exit",
+     sorted(x[:4] for x in got["off"]) == [("NotKept", "HistoryOff") + P] * 2 + [("NotSaved", "Exit") + P]),
+    ("f: history cleared through a variable: Cleared", one("clear", "Cleared", None, C)),
+    ("g: an entry deleted through a variable: EntryDeleted", one("delete", "EntryDeleted", None, C)),
+    ("h: HISTFILE unset through a variable: NotSaved, Exit", one("unset", "NotSaved", "Exit", P, lambda h: h["Lines"] == 3)),
+    ("i: HISTFILE set by read: SavedElsewhere, /dev/null", one("null", "SavedElsewhere", None, P, lambda h: h["File"] == "/dev/null")),
+    ("j: the shell kills itself: NotSaved, Killed", one("kill", "NotSaved", "Killed", P, lambda h: h["Lines"] == 3)),
+    ("k: a renamed copy of bash is watched too: NotKept", any(x[:4] == ("NotKept", "Filter") + P for x in got["copy"])),
+]
+bad = 0
+for n, ok in res:
+    print("%s  #100 %s" % ("PASS" if ok else "FAIL", n)); bad += not ok
+if bad:
+    print("      seen: " + json.dumps({n: [x[:3] for x in v] for n, v in got.items()}))
+sys.exit(bad)' "$CAP/EVENT-test100.json" "$TAG" "$pids"
+        tally 100 11; }
+
+# What a history file loses, whoever did it and however (EventID 155), and the write itself (DET-060)
+t101() { elog=/var/log/auditd-modular/audit.log
+        systemctl is-active --quiet auditd-modular-shellwatch 2>/dev/null || { echo "SKIP  #101 shell watcher not running (deploy.sh --history)"; return; }
+        for f in .zsh_history .mysql_history .psql_history .python_history; do
+          [ ! -e "/root/$f" ] && [ ! -L "/root/$f" ] || { echo "SKIP  #101 /root/$f exists"; return; }; done
+        es=$(wc -l < "$elog"); ei=$(stat -c %i "$elog"); rm -f "$CAP/EVENT-test101.json"
+        python3 -I "$REPO/tests/acceptance/history_session.py" files "$TAG" > /dev/null || { echo "FAIL  #101 history_session.py failed"; FAIL=$((FAIL + 1)); return; }
+        sleep 5
+        newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
+import json, sys
+cap, tag = sys.argv[1], sys.argv[2]
+lost, wrote = {}, {}
+for ln in sys.stdin:
+    if "\"History\"" not in ln:
+        continue
+    e = json.loads(ln)
+    ev = e.get("EVENT", {})
+    h = ev.get("History", {})
+    f = h.get("File", "").rsplit("/", 1)[-1]
+    if not h.get("File", "").startswith("/root/."):
+        continue
+    if ev.get("EventID") == 155:
+        lost.setdefault(f, []).append((h["Action"], h.get("Removed"), ev))
+    elif "SYSCALL" in e:
+        wrote.setdefault(f, []).append((h["Action"], e["SYSCALL"]["SYSCALL"], ev))
+    open(cap, "a").write(json.dumps(e) + "\n")
+C = lambda ev: ev.get("DET") == ["DET-096"] and ev.get("MITRE") == ["T1070.003"]
+def is1(f, action, removed, by):
+    v = [x for x in lost.get(f, []) if x[0] != "SavedElsewhere"]
+    return bool(v) and v[0][0] == action and v[0][1] in (removed if isinstance(removed, tuple) else (removed,)) and C(v[0][2]) and by in v[0][2].get("ChangedBy", {}).get("Image", "")
+def wr(f, action, call):
+    return any(a == action and c == call and "DET-060" in ev.get("DET", []) for a, c, ev in wrote.get(f, []))
+py = [x for x in lost.get(".python_history", [])]
+res = [
+    ("a: a line overwritten through mmap: LinesRemoved 1, and who opened the file", is1(".zsh_history", "LinesRemoved", 1, "python")
+     and wr(".zsh_history", "OpenedForWriting", "openat")),
+    ("b: emptied with openat2 (perhaps before the lines of the shell above were seen): Emptied", is1(".mysql_history", "Emptied", (20, 23), "python") and wr(".mysql_history", "OpenedForWriting", "openat2")),
+    ("c: deleted by a renamed copy of rm: FileDeleted 20, the copy named", is1(".psql_history", "FileDeleted", 20, tag + "-tidy")
+     and wr(".psql_history", "Deleted", "unlinkat")),
+    ("d: appended by a script: DET-060, nothing lost", wr(".python_history", "Appended", "openat")
+     and not any(a in ("LinesRemoved", "LinesInserted", "Emptied") for a, _, _ in py)),
+    ("e: replaced by a link to /dev/null: Linked, DET-095", any(a == "Linked" and ev["History"].get("Target") == "/dev/null"
+     and ev.get("DET") == ["DET-095"] for a, _, ev in py) and wr(".python_history", "Linked", "symlink")),
+    ("f: a bash that saves its lines is left out, its redirection is not", wr(".psql_history", "Appended", "openat")
+     and not any(ev["History"].get("Program") == "/usr/bin/bash" for _, _, ev in wrote.get(".mysql_history", []))),
+]
+bad = 0
+for n, ok in res:
+    print("%s  #101 %s" % ("PASS" if ok else "FAIL", n)); bad += not ok
+if bad:
+    print("      seen: " + json.dumps([{f: [x[:2] for x in v] for f, v in d.items()} for d in (lost, wrote)]))
+sys.exit(bad)' "$CAP/EVENT-test101.json" "$TAG"
+        tally 101 6; }
