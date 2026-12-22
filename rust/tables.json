@@ -64,7 +64,9 @@
   "154": "HostInfoRead",
   "155": "ShellHistoryChange",
   "156": "SustainedCpuUse",
-  "157": "SnapshotDelete"
+  "157": "SnapshotDelete",
+  "158": "NetworkFlow",
+  "159": "DataUpload"
  },
  "audit_units": [
   "auditd",
@@ -75,7 +77,8 @@
   "auditd-modular-procwatch",
   "auditd-modular-dnswatch",
   "auditd-modular-shellwatch",
-  "auditd-modular-enumwatch"
+  "auditd-modular-enumwatch",
+  "auditd-modular-flowwatch"
  ],
  "record_rules": [
   [
@@ -153,7 +156,8 @@
      "auditd-modular-procwatch",
      "auditd-modular-dnswatch",
      "auditd-modular-shellwatch",
-     "auditd-modular-enumwatch"
+     "auditd-modular-enumwatch",
+     "auditd-modular-flowwatch"
     ]
    ]
   ],
@@ -335,6 +339,46 @@
    [
     "prefix",
     "auditd-modular-enumwatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   158,
+   [
+    "prefix",
+    "auditd-modular-flowwatch FLOW"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   159,
+   [
+    "prefix",
+    "auditd-modular-flowwatch LARGE_UPLOAD"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   159,
+   [
+    "prefix",
+    "auditd-modular-flowwatch NEW_SENDER"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   142,
+   [
+    "prefix",
+    "auditd-modular-flowwatch"
    ]
   ],
   [
@@ -1081,6 +1125,27 @@
    ],
    "DET-098",
    null
+  ],
+  [
+   [
+    "USER:auditd-modular-flowwatch FLOW"
+   ],
+   "DET-132",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-flowwatch LARGE_UPLOAD"
+   ],
+   "DET-133",
+   null
+  ],
+  [
+   [
+    "USER:auditd-modular-flowwatch NEW_SENDER"
+   ],
+   "DET-134",
+   null
   ]
  ],
  "det_mitre": {
@@ -1310,6 +1375,10 @@
    "T1548",
    "T1098.007"
   ],
+  "DET-077": [
+   "T1068",
+   "T1574.006"
+  ],
   "DET-078": [
    "T1685.004"
   ],
@@ -1536,9 +1605,15 @@
    "T1654",
    "T1680"
   ],
-  "DET-077": [
-   "T1068",
-   "T1574.006"
+  "DET-132": [],
+  "DET-133": [
+   "T1041",
+   "T1048",
+   "T1567"
+  ],
+  "DET-134": [
+   "T1048",
+   "T1567"
   ]
  }
 }

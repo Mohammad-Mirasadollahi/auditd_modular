@@ -11,6 +11,7 @@ mod discovery;
 mod dns;
 mod exec;
 mod files;
+mod flow;
 mod netscan;
 mod service;
 mod window;
@@ -100,6 +101,15 @@ fn record_field(msg: &str, name: &str) -> Option<String> {
     })
 }
 
+/// EVENT.Program: what runs, how it was started, whether an installed package has it.
+fn program_object(r: &Ran, packaged: bool) -> Map<String, Value> {
+    let mut o = Map::new();
+    o.insert("Path".into(), Value::from(laurel_encode(r.path.as_bytes())));
+    o.insert("Kind".into(), Value::from(r.kind));
+    o.insert("Packaged".into(), Value::from(packaged));
+    o
+}
+
 fn user_text(ev: &Map<String, Value>) -> Option<&str> {
     let m = ev.get("USER")?.get("msg")?;
     m.as_str().or_else(|| m.get("text").and_then(|t| t.as_str()))
@@ -113,7 +123,7 @@ impl Detector {
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID)
+        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID | flow::FLOW_ID | flow::UPLOAD_ID)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
@@ -160,29 +170,14 @@ impl Detector {
             }
             3 if has(&[netscan::SCAN_DET, netscan::DIRECTORY_DET]) => self.runs(ev, t)?,
             11 | 106 if ev.get("SYSCALL")?.get("key")?.as_str()?.starts_with(DISCOVERY_KEYS) => self.runs(ev, t)?,
-            153 | 154 => {
-                let m = user_text(ev)?;
-                let pid: i64 = record_field(m, "pid")?.parse().ok()?;
-                match self.execs.ran(pid, t) {
-                    Some(r) => r.clone(),
-                    None => {
-                        let exe = record_field(m, "exe").filter(|e| !e.is_empty())?;
-                        let cmd = record_field(m, "cmdline").unwrap_or_default();
-                        ran(&exe, &cmd.split(' ').map(String::from).collect::<Vec<_>>(), None, "")
-                    }
-                }
-            }
+            153 | 154 => self.recorded(user_text(ev)?, t)?,
             _ => return None,
         };
         let packaged = self.packages.ran(&r)?;
         if packaged {
             return None;
         }
-        let mut o = Map::new();
-        o.insert("Path".into(), Value::from(laurel_encode(r.path.as_bytes())));
-        o.insert("Kind".into(), Value::from(r.kind));
-        o.insert("Packaged".into(), Value::from(false));
-        Some(Finding::new(UNPACKAGED_DET).with("Program", o))
+        Some(Finding::new(UNPACKAGED_DET).with("Program", program_object(&r, false)))
     }
 
     /// DET-130, DET-131: what a program of no package, or a shell itself, learned about the host, whatever it is called.
@@ -218,6 +213,34 @@ impl Detector {
         o.insert("Image".into(), Value::from(laurel_encode(r.exe.as_bytes())));
         o.insert("CommandLine".into(), Value::from(laurel_encode(r.cmd.as_bytes())));
         Some(o)
+    }
+
+    /// DET-132 to DET-134: bytes that left the host. An alert also says whether a package has the program, a fact beside it.
+    fn moved(&mut self, eid: i64, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let m = user_text(ev)?;
+        let mut f = flow::flow(m)?;
+        if let Some(p) = self.process(m, t).or_else(|| flow::process(m)) {
+            f = f.with("Process", p);
+        }
+        if eid == flow::UPLOAD_ID {
+            if let Some(r) = self.recorded(m, t) {
+                if let Some(o) = self.packages.ran(&r).map(|p| program_object(&r, p)) {
+                    f = f.with("Program", o);
+                }
+            }
+        }
+        Some(f)
+    }
+
+    /// What the process named in a watcher's record runs: from its exec event, else from the record.
+    fn recorded(&self, m: &str, t: f64) -> Option<Ran> {
+        let pid: i64 = record_field(m, "pid")?.parse().ok()?;
+        if let Some(r) = self.execs.ran(pid, t) {
+            return Some(r.clone());
+        }
+        let exe = record_field(m, "exe").filter(|e| !e.is_empty())?;
+        let cmd = record_field(m, "cmdline").unwrap_or_default();
+        Some(ran(&exe, &cmd.split(' ').map(String::from).collect::<Vec<_>>(), None, ""))
     }
 
     /// How the program of a process was started: "file", "script", "inline" or "stdin" (program.rs).
@@ -272,6 +295,7 @@ impl Detector {
             }
             153 => self.lister(ev, t).into_iter().collect(),
             154 => self.learned(ev, t).into_iter().collect(),
+            flow::FLOW_ID | flow::UPLOAD_ID => self.moved(eid, ev, t).into_iter().collect(),
             HISTORY_ID => self.history(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
             4 | 135 => service::stopped(ev).into_iter().collect(),
@@ -428,6 +452,11 @@ mod tests {
         let f = d.event(153, ev.as_object().unwrap(), "14.0:4");
         assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-128", UNPACKAGED_DET]);
         assert_eq!(f[0].objects[0].1["ProcessGuid"], "12.0:2");
+        // bytes sent: the program of the exec event
+        let ev = json!({"USER": {"msg": "auditd-modular-flowwatch LARGE_UPLOAD proto=tcp raddr=192.0.2.7 rport=443 sent=60000000 received=0 seconds=3600 pid=77 exe=\"\""}});
+        let f = d.event(159, ev.as_object().unwrap(), "14.5:4");
+        assert_eq!((f.len(), f[0].det, f[0].objects.iter().map(|o| o.0).collect::<Vec<_>>()), (1, "DET-133", vec!["Network", "Process", "Program"]));
+        assert_eq!((&f[0].objects[1].1["ProcessGuid"], &f[0].objects[2].1["Packaged"]), (&json!("12.0:2"), &json!(false)));
         // a survey of the host: the techniques of what was learned, and no others
         let ev = json!({"USER": {"msg": "auditd-modular-enumwatch HOST_SURVEY what=users,connections,x by=process pid=77 uid=0 comm=\"x\" exe=\"\" cmdline=\"\""}});
         let f = d.event(154, ev.as_object().unwrap(), "15.0:5");

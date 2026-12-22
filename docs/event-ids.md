@@ -132,6 +132,8 @@ connection. The original records stay unchanged next to `EVENT`.
 | 155 | ShellHistoryChange | a bash kept a line out of its history, cleared or deleted entries, or ended without saving; or a history file lost lines (shell watcher, `USER` record `auditd-modular-shellwatch HISTORY`, `HISTORY_FILE`; section "Shell history") | — |
 | 156 | SustainedCpuUse | a program of no package used half a core or more for five minutes while it was connected to another host (process watcher, `USER` record `auditd-modular-hostwatch CPU_NETWORK`) | — |
 | 157 | SnapshotDelete | a snapshot or volume was removed: an `ioctl` that deletes a Btrfs subvolume or a device-mapper device | — |
+| 158 | NetworkFlow | bytes a process sent to and received from another host, over all its connections to that service (byte count watcher, `USER` record `auditd-modular-flowwatch FLOW`) | — |
+| 159 | DataUpload | a program sent much more to a host than it got from there, or sends to a network for the first time (byte count watcher, `auditd-modular-flowwatch LARGE_UPLOAD`, `NEW_SENDER`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -153,7 +155,7 @@ event also has a `SYSCALL` record:
 | `USER_AUTH`, `USER_LOGIN` | 132 | — |
 | `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch` or `auditd-modular-enumwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch` or `auditd-modular-flowwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -172,6 +174,10 @@ event also has a `SYSCALL` record:
 | `USER` | 109 | text starts with `auditd-modular-enumwatch AGENT_CONNECT` |
 | `USER` | 125 | text starts with `auditd-modular-enumwatch LISTEN_UNBOUND` |
 | `USER` | 142 | text starts with `auditd-modular-enumwatch` (any other) |
+| `USER` | 158 | text starts with `auditd-modular-flowwatch FLOW` |
+| `USER` | 159 | text starts with `auditd-modular-flowwatch LARGE_UPLOAD` |
+| `USER` | 159 | text starts with `auditd-modular-flowwatch NEW_SENDER` |
+| `USER` | 142 | text starts with `auditd-modular-flowwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
@@ -509,6 +515,9 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-shellwatch LINE` | DET-094 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-enumwatch PROCESS_LIST` | DET-128 | from the registry |
+| `USER` `auditd-modular-flowwatch FLOW` | DET-132 | from the registry |
+| `USER` `auditd-modular-flowwatch LARGE_UPLOAD` | DET-133 | from the registry |
+| `USER` `auditd-modular-flowwatch NEW_SENDER` | DET-134 | from the registry |
 | `USER` `auditd-modular-enumwatch NAMESPACE_CLONE` | DET-011 | from the registry |
 | `USER` `auditd-modular-enumwatch MEMORY_ACCESS` | DET-114 | from the registry |
 | `USER` `auditd-modular-enumwatch AGENT_CONNECT` | DET-113 | from the registry |
@@ -548,6 +557,8 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path`, `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`) |
 | DET-130 | 154 (`HOST_INFO`) | `Discovery`, `Process` | `Information`: one kind; `Process` as for DET-128 |
 | DET-131 | 154 (`HOST_SURVEY`) | `Discovery`, `Process` | `Information`: the kinds; the process is the one that completed them |
+| DET-132 | 158 | `Network`, `Process` | [below](#bytes-sent-byte-count-watcher) |
+| DET-133, DET-134 | 159 | `Network`, `Process`, `Program` | the same; `Program` {`Path`, `Kind`, `Packaged`}, here also for a program of a package |
 
 - DET-118 to DET-120, DET-130 and DET-131 cover several techniques: `EVENT.MITRE` gets only those of the command, service or
   information found.
@@ -736,6 +747,40 @@ dropped=N`). A function that a kernel does not have is left out (`probes` is the
 
 Not seen: what a program learns without one of these sources (`uname(2)`, `getuid(2)`, the clock, the time zone, its own
 environment), code injected into a packaged program, and a program that the attacker installed as a package.
+
+### Bytes sent (byte count watcher)
+Audit records that a connection is opened, not what goes through it. `auditd-modular-flowwatch` (its own service, `deploy.sh --flowwatch`) lets the kernel
+add up the bytes of each thread and connection ([histogram triggers](https://docs.kernel.org/trace/histogram.html) on the
+tracepoints `sock_send_length` and `sock_recv_length`, no eBPF program) and reads the sums once a second. Every send passes there: `write`,
+`sendfile`, `splice` and io_uring too.
+
+```
+auditd-modular-flowwatch FLOW dir=out proto=tcp raddr=198.51.100.7 rport=443 sent=1200000 received=5200 connections=3 seconds=14 pid=4242 ppid=4100 uid=1000 auid=1000 ses=3 state=gone comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-flowwatch FLOW dir=in proto=tcp raddr=198.51.100.7 lport=22 sent=900000 received=3000 connections=1 seconds=60 pid=900 ...
+auditd-modular-flowwatch LARGE_UPLOAD proto=tcp raddr=198.51.100.7 rport=443 sent=51000000 received=20000 seconds=3600 pid=4242 ...
+auditd-modular-flowwatch NEW_SENDER net=198.51.100.0/24 proto=tcp raddr=198.51.100.7 rport=443 sent=1200000 program=file pid=4242 ...
+```
+
+| Record | EventID | When |
+| :--- | ---: | :--- |
+| `FLOW` | 158, DET-132 | nothing moved for 10 s, the process runs another program, or every 5 minutes of a long transfer; from 10 000 bytes sent on. A smaller sum is kept for an hour and grows |
+| `LARGE_UPLOAD` | 159, DET-133 | at once: 50 MB more sent to a host than received from it, by one program within an hour |
+| `NEW_SENDER` | 159, DET-134 | at once: 1 MB sent to a network this program never sent as much to; not in the first 7 days. `program`: how it is known (`package`, `file`, `script`, `code`, `kernel`, `unknown`) |
+
+The enricher puts the numbers into `EVENT`, so a search does not read text:
+
+| Field of `EVENT.Network` | From |
+| :--- | :--- |
+| `Direction` | `outbound`: this host opened the connection (every datagram counts as such); `inbound`: accepted here, the data is fetched |
+| `DestinationIp`, or `SourceIp` when inbound | `raddr` |
+| `DestinationPort` | the port of the service: `rport`, or `lport` when inbound |
+| `Protocol` | `tcp`, `udp`, `icmp`, `icmp6`, `sctp`, `mptcp`, or the address family (`vsock`, `packet`, `bluetooth`, ...), whose peer is not read |
+| `BytesSent`, `BytesReceived`, `Connections`, `DurationSeconds` | of this record only; add up the records of a long transfer. `Connections` stops at 1 024 |
+| `DestinationNetwork` | `net` of `NEW_SENDER` |
+
+`EVENT.Process` is the program of the process's exec event, or what the record says. More than 100 `FLOW` records a second are counted in
+`ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). Limits: the registry,
+[DET-132 to DET-134](detection-registry.md#exfiltration-det-132-to-det-134).
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any
