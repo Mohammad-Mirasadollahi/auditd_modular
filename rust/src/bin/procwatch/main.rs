@@ -46,6 +46,7 @@
 //! Sources: linux/cn_proc.h, linux/connector.h https://github.com/torvalds/linux/blob/master/include/uapi/linux/cn_proc.h
 //!          proc(5) https://man7.org/linux/man-pages/man5/proc.5.html
 
+mod busy;
 mod connector;
 mod connwatch;
 mod exewatch;
@@ -82,6 +83,9 @@ fn main() {
     auditd_modular::version_flag("auditd-modular-procwatch");
     if std::env::args().nth(1).as_deref() == Some("--hidden-scan") {
         std::process::exit(hidden::scan_once());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--busy-scan") {
+        std::process::exit(busy::scan_once(std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(300)));
     }
     install_signals();
     // listen first, then scan: no process falls between the two

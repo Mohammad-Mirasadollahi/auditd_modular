@@ -1,4 +1,13 @@
-//! Reverse and bind shells: a shell or interpreter whose standard input or output is a network connection (DET-097).
+//! Reverse and bind shells (DET-097): what a program's standard input and output are, not what it is called.
+//!
+//! - any program with a TCP or UDP connection as descriptor 0, 1 or 2 (`cat <&5`, a tool of one's own). An installed server that
+//!   init, inetd or sshd started with its connection is left out, a shell or interpreter never;
+//! - a shell that reads commands from a pipe, FIFO, pseudo-terminal or socket pair whose other end is held by a process
+//!   that has a connection: a program, script or inline code of no package, or a tool that carries connections (nc, socat).
+//!   A copy of a shell under another name is recognised by its build ID (identity.rs).
+//! A shell that runs a script or the text of -c counts only behind such a tool.
+//! Not found: a shell that lives less than two seconds, a program that carries out commands itself, a relay of several
+//! processes of which none has both the connection and the shell's input.
 //!
 //! Sources: T1059.004 https://attack.mitre.org/techniques/T1059/004/, T1571 https://attack.mitre.org/techniques/T1571/,
 //! proc_pid_fd(5) https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html ("socket:[inode]"), proc_pid_net(5)
@@ -6,12 +15,15 @@
 //! https://gtfobins.github.io/.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use auditd_modular::package::Packages;
+use auditd_modular::program::{program_of, Program};
 use crate::hostwatch::who;
 
-const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "busybox"];
-const INTERPRETERS: &[&str] = &["python", "perl", "ruby", "php", "node", "lua", "gawk", "mawk"];
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash", "busybox"];
+const INTERPRETERS: &[&str] = &["python", "perl", "ruby", "php", "node", "lua", "gawk", "mawk", "ld.so"];
 /// Tools that carry a connection to a shell over a pipe (`mkfifo f; sh <f | nc host port >f`) or as its parent (`socat EXEC:`)
-const CARRIERS: &[&str] = &["nc", "ncat", "netcat", "socat", "telnet", "openssl"];
+const CARRIERS: &[&str] = &["nc", "ncat", "netcat", "socat", "telnet", "openssl", "busybox", "ssh", "curl", "wget"];
 
 /// What is needed of one process: parent, start time, the link texts of descriptors 0, 1 and 2, and its sockets.
 #[derive(Clone, Default, Debug)]
@@ -79,38 +91,141 @@ fn connection(pid: i32, ino: &str) -> Option<Conn> {
     })
 }
 
-/// A connection of a carrier: any of its descriptors.
+/// The connections and listening sockets of a process.
+pub(crate) fn connections(pid: i32) -> Vec<Conn> {
+    let Ok(d) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else { return Vec::new() };
+    let mine: HashSet<String> = d.flatten().take(1024).filter_map(|e| inode(std::fs::read_link(e.path()).ok()?.to_str()?, "socket").map(String::from)).collect();
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (f, proto) in [("tcp", "tcp"), ("tcp6", "tcp"), ("udp", "udp"), ("udp6", "udp")] {
+        for l in std::fs::read_to_string(format!("/proc/{}/net/{}", pid, f)).unwrap_or_default().lines().skip(1) {
+            let c: Vec<&str> = l.split_ascii_whitespace().collect();
+            if !c.get(9).map_or(false, |i| mine.contains(*i)) {
+                continue;
+            }
+            if let (Some(local), Some(peer)) = (address(c[1]), address(c[2])) {
+                // a UDP socket without a peer is no connection
+                let listening = proto == "tcp" && c[3] == "0A";
+                if listening || !peer.ends_with(":0") {
+                    out.push(Conn { proto, local, peer, listening });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn carried(pid: i32) -> Option<Conn> {
-    std::fs::read_dir(format!("/proc/{}/fd", pid)).ok()?.flatten().take(256).find_map(|e| {
-        let l = std::fs::read_link(e.path()).ok()?;
-        connection(pid, inode(l.to_str()?, "socket")?).filter(|c| !c.listening)
-    })
+    connections(pid).into_iter().find(|c| !c.listening)
 }
 
 #[derive(Default)]
 pub(crate) struct Shells {
-    /// (pid, start time) already reported
+    /// (pid, start time) already reported, or found to be in order for good
     seen: HashSet<(i32, u64)>,
-    /// (pid, start time) with a socket that is no connection (a Unix socket) -> its descriptors and the looks until it is
-    /// asked again: the kernel walks its whole connection table for each read of /proc/PID/net/tcp
+    /// (pid, start time) looked at without a result -> its descriptors and the looks until it is asked again: the kernel
+    /// walks its whole connection table for each read of /proc/PID/net/tcp
     other: HashMap<(i32, u64), ([String; 3], u32)>,
+    /// pid of a program that is no shell -> its file, how often it was looked at
+    rest: HashMap<i32, (String, u32)>,
 }
 
-/// Looks (two seconds each) before a socket that was no connection is asked again
+/// Looks (two seconds each) before a process without a result is asked again
 const ASK_AGAIN: u32 = 15;
+/// Looks at a new program that is no shell before it is only looked at every ASK_AGAIN
+const YOUNG: u32 = 3;
+/// How long one look may search all descriptors of the host
+const BUDGET: Duration = Duration::from_millis(100);
+/// Installed programs that hand a connection to the program they start, or give a shell on it, as their work
+const LOGIN: &[&str] = &["sshd", "sshd-session", "sshd-auth", "systemd", "inetd", "xinetd", "in.telnetd", "telnetd", "mosh-server"];
+
+/// The other end of what a shell reads from.
+#[derive(Clone, Debug, PartialEq)]
+enum End {
+    /// link text of a pipe or path of a FIFO
+    Pipe(String),
+    /// number of a pseudo-terminal
+    Pty(u32),
+}
+
+fn end(stdin: &str) -> Option<End> {
+    if let Some(n) = stdin.strip_prefix("/dev/pts/") {
+        return n.parse().ok().map(End::Pty);
+    }
+    inode_or_path(stdin).map(|p| End::Pipe(if p.starts_with('/') { p } else { format!("pipe:[{}]", p) }))
+}
+
+/// Who holds the other ends: (index of the end, holder), from the descriptors of all processes.
+fn holders(ends: &[(i32, End)], pids: &[i32]) -> Vec<(usize, i32)> {
+    let start = Instant::now();
+    let mut out = Vec::new();
+    for pid in pids {
+        if start.elapsed() > BUDGET {
+            break;
+        }
+        for e in std::fs::read_dir(format!("/proc/{}/fd", pid)).into_iter().flatten().flatten().take(1024) {
+            let Ok(l) = std::fs::read_link(e.path()) else { continue };
+            let Some(l) = l.to_str() else { continue };
+            if l.starts_with("pipe:") || l.starts_with('/') {
+                out.extend(ends.iter().enumerate().filter(|(_, (p, x))| p != pid && *x == End::Pipe(l.into())).map(|(i, _)| (i, *pid)));
+            }
+            if l == "/dev/ptmx" || l == "/dev/pts/ptmx" {
+                // proc_pid_fdinfo(5): the number of the terminal
+                let n = std::fs::read_to_string(format!("/proc/{}/fdinfo/{}", pid, e.file_name().to_string_lossy())).unwrap_or_default();
+                let n = n.lines().find_map(|l| l.strip_prefix("tty-index:")?.trim().parse::<u32>().ok());
+                out.extend(ends.iter().enumerate().filter(|(_, (_, x))| n.map_or(false, |n| *x == End::Pty(n))).map(|(i, _)| (i, *pid)));
+            }
+        }
+    }
+    out
+}
+
+/// A shell that reads commands: from a terminal, a pipe or a socket, not a script or the text of -c.
+fn reads_commands(pid: i32, name: &str) -> bool {
+    let cmd = std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
+    let argv: Vec<String> = cmd.strip_suffix(b"\0").unwrap_or(&cmd).split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    program_of(name, argv.get(1..).unwrap_or(&[])) == Program::Stdin
+}
 
 impl Shells {
     /// The records of shells on a connection that were not there at the last look.
-    pub(crate) fn look(&mut self, names: &HashMap<i32, String>, read: fn(i32) -> Option<Proc>) -> Vec<String> {
+    pub(crate) fn look(&mut self, names: &HashMap<i32, String>, exes: &HashMap<i32, String>, packages: &mut Packages,
+                       read: fn(i32) -> Option<Proc>) -> Vec<String> {
         let is = |p: &i32, l: &[&str]| names.get(p).map_or(false, |n| l.contains(&n.as_str()));
+        let empty = String::new();
+        let exe = |p: &i32| exes.get(p).unwrap_or(&empty);
         let mut now = HashSet::new();
         let mut other = HashMap::new();
         let mut out = Vec::new();
-        // the pipe a carrier writes to -> the carrier
-        let pipes: HashMap<String, i32> = names.keys().filter(|p| is(p, CARRIERS)).filter_map(|p| Some((*p, read(*p)?)))
-            .filter_map(|(p, x)| Some((inode_or_path(&x.fds[1])?, p))).collect();
-        let mut pids: Vec<i32> = names.keys().copied().filter(|p| is(p, SHELLS) || is(p, INTERPRETERS)).collect();
+        // programs that are no shell: when they are new, then once in a while
+        self.rest.retain(|p, r| exes.get(p) == Some(&r.0));
+        let mut pids: Vec<i32> = Vec::new();
+        for p in names.keys() {
+            if is(p, SHELLS) || is(p, INTERPRETERS) {
+                pids.push(*p);
+                continue;
+            }
+            let r = self.rest.entry(*p).or_insert_with(|| (exe(p).clone(), 0));
+            r.1 += 1;
+            if r.1 <= YOUNG || (r.1 + *p as u32) % ASK_AGAIN == 0 {
+                pids.push(*p);
+            }
+        }
         pids.sort_unstable();
+        // shells whose input has another end: (pid, end)
+        let mut ends: Vec<(i32, End)> = Vec::new();
+        let mut waiting: HashMap<i32, (Proc, (i32, u64))> = HashMap::new();
+        let mut reading: HashMap<i32, bool> = HashMap::new();
+        let tools = names.values().any(|n| CARRIERS.contains(&n.as_str()));
+        let mut tell = |now: &mut HashSet<(i32, u64)>, k, p: &Proc, via: String, c: Conn| {
+            now.insert(k);
+            let (uid, w) = who(k.0);
+            let kind = if is(&k.0, SHELLS) { "shell" } else if is(&k.0, INTERPRETERS) { "interpreter" } else { "program" };
+            out.push(format!("SOCKET_SHELL pid={} ppid={} uid={} via={} proto={} local={} peer={} kind={} exe={} {}", k.0, p.ppid, uid, via, c.proto,
+                             c.local, c.peer, kind, crate::output::enc_cap(exe(&k.0).as_bytes()), w));
+        };
         for pid in pids {
             let Some(p) = read(pid) else { continue };
             let k = (pid, p.start);
@@ -118,34 +233,80 @@ impl Shells {
                 now.insert(k);
                 continue;
             }
-            let wait = self.other.get(&k).filter(|o| o.0 == p.fds && o.1 > 0).map(|o| o.1);
-            let socket = p.fds.iter().any(|l| l.starts_with("socket:"));
-            let direct = if wait.is_some() { None } else { p.fds.iter().enumerate().filter_map(|(i, l)| Some((i, inode(l, "socket")?)))
-                .find_map(|(i, ino)| connection(pid, ino).filter(|c| !c.listening).map(|c| (i, c))) };
-            if socket && direct.is_none() {
-                other.insert(k, (p.fds.clone(), wait.map_or(ASK_AGAIN, |w| w - 1)));
-            }
             let shell = is(&pid, SHELLS);
-            let found = if let Some((i, c)) = direct {
-                Some((format!("socket fd={}", i), c))
-            } else if shell && is(&p.ppid, CARRIERS) {
-                carried(p.ppid).map(|c| (format!("parent carrier={}", p.ppid), c))
-            } else if shell {
-                inode_or_path(&p.fds[0]).and_then(|i| pipes.get(&i)).and_then(|h| Some((format!("pipe carrier={}", h), carried(*h)?)))
-            } else {
-                None
-            };
-            if let Some((via, c)) = found {
-                now.insert(k);
-                let (uid, w) = who(pid);
-                out.push(format!("SOCKET_SHELL pid={} ppid={} uid={} via={} proto={} local={} peer={} {}", pid, p.ppid, uid, via, c.proto,
-                                 c.local, c.peer, w));
+            let known = shell || is(&pid, INTERPRETERS);
+            let wait = self.other.get(&k).filter(|o| o.0 == p.fds && o.1 > 0).map(|o| o.1);
+            if let Some(w) = wait {
+                other.insert(k, (p.fds.clone(), w - 1));
+                continue;
+            }
+            let direct = p.fds.iter().enumerate().filter_map(|(i, l)| Some((i, inode(l, "socket")?)))
+                .find_map(|(i, ino)| connection(pid, ino).filter(|c| !c.listening && !c.peer.ends_with(":0")).map(|c| (i, c)));
+            if let Some((i, c)) = direct {
+                // an installed server that init, inetd or sshd gave its connection
+                if !known && packages.has(exe(&pid)) == Some(true)
+                    && (p.ppid == 1 || is(&pid, LOGIN) || (is(&p.ppid, LOGIN) && packages.has(exe(&p.ppid)) == Some(true))) {
+                    continue;
+                }
+                tell(&mut now, k, &p, format!("socket fd={}", i), c);
+                continue;
+            }
+            // a text of -c or a script may read commands itself (`while read c; do eval "$c"; done`); it counts only behind a
+            // tool that carries connections, since agents of no package start such shells all the time
+            let reads = shell && reads_commands(pid, &names[&pid]);
+            if !shell || !(reads || tools) {
+                if known {
+                    other.insert(k, (p.fds.clone(), ASK_AGAIN));
+                }
+                continue;
+            }
+            // the program that started it holds a connection, and what they share is a socket pair or nothing that tells
+            if is(&p.ppid, CARRIERS) || (reads && p.fds[0].starts_with("socket:") && carries(p.ppid, names, exe(&p.ppid), packages)) {
+                if let Some(c) = carried(p.ppid) {
+                    tell(&mut now, k, &p, format!("parent carrier={}", p.ppid), c);
+                    continue;
+                }
+            }
+            match end(&p.fds[0]) {
+                Some(e) => {
+                    ends.push((pid, e));
+                    reading.insert(pid, reads);
+                    waiting.insert(pid, (p, k));
+                }
+                None => {
+                    other.insert(k, (p.fds.clone(), ASK_AGAIN));
+                }
+            }
+        }
+        if !ends.is_empty() {
+            let mut all: Vec<i32> = names.keys().copied().collect();
+            all.sort_unstable_by(|a, b| b.cmp(a));
+            for (i, holder) in holders(&ends, &all) {
+                let pid = ends[i].0;
+                if !waiting.contains_key(&pid) || !(is(&holder, CARRIERS) || (reading[&pid] && carries(holder, names, exe(&holder), packages))) {
+                    continue;
+                }
+                if let Some(c) = carried(holder) {
+                    let (p, k) = waiting.remove(&pid).unwrap();
+                    let via = if matches!(ends[i].1, End::Pty(_)) { "pty" } else { "pipe" };
+                    tell(&mut now, k, &p, format!("{} carrier={}", via, holder), c);
+                }
+            }
+            for (_, (p, k)) in waiting {
+                other.insert(k, (p.fds, ASK_AGAIN));
             }
         }
         self.seen = now;
         self.other = other;
         out
     }
+}
+
+/// Whether a holder of the other end counts when it has a connection: any program, script or inline code of no package,
+/// whatever it is called, and the installed tools whose work is to carry a connection. An installed terminal, editor or
+/// sshd that has one is not.
+fn carries(pid: i32, names: &HashMap<i32, String>, exe: &str, packages: &mut Packages) -> bool {
+    names.get(&pid).map_or(false, |n| CARRIERS.contains(&n.as_str())) || !crate::busy::packaged(pid, exe, packages)
 }
 
 /// A pipe by its inode, a FIFO by its path (mkfifo): what two processes share.

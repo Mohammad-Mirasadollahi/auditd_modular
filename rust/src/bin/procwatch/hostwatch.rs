@@ -1,7 +1,8 @@
 //! What no audit rule can see, looked for in /proc every two seconds (records `auditd-modular-hostwatch ...`):
 //!
-//! - SOCKET_SHELL (DET-097, EventID 150): a shell or interpreter whose standard input or output is a TCP or UDP
-//!   connection, or that a network tool (nc, socat, ...) feeds: a reverse or bind shell (stdio.rs);
+//! - SOCKET_SHELL (DET-097, EventID 150): a program whose standard input or output is a TCP or UDP connection, or a shell
+//!   whose pipe or pseudo-terminal a process with a connection holds: a reverse or bind shell (stdio.rs);
+//! - CPU_NETWORK (DET-098, EventID 156): a program of no package that is busy for minutes and talks to another host (busy.rs);
 //! - KERNEL_HELPER (DET-101, EventID 152): the program the kernel starts as root on the host was changed:
 //!   core_pattern, modprobe, hotplug, poweroff_cmd, uevent_helper, release_agent of cgroup v1 (helpers.rs). The value is
 //!   compared, so a write from a container, which audit's /proc rule does not match, is seen as well;
@@ -12,7 +13,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use auditd_modular::identity::{loader_name, Identity, LOADER};
+use auditd_modular::package::Packages;
 use auditd_modular::stop_signal;
+use crate::busy::{self, Busy};
 use crate::helpers::Helpers;
 use crate::hidden::Hidden;
 use crate::memopen::MemOpen;
@@ -43,12 +47,48 @@ pub(crate) fn listed() -> HashSet<i32> {
         .unwrap_or_default()
 }
 
-/// The file name of a process's program, without a version ("python3.14" -> "python"); None: a kernel thread or gone.
-pub(crate) fn program(pid: i32) -> Option<String> {
-    let p = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?;
-    let n = p.file_name()?.to_str()?.trim_end_matches(" (deleted)");
+/// The link text of a process's program; None: a kernel thread or gone.
+pub(crate) fn exe_path(pid: i32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{}/exe", pid)).ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// The file name of a program, without a version ("python3.14" -> "python").
+fn program(exe: &str) -> String {
+    let n = exe.rsplit('/').next().unwrap_or(exe).trim_end_matches(" (deleted)");
+    if loader_name(n) {
+        return LOADER.into(); // `ld.so /usr/bin/sh`: what it runs is its argument
+    }
     let s = n.split('.').next().unwrap_or(n).trim_end_matches(|c: char| c.is_ascii_digit());
-    Some(if s.is_empty() { n } else { s }.to_string())
+    if s.is_empty() { n } else { s }.to_string()
+}
+
+/// Names of the programs that run: a copy of an installed shell or interpreter has the name of the original.
+#[derive(Default)]
+struct Names {
+    identity: Identity,
+    /// (link text, inode) of a file outside the system directories -> the original's name
+    copies: HashMap<(String, u64), Option<&'static str>>,
+}
+
+impl Names {
+    fn of(&mut self, exes: &HashMap<i32, String>) -> HashMap<i32, String> {
+        use std::os::unix::fs::MetadataExt;
+        let mut used = HashSet::new();
+        let r = exes.iter().map(|(pid, e)| {
+            if ["/usr/bin/", "/usr/sbin/", "/usr/lib"].iter().any(|d| e.starts_with(d)) && !e.ends_with(" (deleted)") {
+                return (*pid, program(e));
+            }
+            // through /proc, so also a deleted file and one in another mount namespace
+            let link = format!("/proc/{}/exe", pid);
+            let k = (e.clone(), std::fs::metadata(&link).map_or(0, |m| m.ino()));
+            let identity = &mut self.identity;
+            let n = *self.copies.entry(k.clone()).or_insert_with(|| identity.look(&link));
+            used.insert(k);
+            (*pid, n.map_or_else(|| program(e), String::from))
+        }).collect();
+        self.copies.retain(|k, _| used.contains(k));
+        r
+    }
 }
 
 pub(crate) fn host_watch() {
@@ -56,17 +96,19 @@ pub(crate) fn host_watch() {
     let mut helpers = Helpers::new();
     let mut hidden = Hidden::new();
     let mut mem = MemOpen::new();
+    let mut names_of = Names::default();
+    let mut packages = Packages::new();
+    let mut busy = Busy::new(busy::LONG);
     let mut dropped = 0usize;
     let mut last_alert: Option<Instant> = None;
     let mut tick = 0u64;
     while stop_signal() == 0 {
         let start = Instant::now();
         let pids = listed();
-        let names: HashMap<i32, String> = pids.iter().filter_map(|p| Some((*p, program(*p)?))).collect();
-        let mut out = Vec::new();
-        for s in shells.look(&names, stdio::read_process) {
-            out.push(s);
-        }
+        let exes: HashMap<i32, String> = pids.iter().filter_map(|p| Some((*p, exe_path(*p)?))).collect();
+        let names = names_of.of(&exes);
+        let mut out = shells.look(&names, &exes, &mut packages, stdio::read_process);
+        out.extend(busy.look(&pids, &mut packages));
         out.extend(helpers.look(tick % 5 == 0, &pids));
         out.extend(hidden.look(&pids));
         mem.update(&names);
