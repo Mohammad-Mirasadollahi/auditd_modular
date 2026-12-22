@@ -58,7 +58,7 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | 133 | FirewallConfigChange | Change (Network_Changes) | `change` `network` | all |
 | 6, 115, 120, 121 | DriverLoad, MountChange, KernelModuleUnload, KernelImageLoad | Change (Endpoint_Changes) | `change` `endpoint` | all |
 | 132 | UserAuthentication | Authentication | `authentication` | every `USER_AUTH`, `USER_LOGIN` with `res=success` |
-| 150-154 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead | Alerts | `alert` | all |
+| 150-155 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange | Alerts | `alert` | all |
 | 140-143 | IntegrityCheck, CapacityWarning, ProcessWatchStatus, EnricherStatus | Alerts | `alert` | level `ALERT` or `WARN` |
 
 Not in any data model, searchable as they are (by `auditd_event_id`, `EVENT.*` and the JSON fields; the common
@@ -151,7 +151,7 @@ made it), `dest` = host. A password login over SSH that succeeds gives two event
 with a key may give the second only. Field names and values: Splunk's
 [Authentication model](https://github.com/splunk/pytest-splunk-addon/blob/main/pytest_splunk_addon/data_models/Authentication.json).
 
-Alerts (150-154): `severity=high` (`medium` for 153 and 154), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
+Alerts (150-155): `severity=high` (`medium` for 153, 154 and 155), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
 command line of the process for an audit event.
 
 Alerts (140-143, `ALERT` and `WARN` only): `app=auditd-modular`, `severity` (`critical` for the integrity check's
