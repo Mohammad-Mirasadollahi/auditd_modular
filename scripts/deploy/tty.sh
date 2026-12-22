@@ -1,8 +1,8 @@
 # shellcheck shell=sh
 # TTY auditing (--tty-audit USERS|off; EventID 134, docs/event-ids.md "Terminal input"): pam_tty_audit for the
 # interactive sessions of USERS, so the kernel records what they type, and the shell watcher
-# (auditd-modular-shellwatch), which reports each line of their bash at once (the kernel writes a shell's input only
-# when it exits or 4 096 bytes are typed). Off by default and not part of --all: it
+# (auditd-modular-shellwatch, installed by services.sh), which reports each line of their bash at once (the kernel writes a
+# shell's input only when it exits or 4 096 bytes are typed). Off by default and not part of --all: it
 # records every key typed in those sessions (secrets typed on a command line included; input with echo off, such
 # as password prompts, is not recorded). Part of scripts/deploy.sh, sourced by it: uses and sets its variables.
 #
@@ -17,13 +17,12 @@ SW_CONF=/etc/auditd-modular/shellwatch.conf
 if [ -n "$TTY_USERS" ]; then
   echo "== TTY auditing (pam_tty_audit)"
   if [ "$TTY_USERS" = off ]; then
-    if [ -f /etc/systemd/system/auditd-modular-shellwatch.service ]; then
-      echo "remove: shell watcher (auditd-modular-shellwatch; its probe goes when it stops)"
-      run systemctl disable --now auditd-modular-shellwatch.service
-      run mkdir -p "$BACKUP"
-      run mv /etc/systemd/system/auditd-modular-shellwatch.service /usr/local/sbin/auditd-modular-shellwatch "$BACKUP/"
-      [ -f "$SW_CONF" ] && run mv "$SW_CONF" "$BACKUP/"
-      run systemctl daemon-reload
+    # the watcher stays for the changes of the shell history (EventID 155), without the text of any line
+    if [ -f "$SW_CONF" ] && [ "$(cat "$SW_CONF")" != "USERS=" ]; then
+      echo "change: $SW_CONF (USERS=): the shell watcher records no typed lines; it still reports changes of the history"
+      run mkdir -p "$BACKUP"; run cp -p "$SW_CONF" "$BACKUP/"
+      if [ "$APPLY" -eq 1 ]; then echo "USERS=" > "$SW_CONF"; fi
+      run systemctl try-restart auditd-modular-shellwatch.service
     fi
     if [ -f "$TTY_PROFILE" ]; then
       echo "remove: $TTY_PROFILE (new sessions are not recorded; running ones keep it until they end)"
@@ -56,24 +55,5 @@ EOF
       run env DEBIAN_FRONTEND=noninteractive pam-auth-update --package --enable auditd-modular-tty
     fi
     rm -f "$tmp"
-  fi
-  if [ "$TTY_USERS" != off ]; then
-    echo "== Shell watcher (auditd-modular-shellwatch): each bash line of $TTY_USERS at once"
-    for pair in "rust/target/release/auditd-modular-shellwatch:/usr/local/sbin/auditd-modular-shellwatch:0755" \
-                "auditd/systemd/auditd-modular-shellwatch.service:/etc/systemd/system/auditd-modular-shellwatch.service:0644"; do
-      src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
-      if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
-      echo "install: $dst"
-      if [ -f "$dst" ]; then run mkdir -p "$BACKUP"; run cp -p "$dst" "$BACKUP/"; fi
-      run install -m "$mode" "$src" "$dst"
-    done
-    if [ -f "$SW_CONF" ] && [ "$(cat "$SW_CONF")" = "USERS=$TTY_USERS" ]; then echo "unchanged: $SW_CONF"; else
-      echo "install: $SW_CONF (USERS=$TTY_USERS)"
-      run install -d -m 0755 /etc/auditd-modular
-      if [ "$APPLY" -eq 1 ]; then printf 'USERS=%s\n' "$TTY_USERS" > "$SW_CONF"; chmod 0644 "$SW_CONF"; fi
-    fi
-    run systemctl daemon-reload
-    run systemctl enable auditd-modular-shellwatch.service
-    run systemctl restart auditd-modular-shellwatch.service
   fi
 fi

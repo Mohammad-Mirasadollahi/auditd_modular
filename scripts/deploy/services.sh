@@ -114,3 +114,33 @@ if [ "$DO_ENUM" -eq 1 ]; then
     run systemctl restart auditd-modular-enumwatch.service
   fi
 fi
+
+# also with --tty-audit USERS, which sets whose lines it records (tty.sh)
+if [ "$DO_HIST" -eq 1 ] || { [ -n "$TTY_USERS" ] && [ "$TTY_USERS" != off ]; }; then
+  echo "== Shell watcher (auditd-modular-shellwatch): changes of the shell history"
+  SW_CONF=/etc/auditd-modular/shellwatch.conf
+  # not every kernel has uprobe events (CONFIG_UPROBE_EVENTS); a container has no tracefs
+  if [ ! -e /sys/kernel/tracing/uprobe_events ] && [ ! -e /sys/kernel/debug/tracing/uprobe_events ]; then
+    echo "NOTE: not installed: this kernel has no uprobe_events in /sys/kernel/tracing (EventID 155 and typed lines are not available)"
+  else
+    for pair in "rust/target/release/auditd-modular-shellwatch:/usr/local/sbin/auditd-modular-shellwatch:0755" \
+                "auditd/systemd/auditd-modular-shellwatch.service:/etc/systemd/system/auditd-modular-shellwatch.service:0644"; do
+      src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+      if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+      echo "install: $dst"
+      if [ -f "$dst" ]; then run mkdir -p "$BACKUP"; run cp -p "$dst" "$BACKUP/"; fi
+      run install -m "$mode" "$src" "$dst"
+    done
+    # without --tty-audit the users stay as they are; nobody on a new host
+    if [ -n "$TTY_USERS" ] && [ "$TTY_USERS" != off ]; then sw_line="USERS=$TTY_USERS"
+    elif [ -f "$SW_CONF" ]; then sw_line=$(cat "$SW_CONF"); else sw_line="USERS="; fi
+    if [ -f "$SW_CONF" ] && [ "$(cat "$SW_CONF")" = "$sw_line" ]; then echo "unchanged: $SW_CONF ($sw_line)"; else
+      echo "install: $SW_CONF ($sw_line)"
+      run install -d -m 0755 /etc/auditd-modular
+      if [ "$APPLY" -eq 1 ]; then printf '%s\n' "$sw_line" > "$SW_CONF"; chmod 0644 "$SW_CONF"; fi
+    fi
+    run systemctl daemon-reload
+    run systemctl enable auditd-modular-shellwatch.service
+    run systemctl restart auditd-modular-shellwatch.service
+  fi
+fi

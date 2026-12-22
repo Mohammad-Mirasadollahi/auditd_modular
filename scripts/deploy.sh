@@ -6,10 +6,10 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--dnswatch] [--enumwatch] [--net-filter] [--config] [--ima]
+#                        [--procwatch] [--dnswatch] [--enumwatch] [--history] [--net-filter] [--config] [--ima]
 #                        [--tty-audit USERS|off] [--decoy PATHS|off]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --net-filter
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --history --net-filter
 #                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
@@ -53,6 +53,10 @@
 #   --enumwatch      install the discovery watcher (auditd-modular-enumwatch, service of the same name): USER records for a
 #                    program, other than ps and the like, that reads the list of processes (EventID 153, DET-128) and for one
 #                    of no package that reads other information about the host (EventID 154, DET-130, DET-131). Needs kernel probes through tracefs; skipped with a note where the kernel has none.
+#   --history        install the shell watcher (auditd-modular-shellwatch, service of the same name): USER records (EventID 155,
+#                    DET-095, DET-096) for commands that a bash keeps out of its history or does not save, entries cleared or
+#                    deleted, and lines that disappear from a history file, by whatever program. No typed text is recorded
+#                    unless --tty-audit names the user. Skipped with a note where the kernel has no user probes.
 #   --ima            the IMA policy ima/ima-policy as /etc/ima/ima-policy (loaded at boot by systemd, and now when no
 #                    IMA policy is loaded yet): the kernel hashes every kernel module loaded from a file, and EventID 6
 #                    carries that hash (docs/event-ids.md, "Kernel modules"). Never replaces another IMA policy.
@@ -62,7 +66,8 @@
 #                    134 with the lines, and DET-095/DET-096 for commands kept out of the shell history or history
 #                    cleared (a space before the command, unset HISTFILE, set +o history, history -c...;
 #                    docs/event-ids.md "Terminal input"). USERS: user names or patterns, comma-separated ("root",
-#                    "root,admin", "*" for everyone); "off" removes it. Not part of --all: it records every key typed
+#                    "root,admin", "*" for everyone); "off" ends it (the
+#                    watcher of --history stays, without typed lines). Not part of --all: it records every key typed
 #                    (secrets on a command line too; password prompts with echo off are not recorded). Debian/Ubuntu
 #                    (pam-auth-update); elsewhere it prints the PAM line to add.
 #   --decoy PATHS    files that no program has a reason to open, comma-separated absolute paths: any open is EventID 106 or 11
@@ -82,7 +87,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEPLOY_ARGS="$*"
 DO_CFG=0; OTHER=0; DO_IMA=0; TTY_USERS=""
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DECOYS=""
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DO_HIST=0; DECOYS=""
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
@@ -111,6 +116,7 @@ while [ $# -gt 0 ]; do
     --procwatch) DO_PW=1 ;;
     --dnswatch) DO_DNS=1 ;;
     --enumwatch) DO_ENUM=1 ;;
+    --history) DO_HIST=1 ;;
     --decoy) shift; DECOYS="$1"
       # written into an audit rule file: plain absolute paths only
       case "$DECOYS" in off) ;; *[!A-Za-z0-9/._@+,-]*|*..*|*/|*/,*|*,|*,,*) DECOYS="" ;; esac
@@ -130,7 +136,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_NET=1; DO_CFG=1; DO_IMA=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_HIST=1; DO_NET=1; DO_CFG=1; DO_IMA=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
