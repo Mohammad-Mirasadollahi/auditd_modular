@@ -236,6 +236,7 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
 - `enumwatch not running`: the service `auditd-modular-enumwatch` is installed but stopped: programs that read the list of
   processes and other information about the host are not recorded.
 - `flowwatch not running`: the service `auditd-modular-flowwatch` is installed but stopped: the bytes that leave the host are not counted.
+- `collectwatch not running`: the service `auditd-modular-collectwatch` is installed but stopped: EventIDs 160 to 165 are not produced.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -335,6 +336,29 @@ LEARN_DAYS=7
 A backup or a mirror is a large upload every night: exclude it by its program *and* its destination ([config.md](config.md)). To learn
 again, stop the service and remove `/var/lib/auditd-modular-flowwatch/senders`. `WARN only TCP connections ...` (EventID 142) means a kernel
 before 6.5 ([limits](detection-registry.md#exfiltration-det-132-to-det-134)).
+
+### Data gathered
+`sh scripts/deploy.sh --collectwatch --apply` (part of `--all`) installs the collection watcher (Linux 6.6 with BTF): EventIDs 160 to 165 for programs that open
+a keyboard, screen, microphone or camera, hook a library, read or copy many private files, make an archive of them, forge ARP, or use a
+database from a login session. Alert at once on 160, 161 and 164 on a server: nothing there has a reason to do so. 162 and 163 also tell what backups,
+indexing and builds do: the first days show which programs those are. Limits and exceptions are in
+`/etc/auditd-modular/collectwatch.conf` (then restart the service):
+
+```
+BULK=300
+SHARE=100
+COPY=100
+IGNORE=/usr/bin/restic,/opt/backup/
+SHARES=/mnt/projects
+MEDIA=/mnt/usb
+```
+
+`IGNORE` leaves a program out of everything, so give the path of a program file that only this work uses, never `/usr/bin/tar` or `/usr/bin/python3`; for those
+use an `[[exclude]]` with `EVENT.Program.Path` *and* `EVENT.Collection.Object` ([config.md](config.md)). `SHARES` and `MEDIA` name mount points
+to treat as a network share or a removable disk. The strongest sign is a chain: 162, then 163, then 159 (upload) of one session.
+
+The rules on databases, Git servers and mailboxes (DET-151 to DET-155) are generated for what the host has: run `sh scripts/deploy.sh --host-rules --apply`
+again after installing such a server.
 
 ### Kernel module hashes (IMA)
 `sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,

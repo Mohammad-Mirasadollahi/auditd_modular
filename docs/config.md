@@ -414,7 +414,8 @@ section of their own:
 Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-kube`, `builtin-cred-git`, `builtin-cred-docker` (a credential file read by the
 program it belongs to, on that program's files only), `builtin-log-journal`, `builtin-log-login` (logs that are written in place, by their own program, DET-024), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
 runtime on its own socket) for DET-099 and DET-102, `builtin-history-saved` (a shell that saves its own history, DET-060), and `builtin-discovery-*` (the programs whose work it is to read sudoers,
-the password policy, the authentication log, Wi-Fi, browser and history files) for DET-121 to DET-126 ([detection-registry.md](detection-registry.md)).
+the password policy, the authentication log, Wi-Fi, browser and history files) for DET-121 to DET-126 ([detection-registry.md](detection-registry.md)). `builtin-collection-*` does the same for DET-151 to DET-155: the mail service, mail programs on their own profile, the network
+services on `resolv.conf`, this project's own readers.
 
 What changes:
 

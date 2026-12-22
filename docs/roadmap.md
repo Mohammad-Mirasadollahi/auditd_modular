@@ -69,10 +69,15 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 | Discovery by a program that no package installed | DET-129 |
 | Connections, neighbours, modules, hardware, logs, ... read, or a survey of the host, by a tool of any name | DET-130, DET-131 (154) |
 | Bytes sent by each process, large uploads, programs that send to a network for the first time | DET-132 (158), DET-133, DET-134 (159) |
+| Keyboard, screen, microphone, camera and foreign terminals opened, display and sound servers used by unknown programs | DET-135 to DET-140 (160) |
+| Password prompts of unknown programs, hooks on libraries | DET-141, DET-142 (161) |
+| Many private files, shares and removable disks read, archives made, files copied together | DET-143 to DET-145 (162), DET-146, DET-147 (163) |
+| Forged ARP, DHCP servers, database clients in a session | DET-148, DET-149 (164), DET-150 (165) |
+| Files of databases, Git servers and mailboxes read, mail forwarding and name resolution changed | DET-151 to DET-155 (106, 11) |
 
 ## To do
 
-Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
+Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
 with real servers, DET-108 against a kernel rootkit.
 
 The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`

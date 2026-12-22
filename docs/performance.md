@@ -567,6 +567,20 @@ challenge suite stays within budget after the move
 (29 pass, 0 fail; rest 0.48% of one core, budget 0.5%; enricher per network event of a forked child 77 -> 119 µs,
 budget 300).
 
+## Collection watcher (EventIDs 160 to 165)
+Its probes run in the program that opens a file, so the cost is there. Lab (2026-12-22, two virtual CPUs, kernel 7.0), CPU time of one open and
+close, median of 7 x 10 000, mean of two rounds with the service stopped and running:
+
+| Call | Without | With |
+| :--- | ---: | ---: |
+| public file, read | 11.0 us | 16.2 us |
+| private file, read | 10.2 us | 19.0 us |
+| private file, one byte written | 20.3 us | 29.5 us |
+| `/dev/null` | 10.4 us | 15.6 us |
+
+So 5 to 9 microseconds for each open: 1 000 opens a second cost less than 1 % of a core, a server that opens 100 000 files a second pays more than
+half a core and should do without this watcher. The watcher itself: about 0.2 % of one core and 5 MB of memory.
+
 ## Run it
 ```sh
 python3 tests/perf/stress.py --list                         # scenarios and modules

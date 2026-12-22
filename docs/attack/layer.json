@@ -68,6 +68,25 @@
    ]
   },
   {
+   "techniqueID": "T1005",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-143 Many private files read",
+   "metadata": [
+    {
+     "name": "DET-143",
+     "value": "Many private files read (Lab tested (#108))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1005"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1007",
    "enabled": true,
    "showSubtechniques": false,
@@ -253,6 +272,25 @@
    ]
   },
   {
+   "techniqueID": "T1025",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-145 Removable disk read",
+   "metadata": [
+    {
+     "name": "DET-145",
+     "value": "Removable disk read (Lab tested (#108))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1025"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1027",
    "enabled": true,
    "showSubtechniques": true
@@ -369,6 +407,25 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1037.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1039",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-144 Files of a network share read",
+   "metadata": [
+    {
+     "name": "DET-144",
+     "value": "Files of a network share read (Lab tested (#108))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1039"
     }
    ]
   },
@@ -654,6 +711,117 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1055.014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1056",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-141 Password prompt of a program of no package",
+   "metadata": [
+    {
+     "name": "DET-141",
+     "value": "Password prompt of a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1056"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1056.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-135 Keyboard read from its device; DET-136 Terminal of another session read; DET-140 Display or sound server used by a program of no package",
+   "metadata": [
+    {
+     "name": "DET-135",
+     "value": "Keyboard read from its device (Lab tested (#107))"
+    },
+    {
+     "name": "DET-136",
+     "value": "Terminal of another session read (Lab tested (#107))"
+    },
+    {
+     "name": "DET-140",
+     "value": "Display or sound server used by a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1056.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1056.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-140 Display or sound server used by a program of no package",
+   "metadata": [
+    {
+     "name": "DET-140",
+     "value": "Display or sound server used by a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1056.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1056.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-053 Web roots",
+   "metadata": [
+    {
+     "name": "DET-053",
+     "value": "Web roots (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1056.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1056.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 3,
+   "comment": "DET-017 Dynamic linker hijacking; DET-077 Exploit environment variables; DET-142 Function of a program or library hooked",
+   "metadata": [
+    {
+     "name": "DET-017",
+     "value": "Dynamic linker hijacking (Lab tested (#23))"
+    },
+    {
+     "name": "DET-077",
+     "value": "Exploit environment variables (Lab tested (#59, #104))"
+    },
+    {
+     "name": "DET-142",
+     "value": "Function of a program or library hooked (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1056.004"
     }
    ]
   },
@@ -976,6 +1144,57 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1071.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1074",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1074.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-146 Archive made of private files; DET-147 Private files copied together",
+   "metadata": [
+    {
+     "name": "DET-146",
+     "value": "Archive made of private files (Lab tested (#109))"
+    },
+    {
+     "name": "DET-147",
+     "value": "Private files copied together (Lab tested (#109))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1074.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1074.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-146 Archive made of private files; DET-147 Private files copied together",
+   "metadata": [
+    {
+     "name": "DET-146",
+     "value": "Archive made of private files (Lab tested (#109))"
+    },
+    {
+     "name": "DET-147",
+     "value": "Private files copied together (Lab tested (#109))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1074.002"
     }
    ]
   },
@@ -1315,6 +1534,105 @@
    ]
   },
   {
+   "techniqueID": "T1113",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-137 Screen read from its device; DET-140 Display or sound server used by a program of no package",
+   "metadata": [
+    {
+     "name": "DET-137",
+     "value": "Screen read from its device (Lab tested (#107))"
+    },
+    {
+     "name": "DET-140",
+     "value": "Display or sound server used by a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1113"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1114",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-153 Mailbox opened",
+   "metadata": [
+    {
+     "name": "DET-153",
+     "value": "Mailbox opened (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1114"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1114.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-154 Mail forwarding changed",
+   "metadata": [
+    {
+     "name": "DET-154",
+     "value": "Mail forwarding changed (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1114.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1115",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-140 Display or sound server used by a program of no package",
+   "metadata": [
+    {
+     "name": "DET-140",
+     "value": "Display or sound server used by a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1115"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1119",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-143 Many private files read",
+   "metadata": [
+    {
+     "name": "DET-143",
+     "value": "Many private files read (Lab tested (#108))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1119"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1120",
    "enabled": true,
    "showSubtechniques": false,
@@ -1334,6 +1652,29 @@
    ]
   },
   {
+   "techniqueID": "T1123",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-138 Microphone opened; DET-140 Display or sound server used by a program of no package",
+   "metadata": [
+    {
+     "name": "DET-138",
+     "value": "Microphone opened (Sources verified)"
+    },
+    {
+     "name": "DET-140",
+     "value": "Display or sound server used by a program of no package (Lab tested (#107))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1123"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1124",
    "enabled": true,
    "showSubtechniques": false,
@@ -1349,6 +1690,25 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1124"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1125",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-139 Camera opened",
+   "metadata": [
+    {
+     "name": "DET-139",
+     "value": "Camera opened (Sources verified)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1125"
     }
    ]
   },
@@ -1466,6 +1826,48 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1205.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1213",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-152 Files of a Git or wiki server opened by another program",
+   "metadata": [
+    {
+     "name": "DET-152",
+     "value": "Files of a Git or wiki server opened by another program (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1213"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1213.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-150 Database client in a login session; DET-151 Files of a database opened by another program",
+   "metadata": [
+    {
+     "name": "DET-150",
+     "value": "Database client in a login session (Lab tested (#110))"
+    },
+    {
+     "name": "DET-151",
+     "value": "Files of a database opened by another program (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1213.006"
     }
    ]
   },
@@ -2281,6 +2683,63 @@
    ]
   },
   {
+   "techniqueID": "T1557",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-155 Name resolution changed",
+   "metadata": [
+    {
+     "name": "DET-155",
+     "value": "Name resolution changed (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1557"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1557.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-148 ARP packet with an address of another host",
+   "metadata": [
+    {
+     "name": "DET-148",
+     "value": "ARP packet with an address of another host (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1557.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1557.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-149 DHCP server on this host",
+   "metadata": [
+    {
+     "name": "DET-149",
+     "value": "DHCP server on this host (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1557.003"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1559",
    "enabled": true,
    "showSubtechniques": false,
@@ -2300,6 +2759,68 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1559"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1560",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1560.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-146 Archive made of private files",
+   "metadata": [
+    {
+     "name": "DET-146",
+     "value": "Archive made of private files (Lab tested (#109))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1560.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1560.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-146 Archive made of private files",
+   "metadata": [
+    {
+     "name": "DET-146",
+     "value": "Archive made of private files (Lab tested (#109))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1560.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1560.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-146 Archive made of private files",
+   "metadata": [
+    {
+     "name": "DET-146",
+     "value": "Archive made of private files (Lab tested (#109))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1560.003"
     }
    ]
   },
