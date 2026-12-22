@@ -59,7 +59,7 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | 133 | FirewallConfigChange | Change (Network_Changes) | `change` `network` | all |
 | 6, 115, 120, 121 | DriverLoad, MountChange, KernelModuleUnload, KernelImageLoad | Change (Endpoint_Changes) | `change` `endpoint` | all |
 | 132 | UserAuthentication | Authentication | `authentication` | every `USER_AUTH`, `USER_LOGIN` with `res=success` |
-| 150-157, 159-165 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange, SustainedCpuUse, SnapshotDelete, DataUpload, CaptureDeviceOpen, InputCapture, BulkFileRead, DataStaged, NetworkSpoof, DatabaseConnect | Alerts | `alert` | all |
+| 150-157, 159-170 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange, SustainedCpuUse, SnapshotDelete, DataUpload, CaptureDeviceOpen, InputCapture, BulkFileRead, DataStaged, NetworkSpoof, DatabaseConnect, SuspiciousProgram, ProcessConcealed, HostConcealment, FalseIdentity, TrafficSignal | Alerts | `alert` | all |
 | 140-143 | IntegrityCheck, CapacityWarning, ProcessWatchStatus, EnricherStatus | Alerts | `alert` | level `ALERT` or `WARN` |
 
 Not in any data model, searchable as they are (by `auditd_event_id`, `EVENT.*` and the JSON fields; the common
@@ -157,7 +157,7 @@ made it), `dest` = host. A password login over SSH that succeeds gives two event
 with a key may give the second only. Field names and values: Splunk's
 [Authentication model](https://github.com/splunk/pytest-splunk-addon/blob/main/pytest_splunk_addon/data_models/Authentication.json).
 
-Alerts (150-157, 159-165): `severity=high` (`medium` for 153 to 157 and 159 to 165), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
+Alerts (150-157, 159-170): `severity=high` (`medium` for 153 to 157 and 159 to 170), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
 command line of the process for an audit event.
 
 The discovery watcher also writes events of 10, 109, 114 and 125 (what no audit rule can see); they have the process fields and
@@ -224,8 +224,8 @@ whether one of these changed, and update the add-on in the same change:
 | Change in the project | Update in the add-on |
 | :--- | :--- |
 | An EventID added, removed or renumbered (`rust/tables.json`, [docs/event-ids.md](../../docs/event-ids.md)) | An event type in `default/eventtypes.conf` (and its tags), or the list of unmapped EventIDs under [Mapping](#mapping), with its reason |
-| A field of `EVENT` (`Process`, `Network`, `Burst`, `Discovery`, `Program`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
-| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `CPU_NETWORK`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`, `NAMESPACE_CLONE`, `MEMORY_ACCESS`, `AGENT_CONNECT`, `LISTEN_UNBOUND`, `flowwatch FLOW`, `LARGE_UPLOAD`, `NEW_SENDER`, `collectwatch DEVICE_OPEN` and its other records) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| A field of `EVENT` (`Process`, `Network`, `Burst`, `Discovery`, `Program`, `Stealth`, `Login`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
+| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `CPU_NETWORK`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`, `NAMESPACE_CLONE`, `MEMORY_ACCESS`, `AGENT_CONNECT`, `LISTEN_UNBOUND`, `flowwatch FLOW`, `LARGE_UPLOAD`, `NEW_SENDER`, `collectwatch DEVICE_OPEN` and its other records, `stealthwatch PROGRAM` and its other records) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
 | The log's path, rotation or first keys (`ID`, then `EVENT`) | `default/inputs.conf`, the index-time settings of `default/props.conf`, `default/transforms.conf` |
 
 Then run `python3 -I tests/splunk/check.py`: it fails when an EventID of `rust/tables.json` is neither in an event

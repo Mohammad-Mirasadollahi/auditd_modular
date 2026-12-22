@@ -346,7 +346,9 @@ WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular
             ('auditd-modular-flowwatch FLOW', 'amod_flow_sent'), ('auditd-modular-flowwatch LARGE_UPLOAD', 'amod_flow_sent'),
             ('auditd-modular-flowwatch NEW_SENDER', 'amod_flow_program'),
             *(('auditd-modular-collectwatch ' + r, 'amod_collect_program') for r in ('DEVICE_OPEN', 'SERVER_CONNECT', 'PASSWORD_PROMPT', 'LIBRARY_HOOK', 'BULK_READ',
-                                                                                  'MOUNT_READ', 'ARCHIVE_WRITTEN', 'FILES_COPIED', 'ARP_CLAIM', 'DHCP_SERVER', 'DATABASE_CONNECT')))
+                                                                                  'MOUNT_READ', 'ARCHIVE_WRITTEN', 'FILES_COPIED', 'ARP_CLAIM', 'DHCP_SERVER', 'DATABASE_CONNECT')),
+            *(('auditd-modular-stealthwatch ' + r, 'amod_stealth_program') for r in ('PROGRAM', 'PROCESS signs', 'VIRTUAL_MACHINE', 'DISK_WRITE', 'FIRMWARE_OPEN', 'PACKET_LISTENER')),
+            *(('auditd-modular-stealthwatch ' + r, 'amod_stealth_record') for r in ('HIDDEN_MODULE', 'KERNEL_HOOK', 'PROCESS_COVERED', 'FILE_DISK', 'ACCOUNT', 'SERVICE', 'KNOCK')))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
