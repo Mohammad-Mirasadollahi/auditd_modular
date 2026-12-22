@@ -473,6 +473,19 @@ The `sendto` row includes its audit event (module 50 records each one) in both c
 The watcher itself: 0.5 % of one core and 5 MB of memory in ordinary use. 24 000 sockets with one datagram each, within 8 s: 1.5 s of CPU, and all
 6 000 000 bytes counted although the kernel's tables were emptied on the way. In an hour of ordinary work: 2 `FLOW` records.
 
+**Connections that ended.** The kernel sorts and prints every row of its tables at each look, once a second. Until 1.5.0 a table was
+cleared only when it was half full (8 192 rows), so a host paid for its past connections all the time, also at rest. Now a table is
+cleared when 64 of its rows did not move, at most every 5 seconds. Lab (2026-12-22, two virtual CPUs, kernel 7.0), % of one core:
+
+| State | 1.5.0 | Now |
+| :--- | ---: | ---: |
+| at rest, after thousands of short connections | 31-40 % | 0.4-0.6 % |
+| mixed load of 1 280 operations a second, for 5 minutes (1.5.0) and 75 seconds (now) | 28 % | 3.9 % |
+
+What moves while the kernel clears a table (2 to 18 ms) is not counted. Under about 500 new connections, 150 DNS queries and 400 small sends a second
+(22 s, two rounds): one connection 0.06 % and 0.10 % too few (1.5.0: exact), 4 000 short connections 0.17 % and 0.19 % too few (1.5.0: 0.14 % and
+0.09 %), and no connection with the wrong direction.
+
 ## DNS watcher (EventID 22)
 The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
 when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:
