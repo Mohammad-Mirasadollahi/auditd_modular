@@ -144,6 +144,50 @@ eventid = [106]
 "SYSCALL.key" = { is = "tactic_discovery_policy" }
 "SYSCALL.exe" = { regex = '^/usr/(sbin/(sshd|chpasswd|newusers|cron|crond)|lib(exec)?/openssh/sshd-(session|auth)|bin/(login|su|sudo|sudo\.ws|passwd|chfn|chsh|dpkg|rpm)|lib/cargo/bin/(sudo|su)|lib/systemd/systemd(-executor)?|lib/polkit-1/polkit-agent-helper-1)$' }
 
+# Mailboxes and the files of databases and Git servers (DET-151 to DET-153; 32-persistence-host.rules): their attributes read (ls -l)
+[[exclude]]
+name = "builtin-collection-attributes"
+eventid = [0]
+[exclude.match]
+"SYSCALL.key" = { in = ["tactic_collection_database", "tactic_collection_repository", "tactic_collection_mail"] }
+
+# this project's own readers: the first bytes of a new file (EventIDs 29 and 163). The integrity check compares both programs
+[[exclude]]
+name = "builtin-collection-own"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { in = ["tactic_collection_database", "tactic_collection_repository", "tactic_collection_mail"] }
+"SYSCALL.exe" = { in = ["/usr/local/sbin/auditd-modular-enrich", "/usr/local/sbin/auditd-modular-collectwatch"] }
+"SYSCALL.AUID" = { is = "unset" }
+
+# the programs that deliver mail or serve it, as a service, and mail programs with a window on a profile of their own. A reader in a
+# terminal (mutt, mail) is recorded: it opens any mailbox it is told to
+[[exclude]]
+name = "builtin-collection-mail-service"
+eventid = [106, 11]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_collection_mail" }
+"SYSCALL.exe" = { regex = '^/usr/(sbin/(exim4?|sendmail|sendmail\.sendmail)|lib(exec)?/(postfix/(sbin/)?(local|virtual|pipe)|dovecot/[a-z0-9-]+))$' }
+"SYSCALL.AUID" = { is = "unset" }
+
+[[exclude]]
+name = "builtin-collection-mail-client"
+eventid = [106, 11]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_collection_mail" }
+"SYSCALL.exe" = { regex = '^(/usr/lib(64)?/thunderbird/thunderbird(-bin)?|/snap/thunderbird/[0-9x]+/thunderbird(-bin)?|/usr/bin/evolution|/usr/libexec/evolution-[a-z-]+)$' }
+"PATH.name" = { regex = '/(\.thunderbird|evolution/mail)/' }
+
+# resolv.conf: rewritten by the network services at each lease
+[[exclude]]
+name = "builtin-collection-resolver"
+eventid = [11, 100, 26]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_collection_name_resolution" }
+"SYSCALL.exe" = { in = ["/usr/lib/systemd/systemd-resolved", "/usr/sbin/NetworkManager", "/usr/sbin/dhclient", "/usr/sbin/dhcpcd"] }
+"SYSCALL.AUID" = { is = "unset" }
+"PATH.name" = { regex = 'resolv' }
+
 # Logs whose format is written in place (DET-024; key tactic_evasion_log_write of module 35): each only by the program that
 # keeps it. A line that disappears from another log, or a wtmp entry overwritten by any other program, is recorded.
 # systemd-journald(8) https://man7.org/linux/man-pages/man8/systemd-journald.service.8.html (/var/log/journal/)

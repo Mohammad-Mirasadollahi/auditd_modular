@@ -2,7 +2,7 @@
 # Generate 32-persistence-host.rules: persistence and defense-evasion locations that depend on the host
 # (run ON the server as root). auditctl has no ~ and no wildcards, and a watch whose parent directory is missing
 # fails to load, so per-user files and optional components are written out per host. A watch is emitted only if
-# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126 (docs/detection-registry.md); every block below names
+# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126, DET-151..DET-155 (docs/detection-registry.md); every block below names
 # the sources it is based on.
 #
 # Usage: sh scripts/gen-host-rules.sh            # print the rules
@@ -66,6 +66,27 @@ discs() { # discs <home>: browser profiles and shell histories of one home direc
   done
   for f in .bash_history .zsh_history .python_history .mysql_history .psql_history .local/share/fish/fish_history; do
     disc "$1/$f" tactic_discovery_history; done
+}
+own() { # own <dir> <key>: opens for reading in the data directory of a service (DET-151, DET-152) by another user, or from a login
+  # session. The service itself matches neither rule and costs nothing: the kernel compares the user
+  [ -d "$1" ] && [ ! -L "$1" ] || return 0
+  case "$1" in *[!A-Za-z0-9/._@+-]*) return 0 ;; esac
+  u=$(stat -c %u "$1")
+  for a in b64 b32; do
+    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$1 -F perm=r -F uid!=$u -k $2"
+    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$1 -F perm=r -F uid=$u -F auid!=unset -k $2"
+  done
+}
+mails() { # mails <home>: mailboxes (DET-153) and forwarding rules (DET-154) of one home directory
+  for p in Maildir Mail mail .thunderbird snap/thunderbird/common/.thunderbird .local/share/evolution/mail .local/share/local-mail; do
+    [ -d "$1/$p" ] && disc "$1/$p" tactic_collection_mail; done
+  for f in .forward .procmailrc .mailfilter .dovecot.sieve; do w "$1/$f" tactic_collection_mail_forward; done
+  w "$1/sieve/" tactic_collection_mail_forward
+  for p in "$1"/.thunderbird/*/Mail/* "$1"/.thunderbird/*/ImapMail/* "$1"/snap/thunderbird/common/.thunderbird/*/*Mail/*; do
+    [ -d "$p" ] || continue
+    case "$p" in *[!A-Za-z0-9/._@+-]*) echo "# not watched (a character auditctl does not take): the filters of a mail folder"; continue ;; esac
+    w "$p/msgFilterRules.dat" tactic_collection_mail_forward
+  done
 }
 src() { echo "#   $*"; }  # source line
 
@@ -190,6 +211,9 @@ echo; echo "# DET-053 Web roots — T1505.003"
 src https://attack.mitre.org/techniques/T1505/003/
 src "Berba part 1 https://pberba.github.io/security/2021/11/22/linux-threat-hunting-for-persistence-sysmon-auditd-webshell/"
 w /var/www/ tactic_persistence_webshell
+echo "# the default roots of nginx, lighttpd and Tomcat packages; a changed login page there also collects passwords — T1056.003"
+src https://attack.mitre.org/techniques/T1056/003/
+for p in /usr/share/nginx/html/ /srv/www/ /srv/http/ /var/lib/tomcat*/webapps/; do w "$p" tactic_persistence_webshell; done
 
 echo; echo "# ---- Defense evasion (ATT&CK v20.1: TA0005 Stealth / TA0112 Defense Impairment)"
 echo "# DET-055 Root certificate stores — T1553.004"
@@ -273,6 +297,34 @@ src https://attack.mitre.org/techniques/T1497/002/
 echo "# root (/root)"
 discs /root
 
+echo; echo "# ---- Collection (ATT&CK v20.1: TA0009)"
+echo "# DET-151 Files of a database — T1213.006 ; DET-152 of a Git or wiki server — T1213: opened by anyone but the service"
+src https://attack.mitre.org/techniques/T1213/006/
+src https://attack.mitre.org/techniques/T1213/
+src "data directories: MySQL https://dev.mysql.com/doc/refman/8.4/en/data-directory.html ; PostgreSQL https://www.postgresql.org/docs/current/storage-file-layout.html"
+src "MongoDB https://www.mongodb.com/docs/manual/reference/configuration-options/ (storage.dbPath) ; Gitea https://docs.gitea.com/administration/config-cheat-sheet"
+src "audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html (dir, uid, auid)"
+for p in mysql mariadb postgresql pgsql mongodb mongo redis valkey elasticsearch opensearch couchdb cassandra influxdb clickhouse neo4j; do
+  own "/var/lib/$p" tactic_collection_database; done
+for p in /var/lib/gitea /var/lib/forgejo /var/opt/gitlab/git-data /var/lib/gitolite /var/lib/gitolite3 /srv/git /var/lib/mediawiki /var/atlassian; do
+  own "$p" tactic_collection_repository; done
+echo "# DET-153 Mailboxes — T1114 ; DET-154 Mail forwarding — T1114.003 (the files of each user: below)"
+src https://attack.mitre.org/techniques/T1114/
+src https://attack.mitre.org/techniques/T1114/003/
+src "aliases(5) https://man7.org/linux/man-pages/man5/aliases.5.html ; Postfix local(8) (.forward) https://www.postfix.org/local.8.html ; Sieve RFC 5228 https://www.rfc-editor.org/rfc/rfc5228"
+src "Dovecot mail location https://doc.dovecot.org/main/core/config/mail_location.html ; FHS /var/mail https://refspecs.linuxfoundation.org/FHS_3.0/fhs/ch05s11.html"
+for p in /var/mail /var/spool/mail /var/vmail /var/spool/imap; do [ -d "$p" ] && [ ! -L "$p" ] && disc "$p" tactic_collection_mail; done
+for p in /etc/aliases /etc/procmailrc /etc/postfix/ /etc/exim4/ /etc/exim/ /etc/mail/ /etc/dovecot/; do w "$p" tactic_collection_mail_forward; done
+echo "# DET-155 Names sent elsewhere — T1557: hosts(5), resolv.conf(5) and the file it points to"
+src https://attack.mitre.org/techniques/T1557/
+src https://attack.mitre.org/detectionstrategies/DET0296/
+src "hosts(5) https://man7.org/linux/man-pages/man5/hosts.5.html ; resolv.conf(5) https://man7.org/linux/man-pages/man5/resolv.conf.5.html"
+w /etc/hosts tactic_collection_name_resolution
+w /etc/resolv.conf tactic_collection_name_resolution
+if [ -L /etc/resolv.conf ]; then p=$(readlink -f /etc/resolv.conf); case "$p" in /*) [ -f "$p" ] && w "$p" tactic_collection_name_resolution ;; esac; fi
+echo "# root (/root)"
+mails /root
+
 echo; echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
 src https://attack.mitre.org/techniques/T1611/
 src "Docker daemon attack surface https://docs.docker.com/engine/security/ ; containerd https://github.com/containerd/containerd/blob/main/docs/ops.md"
@@ -309,6 +361,7 @@ while IFS=: read -r user home; do
            .rediscli_history .lesshst .local/state/lesshst .local/share/fish/fish_history; do hist "$home/$f"; done
   creds "$home"
   discs "$home"
+  mails "$home"
 done
 echo "# DET-060 root's fish and less histories (module 26 has root's other history files; these directories may not exist)"
 hist /root/.local/share/fish/fish_history
