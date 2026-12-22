@@ -19,6 +19,9 @@ pub use sha256::sha256_hex;
 pub use time::{now_s, sleep_s, strftime};
 
 pub mod config;
+pub mod package;
+pub mod program;
+pub mod tracefs;
 
 /// The version, as a text that scripts/version.sh finds in the binary file without running it (a daemon started
 /// by mistake would be a second copy of a running service).

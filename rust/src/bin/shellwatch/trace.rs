@@ -1,112 +1,21 @@
-//! tracefs: the return probes on readline() (uprobe_events), an ftrace instance of this watcher's own (its buffer
-//! holds only these probes, and the system's main trace buffer is left alone), and its trace_pipe.
+//! The return probes on readline() (lib: tracefs) and the lines of its trace_pipe.
 //! Sources: https://docs.kernel.org/trace/uprobetracer.html, https://docs.kernel.org/trace/ftrace.html.
 
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io;
+use auditd_modular::tracefs::Tracefs;
 use regex::bytes::Regex;
 
 /// The probes' group (uprobe_events "r:GROUP/EVENT") and the instance's name.
-pub(crate) const GROUP: &str = "auditd_modular_shellwatch";
+const GROUP: &str = "auditd_modular_shellwatch";
 const INSTANCE: &str = "auditd-modular-shellwatch";
-/// Per CPU; lines are short and read as they come (ftrace's default for an instance is larger).
-const BUFFER_KB: u32 = 256;
 
-pub(crate) struct Tracefs {
-    root: PathBuf,
+pub(crate) fn open() -> io::Result<Tracefs> {
+    Tracefs::open("uprobe_events", GROUP, INSTANCE)
 }
 
-impl Tracefs {
-    /// tracefs (/sys/kernel/tracing, or under debugfs), the probes and instance a stopped watcher left removed, and a
-    /// new instance.
-    pub(crate) fn open() -> io::Result<Tracefs> {
-        let root = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"].iter().map(PathBuf::from)
-            .find(|p| p.join("uprobe_events").exists())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no uprobe_events in /sys/kernel/tracing"))?;
-        let t = Tracefs { root };
-        t.close();
-        std::fs::create_dir(t.inst())?;
-        let _ = std::fs::write(t.inst().join("buffer_size_kb"), BUFFER_KB.to_string());
-        Ok(t)
-    }
-
-    fn inst(&self) -> PathBuf {
-        self.root.join("instances").join(INSTANCE)
-    }
-
-    /// Appends to uprobe_events (never truncates it: that would remove every probe of the system).
-    fn define(&self, line: &str) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().append(true).open(self.root.join("uprobe_events"))?;
-        f.write_all(line.as_bytes())
-    }
-
-    /// A return probe on PATH at OFFSET that records the returned line (readline's char *).
-    pub(crate) fn add_probe(&self, event: &str, path: &str, off: u64) -> io::Result<()> {
-        self.define(&format!("r:{}/{} {}:0x{:x} line=+0($retval):string\n", GROUP, event, path, off))
-    }
-
-    /// The probes on, in this instance only.
-    pub(crate) fn enable(&self) -> io::Result<()> {
-        std::fs::write(self.inst().join("events").join(GROUP).join("enable"), "1")
-    }
-
-    /// The instance's trace_pipe, non-blocking.
-    pub(crate) fn pipe(&self) -> io::Result<i32> {
-        let p = std::ffi::CString::new(self.inst().join("trace_pipe").as_os_str().as_encoded_bytes()).unwrap();
-        let fd = unsafe { libc::open(p.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
-        if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(fd) }
-    }
-
-    /// Events the instance's buffer lost (per_cpu/cpuN/stats "overrun:").
-    pub(crate) fn overruns(&self) -> u64 {
-        let mut n = 0;
-        if let Ok(d) = std::fs::read_dir(self.inst().join("per_cpu")) {
-            for e in d.flatten() {
-                if let Ok(s) = std::fs::read_to_string(e.path().join("stats")) {
-                    n += s.lines().filter_map(|l| l.strip_prefix("overrun:")).filter_map(|v| v.trim().parse::<u64>().ok()).sum::<u64>();
-                }
-            }
-        }
-        n
-    }
-
-    /// Disables and removes this watcher's probes and instance (also those a killed watcher left).
-    pub(crate) fn close(&self) {
-        let inst = self.inst();
-        if inst.exists() {
-            let _ = std::fs::write(inst.join("events").join(GROUP).join("enable"), "0");
-        }
-        if let Ok(all) = std::fs::read_to_string(self.root.join("uprobe_events")) {
-            for l in all.lines() {
-                if let Some(name) = l.split_whitespace().next().and_then(|d| d.split_once(':')).map(|x| x.1) {
-                    if name.starts_with(&format!("{}/", GROUP)) {
-                        let _ = self.define(&format!("-:{}\n", name));
-                    }
-                }
-            }
-        }
-        if inst.exists() {
-            let _ = std::fs::remove_dir(&inst);
-        }
-    }
-}
-
-/// Reads what the pipe has, waiting up to `ms` for it: 0 when nothing came.
-pub(crate) fn read_ready(fd: i32, buf: &mut [u8], ms: i32) -> io::Result<usize> {
-    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    let r = unsafe { libc::poll(&mut p, 1, ms) };
-    if r <= 0 {
-        return Ok(0); // timeout, or EINTR (a stop signal)
-    }
-    let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-    if n < 0 {
-        let e = io::Error::last_os_error();
-        return match e.raw_os_error() {
-            Some(libc::EAGAIN) | Some(libc::EINTR) => Ok(0),
-            _ => Err(e),
-        };
-    }
-    Ok(n as usize)
+/// A return probe on PATH at OFFSET that records the returned line (readline's char *).
+pub(crate) fn add_probe(t: &Tracefs, event: &str, path: &str, off: u64) -> io::Result<()> {
+    t.define(&format!("r:{}/{} {}:0x{:x} line=+0($retval):string\n", GROUP, event, path, off))
 }
 
 /// One probe hit: the process and the line it read.

@@ -39,7 +39,8 @@ use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 use auditd_modular::{audit_text, install_signals, stop_signal};
 use crate::output::{emit, PRINT};
-use crate::trace::{parse_records, Tracefs};
+use auditd_modular::tracefs::{read_ready, Tracefs};
+use crate::trace::parse_records;
 
 const TAG: &str = "auditd-modular-shellwatch";
 const MAX_PER_SEC: usize = 200;
@@ -66,7 +67,7 @@ fn main() {
         binaries = DEFAULT_BINARIES.iter().map(|s| s.to_string()).collect();
     }
     install_signals();
-    let tr = match Tracefs::open() {
+    let tr = match trace::open() {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{}: tracefs: {} (needs root and a kernel with CONFIG_UPROBE_EVENTS)", TAG, e);
@@ -104,7 +105,7 @@ fn main() {
     let mut buf = vec![0u8; 1 << 16];
     let mut rest: Vec<u8> = Vec::new();
     while stop_signal() == 0 {
-        match trace::read_ready(pipe, &mut buf, 500) {
+        match read_ready(pipe, &mut buf, 500) {
             Ok(0) => {}
             Ok(n) => {
                 rest.extend_from_slice(&buf[..n]);
@@ -181,7 +182,7 @@ fn attach(tr: &Tracefs, binaries: &[String], probes: &mut Vec<Probe>) {
             continue;
         };
         let event = format!("bash_{}", probes.len());
-        match tr.add_probe(&event, &real, off) {
+        match trace::add_probe(tr, &event, &real, off) {
             Ok(()) => probes.push(Probe { path: real, dev: md.dev(), ino: md.ino() }),
             Err(e) => emit(&format!("WARN not probed: {} {}", audit_text(real.as_bytes()),
                                     audit_text(e.to_string().as_bytes()))),
