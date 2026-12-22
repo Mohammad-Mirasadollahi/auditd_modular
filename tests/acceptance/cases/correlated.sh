@@ -38,8 +38,13 @@ def report(name, got, ok=None):
 # 88: program starts
 t88() { corr_start 88 || return
   d=$(mktemp -d /tmp/acc88.XXXXXX); b="$d/bin"; mkdir "$b"
-  # stand-ins: the enricher goes by the program's file name; dash runs `-c :` and exits
-  for x in curl vim gcore systemctl lvremove btrfs; do cp /usr/bin/dash "$b/$x"; done
+  # stand-ins for the labels, which go by the program's file name; dash runs `-c :` and exits. A plain copy of dash is known as
+  # dash whatever its name is (rust/src/identity.rs, tests 103 and 104), so these get another build ID
+  python3 -I -c '
+import sys
+d = open("/usr/bin/dash", "rb").read(); i = d.index(b"\x04\0\0\0\x14\0\0\0\x03\0\0\0GNU\0") + 16
+for p in sys.argv[1:]: open(p, "wb").write(d[:i] + b"acceptance test 88.." + d[i + 20:])' "$b/curl" "$b/vim" "$b/gcore" "$b/systemctl" "$b/lvremove" "$b/btrfs"
+  chmod 755 "$b"/*
   "$b/lvremove" -c : "$TAG-88a"; "$b/btrfs" -c : "$TAG-88b" 2>/dev/null
   # what the kernel records is the command line: the arguments of a miner, of a service manager
   sh -c ': "$@"' "$TAG-88c" -o stratum+tcp://pool.example.com:3333 --donate-level 1
@@ -89,7 +94,7 @@ g = [e for e in evs if "DET-113" in dets(e) and "/tmp/acc88." in e["EVENT"]["Ssh
 g = [e for e in evs if "DET-111" in dets(e)]; report("DET-111 discovery burst, once", g, len([e for e in g if e["EVENT"]["Burst"]["Count"] == 8]) >= 1)
 g = by("-88j", "DET-115"); report("DET-115 shell from an editor under sudo", g, bool(g) and g[0]["EVENT"]["Sudo"] == {"Program": "vim"})
 report("DET-115 not for sudo sh", [], bool(none("-88k", "DET-115")))
-g = by("-88l", "DET-100"); report("DET-100 shell started by a database server", g, bool(g) and g[0]["EVENT"]["Service"] == {"Role": "db_server", "ParentProgram": "postgres"})
+g = by("-88l", "DET-100"); report("DET-100 shell started by a database server", g, bool(g) and g[0]["EVENT"]["Service"] == {"Role": "db_server", "ParentProgram": "postgres", "Kind": "shell"})
 report("DET-100 not for the server itself", [], bool([e for e in evs if (e.get("SYSCALL") or {}).get("exe", "").endswith("/99/bin/postgres")]) and not [e for e in evs if "DET-100" in dets(e) and e["SYSCALL"]["exe"].endswith("/postgres")])
 P
 }
@@ -188,8 +193,10 @@ open("/tmp/.%s-h" % t, "w").close(); os.mkdir("/dev/shm/.%s-d" % t); os.mkdir("/
 open("/tmp/.%s.swp" % t, "w").close(); open("/tmp/%s-n" % t, "w").close(); os.rename("/tmp/%s-n" % t, "/tmp/.%s-r" % t)
 for f in ("/tmp/.%s-h", "/tmp/.%s.swp", "/tmp/.%s-r"): os.unlink(f % t)
 for f in ("/dev/shm/.%s-d", "/tmp/%s-p/...", "/tmp/%s-p"): os.rmdir(f % t)' "$d" "$TAG"
-  rm -rf "$d"; sleep 3
-  corr_check 91 6 <<'P'
+  # vim itself: its swap file is no hidden file of an attacker
+  if [ -x /usr/bin/vim ]; then echo x > "/tmp/$TAG-v"; vim -u NONE -es -c 'normal ix' -c 'preserve' -c 'q!' "/tmp/$TAG-v" </dev/null >/dev/null 2>&1; rm -f "/tmp/$TAG-v" "/tmp/.$TAG-v.swp"; fi
+  rm -rf "$d"; sleep 4
+  corr_check 91 7 <<'P'
 def b(t): return [e for e in evs if "DET-105" in dets(e) and e["EVENT"]["Burst"]["Type"] == t]
 g = b("MassRenameExtension"); report("DET-105 the same extension added", g, len(g) == 1 and g[0]["EVENT"]["Burst"]["Extension"] == ".locked")
 g = b("MassDelete"); report("DET-105 mass delete, once", g, len(g) == 1 and g[0]["EVENT"]["Burst"]["Count"] == 500)
@@ -198,7 +205,8 @@ def hid(p): return [e for e in made(p) if "DET-117" in dets(e)]
 report("DET-117 hidden file", hid("/tmp/.%s-h" % tag))
 report("DET-117 hidden directories", hid("/dev/shm/.%s-d" % tag), bool(hid("/dev/shm/.%s-d" % tag)) and bool(hid("/tmp/%s-p/..." % tag)))
 report("DET-117 renamed to a hidden name", hid("/tmp/.%s-r" % tag))
-report("DET-117 not for a swap file or a normal name", [], bool(made("/tmp/.%s.swp" % tag)) and not hid("/tmp/.%s.swp" % tag) and not hid("/tmp/%s-n" % tag))
+report("DET-117 the name of a swap file, by a program that is not vim; not a normal name", hid("/tmp/.%s.swp" % tag), bool(hid("/tmp/.%s.swp" % tag)) and not hid("/tmp/%s-n" % tag))
+report("DET-117 not for a swap file of vim", [], not [e for e in evs if "DET-117" in dets(e) and "-v.swp" in json.dumps(e)])
 P
 }
 
