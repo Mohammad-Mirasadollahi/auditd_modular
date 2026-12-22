@@ -72,7 +72,12 @@
   "162": "BulkFileRead",
   "163": "DataStaged",
   "164": "NetworkSpoof",
-  "165": "DatabaseConnect"
+  "165": "DatabaseConnect",
+  "166": "SuspiciousProgram",
+  "167": "ProcessConcealed",
+  "168": "HostConcealment",
+  "169": "FalseIdentity",
+  "170": "TrafficSignal"
  },
  "audit_units": [
   "auditd",
@@ -85,7 +90,8 @@
   "auditd-modular-shellwatch",
   "auditd-modular-enumwatch",
   "auditd-modular-flowwatch",
-  "auditd-modular-collectwatch"
+  "auditd-modular-collectwatch",
+  "auditd-modular-stealthwatch"
  ],
  "record_rules": [
   [
@@ -165,7 +171,8 @@
      "auditd-modular-shellwatch",
      "auditd-modular-enumwatch",
      "auditd-modular-flowwatch",
-     "auditd-modular-collectwatch"
+     "auditd-modular-collectwatch",
+     "auditd-modular-stealthwatch"
     ]
    ]
   ],
@@ -507,6 +514,146 @@
    [
     "prefix",
     "auditd-modular-collectwatch"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   166,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch PROGRAM"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   167,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch PROCESS signs"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch HIDDEN_MODULE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch KERNEL_HOOK"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch PROCESS_COVERED"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch FILE_DISK"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch VIRTUAL_MACHINE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch DISK_WRITE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   168,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch FIRMWARE_OPEN"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   169,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch ACCOUNT"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   169,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch SERVICE"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   170,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch PACKET_LISTENER"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   170,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch KNOCK"
+   ]
+  ],
+  [
+   [
+    "USER"
+   ],
+   142,
+   [
+    "prefix",
+    "auditd-modular-stealthwatch"
    ]
   ],
   [
@@ -1033,6 +1180,18 @@
   ],
   "tactic_collection_name_resolution": [
    "DET-155"
+  ],
+  "tactic_evasion_connection_history": [
+   "DET-177"
+  ],
+  "tactic_evasion_mailbox": [
+   "DET-178"
+  ],
+  "tactic_evasion_electron": [
+   "DET-179"
+  ],
+  "tactic_evasion_firmware": [
+   "DET-172"
   ]
  },
  "key_det_by_syscall": {
@@ -1078,6 +1237,258 @@
    ],
    "socket": [
     "DET-071"
+   ]
+  },
+  "tactic_persistence_rootkit": {
+   "unlink": [
+    "DET-004",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-004",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_systemd": {
+   "unlink": [
+    "DET-015",
+    "DET-033",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-015",
+    "DET-033",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_init": {
+   "unlink": [
+    "DET-015",
+    "DET-035",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-015",
+    "DET-035",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_cron": {
+   "unlink": [
+    "DET-016",
+    "DET-036",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-016",
+    "DET-036",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_ldpreload": {
+   "unlink": [
+    "DET-017",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-017",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_ssh": {
+   "unlink": [
+    "DET-018",
+    "DET-044",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-018",
+    "DET-044",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_pam": {
+   "unlink": [
+    "DET-019",
+    "DET-045",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-019",
+    "DET-045",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_account": {
+   "unlink": [
+    "DET-020",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-020",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_shell": {
+   "unlink": [
+    "DET-021",
+    "DET-043",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-021",
+    "DET-043",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_generator": {
+   "unlink": [
+    "DET-034",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-034",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_motd": {
+   "unlink": [
+    "DET-037",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-037",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_udev": {
+   "unlink": [
+    "DET-038",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-038",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_autostart": {
+   "unlink": [
+    "DET-039",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-039",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_pkg_hook": {
+   "unlink": [
+    "DET-040",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-040",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_pkg_scripts": {
+   "unlink": [
+    "DET-041",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-041",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_kmod_conf": {
+   "unlink": [
+    "DET-042",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-042",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_python": {
+   "unlink": [
+    "DET-046",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-046",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_polkit": {
+   "unlink": [
+    "DET-047",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-047",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_dbus": {
+   "unlink": [
+    "DET-048",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-048",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_netdispatch": {
+   "unlink": [
+    "DET-049",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-049",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_boot": {
+   "unlink": [
+    "DET-050",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-050",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_binary": {
+   "unlink": [
+    "DET-051",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-051",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_capability": {
+   "unlink": [
+    "DET-052",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-052",
+    "DET-176"
+   ]
+  },
+  "tactic_persistence_webshell": {
+   "unlink": [
+    "DET-053",
+    "DET-176"
+   ],
+   "unlinkat": [
+    "DET-053",
+    "DET-176"
    ]
   }
  },
@@ -1829,10 +2240,116 @@
    "T1114"
   ],
   "DET-154": [
-   "T1114.003"
+   "T1114.003",
+   "T1564.008"
   ],
   "DET-155": [
    "T1557"
+  ],
+  "DET-156": [
+   "T1036.005",
+   "T1574.007"
+  ],
+  "DET-157": [
+   "T1036.003"
+  ],
+  "DET-158": [
+   "T1036.002",
+   "T1036.006",
+   "T1036.008",
+   "T1027.018",
+   "T1564.001"
+  ],
+  "DET-159": [
+   "T1027.001",
+   "T1027.002",
+   "T1027.008",
+   "T1027.009",
+   "T1027.013",
+   "T1027.018"
+  ],
+  "DET-160": [
+   "T1140",
+   "T1027.004",
+   "T1027.009",
+   "T1027.014",
+   "T1105"
+  ],
+  "DET-161": [
+   "T1070.010"
+  ],
+  "DET-162": [
+   "T1218"
+  ],
+  "DET-163": [
+   "T1036.009"
+  ],
+  "DET-164": [
+   "T1036.011",
+   "T1036.004",
+   "T1036.005"
+  ],
+  "DET-165": [
+   "T1564.011"
+  ],
+  "DET-166": [
+   "T1480.002"
+  ],
+  "DET-167": [
+   "T1678",
+   "T1497.003"
+  ],
+  "DET-168": [
+   "T1620",
+   "T1055",
+   "T1574.006"
+  ],
+  "DET-169": [
+   "T1014"
+  ],
+  "DET-170": [
+   "T1564.013",
+   "T1564.005"
+  ],
+  "DET-171": [
+   "T1564.006"
+  ],
+  "DET-172": [
+   "T1542.002",
+   "T1542.003"
+  ],
+  "DET-173": [
+   "T1564.002",
+   "T1036.010",
+   "T1078.001"
+  ],
+  "DET-174": [
+   "T1036.004"
+  ],
+  "DET-175": [
+   "T1205.001",
+   "T1205.002"
+  ],
+  "DET-176": [
+   "T1070.009"
+  ],
+  "DET-177": [
+   "T1070.007"
+  ],
+  "DET-178": [
+   "T1070.008"
+  ],
+  "DET-179": [
+   "T1218.015"
+  ],
+  "DET-180": [
+   "T1078.001"
+  ],
+  "DET-181": [
+   "T1622"
+  ],
+  "DET-182": [
+   "T1211"
   ]
  }
 }

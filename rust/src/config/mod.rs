@@ -94,7 +94,7 @@ const RECORDS: &[&str] = &[
     "TIME_ADJNTPVAL", "OPENAT2", "URINGOP", "FANOTIFY", "UNKNOWN",
 ];
 const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "Collection", "ConfigTest", "History", "ChangedBy", "Burst", "Discovery", "Download",
-                              "KernelHelper", "Loader", "Mining", "ProcessName", "Program", "Service", "Ssh", "SshAgent", "Sudo", "Sysctl"];
+                              "KernelHelper", "Loader", "Login", "Mining", "ProcessName", "Program", "Service", "Ssh", "SshAgent", "Stealth", "Sudo", "Sysctl"];
 const PROCESS_KEYS: &[&str] = &[
     "ProcessId", "ProcessGuid", "ProcessStartTime", "Image", "CommandLine", "CommandLineSource", "Hashes", "User",
     "LoginUser", "Service", "ParentProcessId", "ParentProcessGuid", "ParentImage", "ParentCommandLine",

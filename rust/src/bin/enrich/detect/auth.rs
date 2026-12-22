@@ -106,6 +106,41 @@ impl Auth {
     }
 }
 
+pub(crate) const DEFAULT_DET: &str = "DET-180";
+/// Accounts that an image or a device comes with. root is one on every host.
+const DEFAULT: &[&str] = &["root", "admin", "ubuntu", "debian", "ec2-user", "centos", "fedora", "rocky", "almalinux", "opc", "azureuser", "pi", "vagrant", "user", "guest", "test"];
+const SYS_UID_MAX: u32 = 999;
+
+/// DET-180: a login from the network to an account that the system or its image made: one of a service (any way of login), or root and
+/// the first user of an image with a password. PAM writes USER_AUTH only when sshd asks it about a password; a key makes none (lab).
+/// Source: T1078.001 https://attack.mitre.org/techniques/T1078/001/. The list of names is this project's choice.
+pub(crate) fn default_account(ev: &Map<String, Value>) -> Option<Finding> {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    default_in(ev, &passwd)
+}
+
+fn default_in(ev: &Map<String, Value>, passwd: &str) -> Option<Finding> {
+    let password = ev.contains_key("USER_AUTH");
+    let msg = ev.get("USER_AUTH").or_else(|| ev.get("USER_LOGIN"))?.get("msg")?.as_object()?;
+    let addr = text(msg, "addr").filter(|_| text(msg, "res") == Some("success"))?;
+    // USER_LOGIN has the number (id=0) where the account exists
+    let id = msg.get("id").map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
+    let (name, uid) = passwd.lines().find_map(|l| {
+        let mut f = l.split(':');
+        let (n, u) = (f.next()?, f.nth(1)?);
+        (text(msg, "acct") == Some(n) || id.as_deref() == Some(u)).then(|| (n, u.parse::<u32>().unwrap_or(u32::MAX)))
+    })?;
+    let service = (1..=SYS_UID_MAX).contains(&uid);
+    if !service && !(password && DEFAULT.contains(&name)) {
+        return None;
+    }
+    let mut o = Map::new();
+    o.insert("Account".into(), Value::from(name));
+    o.insert("Type".into(), Value::from(if service { "service" } else { "default" }));
+    o.insert("SourceIp".into(), Value::from(addr));
+    Some(Finding::new(DEFAULT_DET).with("Login", o))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +152,19 @@ mod tests {
     }
     fn kind(f: Option<Finding>) -> Option<String> {
         f.map(|f| f.objects[0].1["Type"].as_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn default_accounts() {
+        let p = "root:x:0:0::/root:/bin/bash\nwww-data:x:33:33::/x:/bin/sh\nubuntu:x:1000:1::/h:/bin/bash\neve:x:1001:1::/h:/bin/bash\n";
+        let d = |rec: &str, acct: &str, addr: Option<&str>, res: &str| default_in(&ev(rec, acct, addr, res), p).map(|f| f.objects[0].1["Type"].as_str().unwrap().to_string());
+        let ip = Some("192.0.2.1");
+        assert_eq!((d("USER_AUTH", "root", ip, "success").as_deref(), d("USER_LOGIN", "www-data", ip, "success").as_deref()), (Some("default"), Some("service")));
+        for x in [d("USER_AUTH", "eve", ip, "success"), d("USER_AUTH", "root", None, "success"), d("USER_AUTH", "root", ip, "failed"), d("USER_LOGIN", "ubuntu", ip, "success")] {
+            assert!(x.is_none());
+        }
+        let e = json!({"USER_LOGIN": {"msg": {"op": "login", "id": 33, "addr": "192.0.2.1", "res": "success"}}});
+        assert!(default_in(e.as_object().unwrap(), p).is_some());
     }
 
     #[test]

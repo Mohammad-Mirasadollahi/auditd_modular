@@ -16,6 +16,8 @@ use crate::tamper::PROC_MEM_KEY;
 const OPENAT2_KEY: &str = "tactic_evasion_openat2";
 /// Key of the rules of module 35: a file below /var/log opened for writing without O_TRUNC
 pub(crate) const LOG_WRITE_KEY: &str = "tactic_evasion_log_write";
+/// Key of the host rules of DET-177: a list of the hosts connected to, opened for writing by a program that does not keep it
+pub(crate) const CONNECTIONS_KEY: &str = "tactic_evasion_connection_history";
 const O_APPEND: i128 = 0o2000;
 const O_TRUNC: i128 = 0o1000;
 const O_TMPFILE: i128 = 0o20000000;
@@ -65,7 +67,7 @@ pub(crate) fn verdict(ev: &Map<String, Value>) -> Open {
     let Some(key) = sc.get("key").and_then(|k| k.as_str()) else { return Open::AsKeyed };
     let o2 = sc.get("SYSCALL").and_then(|s| s.as_str()) == Some("openat2");
     let read = |f: i128| f & (3 | O_CREAT | O_TRUNC) == 0;
-    if key == LOG_WRITE_KEY {
+    if key == LOG_WRITE_KEY || key == CONNECTIONS_KEY {
         return if flags(ev).map_or(false, |f| f & O_APPEND != 0 || read(f)) { Open::Noise } else { Open::AsKeyed };
     }
     if !o2 {
@@ -134,6 +136,7 @@ mod tests {
         assert_eq!(v("openat2", PROC_MEM_KEY, "02", "0o0", 0), "keyed");
         assert_eq!(v("openat", LOG_WRITE_KEY, "0x401", "", 0), "noise");
         assert_eq!(v("openat", LOG_WRITE_KEY, "0x2", "", 0), "keyed");
+        assert_eq!((v("openat", CONNECTIONS_KEY, "0x401", "", 0), v("openat", CONNECTIONS_KEY, "0x241", "", 0)), ("noise".into(), "keyed".into()));
         assert_eq!(v("openat2", "tactic_other", "02", "0o0", 0), "keyed");
     }
 }

@@ -15,6 +15,7 @@ mod files;
 mod flow;
 mod netscan;
 mod service;
+mod stealth;
 mod window;
 
 use serde_json::{Map, Value};
@@ -124,7 +125,7 @@ impl Detector {
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 4 | 11 | 22 | 29 | 100 | 106 | 132 | 135 | 153 | 154 | HISTORY_ID | flow::FLOW_ID | flow::UPLOAD_ID | collect::FIRST_ID..=collect::LAST_ID)
+        matches!(eid, 1 | 3 | 4 | 10 | 11 | 22 | 29 | 100 | 106 | 131 | 132 | 135 | 153 | 154 | HISTORY_ID | flow::FLOW_ID | flow::UPLOAD_ID | collect::FIRST_ID..=collect::LAST_ID | stealth::FIRST_ID..=stealth::LAST_ID)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
@@ -231,6 +232,24 @@ impl Detector {
         Some(f)
     }
 
+    /// DET-156 to DET-175: what is done to stay unseen. The program is in the record; its exec event has the command line.
+    fn hidden(&mut self, ev: &Map<String, Value>, t: f64) -> Vec<Finding> {
+        let Some(m) = user_text(ev) else { return vec![] };
+        let mut out = stealth::stealth(m);
+        if let Some(f) = out.first_mut() {
+            if let Some(p) = self.process(m, t).or_else(|| flow::process(m)) {
+                f.objects.push(("Process", p));
+            }
+        }
+        out
+    }
+
+    /// DET-181: a program of no package that asks to be traced.
+    fn traced(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let r = self.runs(ev, t).filter(|_| stealth::traces_itself(ev))?;
+        (self.packages.ran(&r) == Some(false)).then(|| Finding::new(stealth::TRACED_DET).with("Program", program_object(&r, false)))
+    }
+
     /// DET-132 to DET-134: bytes that left the host. An alert also says whether a package has the program, a fact beside it.
     fn moved(&mut self, eid: i64, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
         let m = user_text(ev)?;
@@ -312,12 +331,15 @@ impl Detector {
             153 => self.lister(ev, t).into_iter().collect(),
             154 => self.learned(ev, t).into_iter().collect(),
             collect::FIRST_ID..=collect::LAST_ID => self.collected(ev, t).into_iter().collect(),
+            stealth::FIRST_ID..=stealth::LAST_ID => self.hidden(ev, t),
+            10 => self.traced(ev, t).into_iter().collect(),
+            131 => stealth::crashed(ev).into_iter().collect(),
             flow::FLOW_ID | flow::UPLOAD_ID => self.moved(eid, ev, t).into_iter().collect(),
             HISTORY_ID => self.history(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
             4 | 135 => service::stopped(ev).into_iter().collect(),
             26 => sc("pid").and_then(py_int).and_then(|p| self.files.delete(p, ses, t)).into_iter().collect(),
-            132 => self.auth.event(ev, t).into_iter().collect(),
+            132 => self.auth.event(ev, t).into_iter().chain(auth::default_account(ev)).collect(),
             11 | 29 | 100 => {
                 let mut out = Vec::new();
                 if eid == 100 {
@@ -473,6 +495,12 @@ mod tests {
         let ev = json!({"USER": {"msg": "auditd-modular-collectwatch BULK_READ by=process files=300 bytes=9 seconds=60 example=\"/x\" program=foreign pid=77 exe=\"\""}});
         let f = d.event(162, ev.as_object().unwrap(), "14.5:4");
         assert_eq!((f.len(), f[0].det, f[0].objects.iter().map(|o| o.0).collect::<Vec<_>>()), (1, "DET-143", vec!["Collection", "Process", "Program"]));
+        // what hides: every detection of the record, the objects once
+        let ev = json!({"USER": {"msg": "auditd-modular-stealthwatch PROGRAM signs=renamed_copy,hidden_path kind=file file=\"/tmp/.x\" program=foreign pid=77 exe=\"\""}});
+        let f = d.event(166, ev.as_object().unwrap(), "14.5:4");
+        assert_eq!((f.len(), f[0].objects.iter().map(|o| o.0).collect::<Vec<_>>(), f[1].det), (2, vec!["Stealth", "Process"], "DET-158"));
+        let ev = json!({"SYSCALL": {"SYSCALL": "ptrace", "pid": 5, "exe": "/tmp/own", "ARGV": ["0x0", "0x0", "0x0", "0x0"], "key": "tactic_evasion_injection"}});
+        assert_eq!(d.event(10, ev.as_object().unwrap(), "14.5:5")[0].det, stealth::TRACED_DET);
         // bytes sent: the program of the exec event
         let ev = json!({"USER": {"msg": "auditd-modular-flowwatch LARGE_UPLOAD proto=tcp raddr=192.0.2.7 rport=443 sent=60000000 received=0 seconds=3600 pid=77 exe=\"\""}});
         let f = d.event(159, ev.as_object().unwrap(), "14.5:4");
