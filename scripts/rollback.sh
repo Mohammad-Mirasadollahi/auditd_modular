@@ -84,6 +84,16 @@ if [ -f /etc/systemd/system/auditd-modular-enumwatch.service ]; then
   systemctl daemon-reload
   echo "discovery watcher removed"
 fi
+if [ -f /etc/systemd/system/auditd-modular-flowwatch.service ]; then
+  # its probes and trace buffer are removed when it stops
+  systemctl disable --now auditd-modular-flowwatch.service 2>/dev/null || true
+  mv /etc/systemd/system/auditd-modular-flowwatch.service /usr/local/sbin/auditd-modular-flowwatch "$BACKUP/" 2>/dev/null || true
+  [ -f /etc/auditd-modular/flowwatch.conf ] && mv /etc/auditd-modular/flowwatch.conf "$BACKUP/"
+  # the programs it has learned; hashes only
+  [ -d /var/lib/auditd-modular-flowwatch ] && mv /var/lib/auditd-modular-flowwatch "$BACKUP/"
+  systemctl daemon-reload
+  echo "byte count watcher removed"
+fi
 if [ -f /etc/auditd-modular/decoys ]; then
   # deploy --decoy: only the files that deploy itself made, listed there
   while IFS= read -r f; do [ -f "$f" ] && mv "$f" "$BACKUP/decoy-$(basename "$f")" && echo "decoy removed: $f"; done < /etc/auditd-modular/decoys

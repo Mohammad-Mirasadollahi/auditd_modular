@@ -115,6 +115,21 @@ if [ "$DO_ENUM" -eq 1 ]; then
   fi
 fi
 
+if [ "$DO_FLOW" -eq 1 ]; then
+  echo "== Byte count watcher (auditd-modular-flowwatch)"
+  for pair in "rust/target/release/auditd-modular-flowwatch:/usr/local/sbin/auditd-modular-flowwatch:0755" \
+              "auditd/systemd/auditd-modular-flowwatch.service:/etc/systemd/system/auditd-modular-flowwatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-flowwatch.service
+  run systemctl restart auditd-modular-flowwatch.service
+fi
+
 # also with --tty-audit USERS, which sets whose lines it records (tty.sh)
 if [ "$DO_HIST" -eq 1 ] || { [ -n "$TTY_USERS" ] && [ "$TTY_USERS" != off ]; }; then
   echo "== Shell watcher (auditd-modular-shellwatch): changes of the shell history"

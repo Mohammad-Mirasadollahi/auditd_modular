@@ -6,10 +6,10 @@
 #   sh scripts/deploy.sh --all [--ceiling N] [--apply]     everything below
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
-#                        [--procwatch] [--dnswatch] [--enumwatch] [--history] [--net-filter] [--config] [--ima]
+#                        [--procwatch] [--dnswatch] [--enumwatch] [--flowwatch] [--history] [--net-filter] [--config] [--ima]
 #                        [--tty-audit USERS|off] [--decoy PATHS|off]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
-#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --history --net-filter
+#     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --flowwatch --history --net-filter
 #                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
 #                      (--auditd-conf turns auditd's raw log off). docs/design.md, "Log storage: one copy on disk".
 #                      The per-host knobs (--backlog, --raw-log, --ceiling) are not set by --all; add them if needed.
@@ -53,6 +53,10 @@
 #   --enumwatch      install the discovery watcher (auditd-modular-enumwatch, service of the same name): USER records for a
 #                    program, other than ps and the like, that reads the list of processes (EventID 153, DET-128) and for one
 #                    of no package that reads other information about the host (EventID 154, DET-130, DET-131). Needs kernel probes through tracefs; skipped with a note where the kernel has none.
+#   --flowwatch      install the byte count watcher (auditd-modular-flowwatch, service of the same name): USER records for the bytes a
+#                    process sent to another host (EventID 158, DET-132), a large upload (EventID 159, DET-133) and a program that
+#                    sends to a network for the first time (EventID 159, DET-134; not in the first 7 days). Limits:
+#                    /etc/auditd-modular/flowwatch.conf (docs/operations.md). Before Linux 6.5 only TCP is counted.
 #   --history        install the shell watcher (auditd-modular-shellwatch, service of the same name): USER records (EventID 155,
 #                    DET-095, DET-096) for commands that a bash keeps out of its history or does not save, entries cleared or
 #                    deleted, and lines that disappear from a history file, by whatever program. No typed text is recorded
@@ -87,7 +91,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEPLOY_ARGS="$*"
 DO_CFG=0; OTHER=0; DO_IMA=0; TTY_USERS=""
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DO_HIST=0; DECOYS=""
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DO_FLOW=0; DO_HIST=0; DECOYS=""
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
@@ -116,6 +120,7 @@ while [ $# -gt 0 ]; do
     --procwatch) DO_PW=1 ;;
     --dnswatch) DO_DNS=1 ;;
     --enumwatch) DO_ENUM=1 ;;
+    --flowwatch) DO_FLOW=1 ;;
     --history) DO_HIST=1 ;;
     --decoy) shift; DECOYS="$1"
       # written into an audit rule file: plain absolute paths only
@@ -136,7 +141,7 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
-  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_HIST=1; DO_NET=1; DO_CFG=1; DO_IMA=1
+  DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_FLOW=1; DO_HIST=1; DO_NET=1; DO_CFG=1; DO_IMA=1
   [ -n "$LAURELLOG" ] || LAURELLOG=ram
 fi
 MOUNT_UNIT=/etc/systemd/system/var-log-laurel.mount
