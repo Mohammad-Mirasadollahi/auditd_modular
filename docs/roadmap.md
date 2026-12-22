@@ -71,7 +71,7 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 
 ## To do
 
-No detection is planned at the moment. Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
+Planned: exfiltration, open and stealthy, in five phases ([exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
 with real servers, DET-108 against a kernel rootkit.
 
 The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`
