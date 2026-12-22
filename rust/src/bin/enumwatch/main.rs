@@ -17,6 +17,8 @@
 //!     (EventID 154, DET-130) a program of no package, or a shell itself, read what hardly any program needs
 //!   auditd-modular-enumwatch HOST_SURVEY what=a,b,c,d,e by=process|parent pid=.. ...
 //!     (EventID 154, DET-131) five different kinds of information within 60 s, by one such program or the children of one parent
+//!   auditd-modular-enumwatch NAMESPACE_CLONE|MEMORY_ACCESS|AGENT_CONNECT|LISTEN_UNBOUND ... pid=.. ... cmdline=..
+//!     (EventIDs 114, 10, 109, 125) acts whose detail no audit rule can test (acts.rs), by any program
 //! The same program, command line and user is reported once in 10 minutes for each kind.
 //! KNOWN programs (process.rs) and --ignore PATH,... are left out, but only when the file that runs is the host's own file
 //! at that path (device and inode). A process that is gone before the watcher looked is judged by the path it was
@@ -35,6 +37,7 @@
 //!          proc_pid_lookup), proc(5) https://man7.org/linux/man-pages/man5/proc.5.html, capabilities(7)
 //!          https://man7.org/linux/man-pages/man7/capabilities.7.html
 
+mod acts;
 mod files;
 mod process;
 mod what;
@@ -112,6 +115,8 @@ fn parse(data: &[u8]) -> Vec<Hit> {
 }
 
 type Told = (Vec<u8>, Vec<u8>, i64, &'static str);
+/// An act is told again after this long: each is an act of its own, but a debugger reads the memory it looks at many times
+const ACT_QUIET: Duration = Duration::from_secs(10);
 
 struct State {
     procs: Processes,
@@ -123,6 +128,8 @@ struct State {
     told: HashMap<Told, Instant>,
     /// "p<pid>" or "g<parent>" -> the kinds learned, with their time
     learned: HashMap<String, Vec<(&'static str, Instant)>>,
+    /// (process, act and its object) -> when it was told
+    acts: HashMap<(i32, String), Instant>,
 }
 
 /// Adds `n` to a count of `window`, and says whether it passed `limit` now.
@@ -144,7 +151,7 @@ fn passed<N: Copy + Default + PartialOrd + std::ops::AddAssign>(m: &mut HashMap<
 
 impl State {
     fn new(ignore: Vec<String>) -> State {
-        State { procs: Processes::new(ignore), lookups: HashMap::new(), trees: HashMap::new(), told: HashMap::new(), learned: HashMap::new() }
+        State { procs: Processes::new(ignore), lookups: HashMap::new(), trees: HashMap::new(), told: HashMap::new(), learned: HashMap::new(), acts: HashMap::new() }
     }
 
     fn first(&mut self, p: &Proc, k: &'static str) -> bool {
@@ -185,6 +192,23 @@ impl State {
         }
         out.extend(self.survey(&p, whose, kind("processes")));
         out
+    }
+
+    fn act(&mut self, tid: i32, act: acts::Act) -> Option<String> {
+        let (what, p, object) = acts::record(tid, &act)?;
+        let p = p.unwrap_or_else(|| self.procs.look(tid, b"").0);
+        let key = (p.pid, format!("{} {}", what.split(' ').next().unwrap_or(""), object));
+        if self.acts.len() >= MAX_KEPT {
+            self.acts.retain(|_, t| t.elapsed() < ACT_QUIET);
+            if self.acts.len() >= MAX_KEPT {
+                self.acts.clear();
+            }
+        }
+        if self.acts.get(&key).map_or(false, |t| t.elapsed() < ACT_QUIET) {
+            return None;
+        }
+        self.acts.insert(key, Instant::now());
+        Some(format!("{} {} {}", what, p.fields(), p.names()))
     }
 
     /// Directories a thread read, counted by the kernel since the last look.
@@ -236,9 +260,10 @@ impl State {
     }
 }
 
-fn start() -> std::io::Result<(Tracefs, i32, usize)> {
+fn start() -> std::io::Result<(Tracefs, i32, usize, Vec<&'static str>)> {
     let t = Tracefs::open("kprobe_events", GROUP, TAG)?;
     let mut probes = 0;
+    let mut missing = Vec::new();
     let r = (|| {
         t.define(&format!("p:{}/list proc_pid_readdir\n", GROUP))?;
         t.define(&format!("p:{}/lookup proc_pid_lookup\n", GROUP))?;
@@ -256,10 +281,15 @@ fn start() -> std::io::Result<(Tracefs, i32, usize)> {
         if t.define(&format!("p:{}/{} {}\n", GROUP, TREE, TREE)).and_then(|_| t.count_by_thread(TREE)).is_ok() {
             probes += 1;
         }
+        for (event, forms, filter) in acts::PROBES {
+            let on = forms.iter().any(|f| t.define(&format!("p:{}/{} {}\n", GROUP, event, f)).is_ok())
+                && t.filter(event, filter).and_then(|_| t.enable_one(event)).is_ok();
+            if on { probes += 1 } else { missing.push(*event) }
+        }
         t.pipe()
     })();
     match r {
-        Ok(fd) => Ok((t, fd, probes + 2)),
+        Ok(fd) => Ok((t, fd, probes + 2, missing)),
         Err(e) => {
             t.close();
             Err(e)
@@ -290,7 +320,7 @@ fn main() {
     let ignore: Vec<String> = args.iter().position(|a| a == "--ignore").and_then(|i| args.get(i + 1)).map_or("", |s| s.as_str()).split(',')
         .map(|s| s.trim().to_string()).filter(|s| s.starts_with('/')).collect();
     install_signals();
-    let (tr, pipe, probes) = match start() {
+    let (tr, pipe, probes, missing) = match start() {
         Ok(x) => x,
         Err(e) => {
             emit(&format!("WARN not started: tracefs: {}", audit_text(e.to_string().as_bytes())));
@@ -309,6 +339,9 @@ fn main() {
     }
     emit(&format!("INFO started version={} probes={} files={} ignore={}", auditd_modular::version(), probes, files.as_ref().map_or(0, |f| f.count()),
                   text(ignore.join(",").as_bytes())));
+    if !missing.is_empty() {
+        emit(&format!("WARN probes missing={} (arguments by name need kernel 6.6 with BTF)", missing.join(",")));
+    }
     let mut st = State::new(ignore);
     let (mut sec, mut n_sec, mut dropped) = (Instant::now(), 0usize, 0u64);
     let (mut last_check, mut last_look) = (Instant::now(), Instant::now());
@@ -320,18 +353,24 @@ fn main() {
         unsafe { libc::poll(fds.as_mut_ptr(), 2, 500) };
         let mut out = Vec::new();
         // a read returns whole lines (ftrace hands out whole entries)
-        match read_ready(pipe, &mut buf, 0) {
-            Ok(n) => out.extend(parse(&buf[..n]).into_iter().flat_map(|h| st.hit(h))),
+        let n = match read_ready(pipe, &mut buf, 0) {
+            Ok(n) => n,
             Err(e) => {
                 emit(&format!("ALERT trace_pipe: {}", audit_text(e.to_string().as_bytes())));
                 break;
             }
-        }
+        };
+        // the pipe is read first, so what a program opened before a probe hit is here too; told in this order: programs
+        // that started, files, probes. A survey then has the files read before its last kind.
+        let (execs, hits): (Vec<Hit>, Vec<Hit>) = parse(&buf[..n]).into_iter().partition(|h| matches!(h.did, Did::Exec(_)));
+        out.extend(execs.into_iter().flat_map(|h| st.hit(h)));
         if let Some(f) = files.as_mut() {
             let (opens, lost) = f.read();
             dropped += lost;
             out.extend(opens.into_iter().filter(|o| o.0 != std::process::id() as i32).flat_map(|(pid, k)| st.learn(pid, b"", k)));
         }
+        out.extend(hits.into_iter().flat_map(|h| st.hit(h)));
+        out.extend(acts::parse(&buf[..n]).into_iter().filter(|a| a.0 != std::process::id() as i32).filter_map(|(tid, a)| st.act(tid, a)));
         if last_look.elapsed() >= Duration::from_secs(3) {
             last_look = Instant::now();
             out.extend(tr.take_counts(TREE).into_iter().flat_map(|(tid, n)| st.tree(tid, n)));

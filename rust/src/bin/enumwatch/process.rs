@@ -29,8 +29,8 @@ pub(crate) fn text(raw: &[u8]) -> String {
 pub(crate) struct Proc {
     pub(crate) pid: i32,
     pub(crate) ppid: i64,
-    uid: i64,
-    auid: String,
+    pub(crate) uid: i64,
+    pub(crate) auid: String,
     ses: String,
     comm: Vec<u8>,
     pub(crate) exe: Vec<u8>,
