@@ -273,7 +273,7 @@ lost`, EventID 142). SIEM: alert on `ALERT`, on a `SERVICE_STOP` of the unit (Ev
 deploy or a reboot. Who killed a process: the EventID 112 event whose `OBJ_PID.opid` is its `pid`. Details and the
 ways around it: [event-ids.md](event-ids.md#killed-processes-process-watcher).
 
-The same service writes `auditd-modular-hostwatch SOCKET_SHELL`, `KERNEL_HELPER`, `HIDDEN_PROCESS` (EventIDs 150, 152,
+The same service writes `auditd-modular-hostwatch SOCKET_SHELL`, `CPU_NETWORK` (156), `KERNEL_HELPER`, `HIDDEN_PROCESS` (EventIDs 150, 152,
 151) and `MEMORY_OPEN` (EventID 10): alert on each of them
 ([event-ids.md](event-ids.md#state-of-the-host-process-watcher)). To look for hidden processes at once:
 
@@ -289,7 +289,7 @@ with an `[[exclude]]` rule on these fields ([config.md](config.md)); the limits 
 
 The watches of credential files (DET-099) and runtime sockets (DET-102) are made for the accounts and programs of the
 host: run `sh scripts/deploy.sh --host-rules --apply` after adding a user or installing Docker or Kubernetes. A program that
-reads its own credential file daily: add it to `builtin-cred-tools` in the config file. Without the enricher these
+reads its own credential file daily: copy `builtin-cred-git` in the config file for it, with its program and its file. Without the enricher these
 filters do not apply, so ssh's own reads of its keys are logged too.
 
 ### DNS watcher

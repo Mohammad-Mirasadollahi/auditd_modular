@@ -77,7 +77,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 6 | DriverLoad | a kernel module was loaded | 6 Driver loaded |
 | 8 | ProcessInjection | a process wrote into another process with `ptrace`: a word of its memory or code (`PTRACE_POKETEXT`, `PTRACE_POKEDATA`), or its registers (`PTRACE_POKEUSER`, `PTRACE_SETREGS`, `PTRACE_SETFPREGS`, `PTRACE_SETREGSET`); the request, target and address are in `EVENT.Injection` | 8 CreateRemoteThread; see "Differences" |
 | 9 | RawAccessRead | a raw disk device was opened for reading | 9 RawAccessRead |
-| 10 | ProcessAccess | a process took control of another (`ptrace` attach: `PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`) or read or wrote its memory (`process_vm_readv/writev`); or `/proc/PID/mem` of a process that holds credentials was opened (process watcher, `auditd-modular-hostwatch MEMORY_OPEN`) | 10 ProcessAccess |
+| 10 | ProcessAccess | a process took control of another (`ptrace` attach: `PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`) or read or wrote its memory (`process_vm_readv/writev`); or `/proc/PID/mem` of a process that holds credentials was opened (process watcher, `auditd-modular-hostwatch MEMORY_OPEN`), or the memory of any process by one that did not start it (discovery watcher, `auditd-modular-enumwatch MEMORY_ACCESS`) | 10 ProcessAccess |
 | 11 | FileCreate | a file was created or written (opened for writing, created, overwritten) | 11 FileCreate |
 | 16 | AuditConfigChange | the audit configuration (rules, settings) changed | 16 ServiceConfigurationChange (Sysmon's own configuration) |
 | 17 | PipeCreated | a named pipe (FIFO) was created | 17 PipeEvent (Pipe Created) |
@@ -95,12 +95,12 @@ connection. The original records stay unchanged next to `EVENT`.
 | 106 | FileRead | a watched sensitive file was opened for reading | — |
 | 107 | MemoryFileCreate | an anonymous in-memory or unnamed file was created (`memfd_create`, `O_TMPFILE`) | — |
 | 108 | DeviceNodeCreate | a device node or other special file (not a FIFO) was created (`mknod`) | — |
-| 109 | LocalSocketConnect | a process connected to a watched Unix socket: the control socket of a container runtime (`docker.sock`, `containerd.sock`, ...) | — |
+| 109 | LocalSocketConnect | a process connected to a watched Unix socket: the control socket of a container runtime (`docker.sock`, `containerd.sock`, ...); or to the SSH or GPG agent of another user (discovery watcher, `auditd-modular-enumwatch AGENT_CONNECT`) | — |
 | 110 | ProcessFork | a process forked (process-tree support, not an alert) | — |
 | 111 | PrivilegeChange | a process changed its user or group IDs (`setuid` family) | — |
 | 112 | ProcessSignal | a process sent a signal that ends or stops a process (every signal except 0, `SIGCHLD`, `SIGCONT`, `SIGURG`, `SIGWINCH` and glibc's internal 32 and 33) | — |
 | 113 | ProcessNameChange | a process changed its own name (`prctl(PR_SET_NAME)`) | — |
-| 114 | NamespaceChange | a process changed namespace or root (`unshare`, `setns`, `chroot`, `pivot_root`) | — |
+| 114 | NamespaceChange | a process changed namespace or root (`unshare`, `setns`, `chroot`, `pivot_root`, `clone` with `CLONE_NEW*`), or was made in new ones by `clone3` (discovery watcher, `auditd-modular-enumwatch NAMESPACE_CLONE`) | — |
 | 115 | MountChange | a file system was mounted, unmounted or moved | — |
 | 116 | ExploitPrimitive | a kernel feature often used by exploits (`userfaultfd`, `AF_ALG` socket by a non-root user) | — |
 | 120 | KernelModuleUnload | a kernel module was unloaded | — |
@@ -108,7 +108,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 122 | BpfProgram | an eBPF program or map was used (`bpf` syscall, kernel `BPF` record: load/unload) | — |
 | 123 | SocketFilterAttach | a BPF filter was attached to a socket | — |
 | 124 | IoUringSetup | an io_uring instance was created (its I/O bypasses syscall auditing) | — |
-| 125 | NetworkBind | a process bound a network port (`bind`) | — |
+| 125 | NetworkBind | a process bound a network port (`bind`), or listens on one that the kernel chose without a `bind` (discovery watcher, `auditd-modular-enumwatch LISTEN_UNBOUND`) | — |
 | 126 | RawSocketCreate | a raw or packet socket was created | — |
 | 127 | RawMemoryAccess | `/dev/mem` was opened | — |
 | 128 | KernelLogClear | the kernel ring buffer was cleared (`syslog` clear actions) | — |
@@ -124,12 +124,14 @@ connection. The original records stay unchanged next to `EVENT`.
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS, shell and discovery watchers gives the version that runs from then on | — |
 | 143 | EnricherStatus | the enricher lost input: Laurel's RAM log rotated away a file it had not read (`ALERT input_lost`); its start with its version, the deployed version and git commit (`INFO started version=X deployed=X commit=GIT config=PATH`); config file loaded with its SHA-256, time and revision label, refused, warnings and hourly counts (`INFO config_loaded`, `ALERT config_invalid`, `WARN config_warning`, `INFO config_stats`: [config.md](config.md#9-modes-counters-and-alerts)) | — |
-| 150 | SocketShell | a shell or interpreter runs with a network connection as its standard input or output (process watcher, `USER` record `auditd-modular-hostwatch SOCKET_SHELL`) | — |
+| 150 | SocketShell | a program runs with a network connection as its standard input or output, or a shell reads its commands from a process that holds one (process watcher, `USER` record `auditd-modular-hostwatch SOCKET_SHELL`) | — |
 | 151 | HiddenProcess | a process answers a system call but is not listed in `/proc` (process watcher, `auditd-modular-hostwatch HIDDEN_PROCESS`) | — |
 | 152 | KernelHelperChange | a value that names a program the kernel starts as root on the host (`core_pattern`, `modprobe`, `release_agent`, ...) was opened for writing (audit) or has changed (process watcher, `auditd-modular-hostwatch KERNEL_HELPER`) | — |
 | 153 | ProcessListRead | a program that is not a known tool read the list of processes from `/proc` (discovery watcher, `USER` record `auditd-modular-enumwatch PROCESS_LIST`) | — |
 | 154 | HostInfoRead | a program of no package, or a shell itself, read information about the host: connections, neighbours, modules, hardware, logs, ... (discovery watcher, `auditd-modular-enumwatch HOST_INFO`, `HOST_SURVEY`) | — |
 | 155 | ShellHistoryChange | a bash kept a line out of its history, cleared or deleted entries, or ended without saving; or a history file lost lines (shell watcher, `USER` record `auditd-modular-shellwatch HISTORY`, `HISTORY_FILE`; section "Shell history") | — |
+| 156 | SustainedCpuUse | a program of no package used half a core or more for five minutes while it was connected to another host (process watcher, `USER` record `auditd-modular-hostwatch CPU_NETWORK`) | — |
+| 157 | SnapshotDelete | a snapshot or volume was removed: an `ioctl` that deletes a Btrfs subvolume or a device-mapper device | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -165,12 +167,17 @@ event also has a `SYSCALL` record:
 | `USER` | 142 | text starts with `auditd-modular-shellwatch` (any other) |
 | `USER` | 153 | text starts with `auditd-modular-enumwatch PROCESS_LIST` |
 | `USER` | 154 | text starts with `auditd-modular-enumwatch HOST_` |
+| `USER` | 114 | text starts with `auditd-modular-enumwatch NAMESPACE_CLONE` |
+| `USER` | 10 | text starts with `auditd-modular-enumwatch MEMORY_ACCESS` |
+| `USER` | 109 | text starts with `auditd-modular-enumwatch AGENT_CONNECT` |
+| `USER` | 125 | text starts with `auditd-modular-enumwatch LISTEN_UNBOUND` |
 | `USER` | 142 | text starts with `auditd-modular-enumwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
 | `USER` | 152 | text starts with `auditd-modular-hostwatch KERNEL_HELPER` |
 | `USER` | 10 | text starts with `auditd-modular-hostwatch MEMORY_OPEN` |
+| `USER` | 156 | text starts with `auditd-modular-hostwatch CPU_NETWORK` |
 | `USER` | 143 | text starts with `auditd-modular-enrich` |
 | `BPF` | 122 | — |
 | `TTY` | 134 | — |
@@ -202,10 +209,12 @@ others are in the table (`chown32`, `truncate64`, ...):
 | `truncate`, `ftruncate`, `truncate64`, `ftruncate64` | 102 |
 | `chmod`, `fchmod`, `fchmodat`, `fchmodat2` | 103 |
 | `chown`, `fchown`, `lchown`, `fchownat`, `chown32`, `fchown32`, `lchown32` | 104 |
-| `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr`, `ioctl` | 105 |
+| `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr`, `setxattrat`, `removexattrat`, `file_setattr` | 105 |
+| `ioctl` | 157 with key `tactic_impact_snapshot`, else 105 |
 | `memfd_create` | 107 |
 | `exit_group` | 5 |
-| `fork`, `vfork`, `clone`, `clone3` | 110 |
+| `fork`, `vfork`, `clone3` | 110 |
+| `clone` | 114 with key `tactic_privesc_namespace`, else 110 |
 | `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setuid32`, `setgid32`, `setreuid32`, `setregid32`, `setresuid32`, `setresgid32` | 111 |
 | `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | 112 |
 | `prctl` | 113 |
@@ -230,9 +239,11 @@ reading or writing). Otherwise:
 2. Written: access mode (`flags & 3`) is `O_WRONLY` or `O_RDWR`, or `O_CREAT` (`0x40`) or `O_TRUNC` (`0x200`) is set → 11.
 3. Read only, key `tactic_cred_raw_disk` → 9; key `tactic_cred_raw_mem` → 127; any other key → 106.
 4. Flags that cannot be read (malformed argument) → 0.
-5. `openat2` passes its flags in a structure that audit does not record: read-only keys (`tactic_cred_raw_disk` 9,
-   `tactic_cred_raw_mem` 127) as in 3, any other key → 11 (the file watches that fire on it watch writes; a read
-   watch of the config file, docs/config.md section 22, also gets 11 here).
+5. `openat2` passes its flags in a structure in memory. The kernel records them in an `OPENAT2` record
+   ([audit.h](https://github.com/torvalds/linux/blob/master/include/uapi/linux/audit.h)), which Laurel writes as
+   `"OPENAT2": [{"oflag": "01001", "mode": "0o4755", "resolve": "0x0"}]`, in octal: the event is classified by them as in 1-4.
+   Without that record (an old kernel): read-only keys (`tactic_cred_raw_disk` 9, `tactic_cred_raw_mem` 127) as in 3, any
+   other key → 11 (the rules that fire on it ask for writes).
 
 `mknod` mode: second argument (`mknodat`: third); `mode & 0xF000 == 0x1000` is a FIFO.
 
@@ -296,6 +307,23 @@ systemd at boot (`/sys/kernel/security/ima/policy` is gone once a policy is in),
 (test #78) carried its hash. In the reference path only; `--classify` answers 6 without
 the object.
 
+**After step 2: opens that a rule could not test.** An audit rule cannot test the arguments of `openat2`, or that a log is
+opened to be overwritten and not appended to. The rules record more and the enricher (`rust/src/bin/enrich/openhow.rs`,
+reference path) drops the rest:
+- key `tactic_evasion_log_write` (module 35: a file under `/var/log` opened for writing without `O_TRUNC`): with `O_APPEND` the
+  event is dropped, since such a writer can only add lines; else it is DET-024. The files that are written in
+  place as their format asks (the journal, `wtmp`, `btmp`, `lastlog`) are left out by the config rules `builtin-log-*`, each for
+  its own program;
+- key `tactic_exec_file_drop` with `openat2`: dropped without `O_CREAT`, as the rules for `openat` test it;
+- keys of module 98 (every `openat2` that no other rule matched, reads too): a read-only one is dropped;
+- key `tactic_evasion_openat2` (module 98): `O_TMPFILE` is 107 / DET-067, `O_CREAT`
+  with a set-user-ID or set-group-ID mode is 11 / DET-069, every other one is dropped.
+
+**After step 2: kernel parameters and process names.** A write open under `/proc` (key `tactic_evasion_proc_mem`) of a file under
+`/proc/sys` gets `EVENT.Sysctl` = `{"Name": "kernel.randomize_va_space"}` and DET-058, whatever program wrote it (`sysctl`, `echo`, one's
+own). One of `/proc/PID/comm` or `/proc/PID/task/TID/comm` in a login session becomes EventID 113 with DET-066 and
+`EVENT.ProcessName` = `{"TargetProcessId": N}`.
+
 **After step 2: process tampering.** An event whose rule key is `tactic_evasion_proc_mem` (module 27: a file under
 `/proc` opened for writing) becomes EventID 25 with DET-084 when its `PATH` item (decoded, joined with `CWD.cwd` when
 relative, normalized) is `/proc/N/mem`, `/proc/N/task/T/mem`, `/proc/self/mem` or `/proc/thread-self/mem`;
@@ -304,8 +332,7 @@ relative, normalized) is `/proc/N/mem`, `/proc/N/task/T/mem`, `/proc/self/mem` o
 file). The kernel rule matches the file it opened, the `PATH` name is the text the program passed: a name of
 another shape that ends in `mem` and was opened (`success` yes) is a memory file too, with `TargetProcessId` null:
 a symlink to `/proc/N`, `openat` on a descriptor of `/proc/N` (relative name `mem`), `..` after a magic link
-(`/proc/N/cwd/../mem`). Other files under `/proc` (`oom_score_adj`, `loginuid`, `/proc/sys`) keep their EventID
-(11). A symlink to the memory file itself has another name: the key `tactic_evasion_proc_mem` on an EventID 11 event
+(`/proc/N/cwd/../mem`). Other files under `/proc` (`oom_score_adj`, `loginuid`) keep their EventID (11). A symlink to the memory file itself has another name: the key `tactic_evasion_proc_mem` on an EventID 11 event
 is still worth an alert. An event whose key is `tactic_evasion_exe_busy` (a write to a running executable
 refused with `ETXTBSY`) becomes EventID 25 with DET-085 and `EVENT.Tamper` = `{"Type": "RunningImageWrite", "Path":
 ...}`, whatever step 2 gave it (11 for `open`, 102 for `truncate`). Nothing is read from disk. In the reference path
@@ -392,7 +419,7 @@ only the matching one is listed.
 | `tactic_evasion_iouring` | DET-009 | |
 | `tactic_execution_pipe` | DET-010 | |
 | `tactic_execution_pipe_open` | DET-090 | |
-| `tactic_privesc_namespace` | DET-011, DET-073 | `unshare`/`setns` → DET-011; `chroot`/`pivot_root` → DET-073 |
+| `tactic_privesc_namespace` | DET-011, DET-073 | `unshare`/`setns`/`clone` → DET-011; `chroot`/`pivot_root` → DET-073 |
 | `tactic_evasion_mount` | DET-012 | |
 | `tactic_cred_raw_mem`, `tactic_cred_raw_disk` | DET-013 | |
 | `tactic_evasion_kill` | DET-014 | |
@@ -449,6 +476,9 @@ only the matching one is listed.
 | `tactic_evasion_history` | DET-060 | |
 | `tactic_evasion_perm` | DET-062 | |
 | `tactic_evasion_immutable` | DET-063 | |
+| `tactic_evasion_log_write` | DET-024 | |
+| `tactic_evasion_openat2` | DET-067, DET-069 | |
+| `tactic_impact_snapshot` | DET-106 | |
 | `tactic_evasion_socket_filter` | DET-064 | |
 | `tactic_evasion_proc_name` | DET-066 | |
 | `tactic_privesc_exec` | DET-068 | |
@@ -479,6 +509,11 @@ Records of step 1 add (before the key's entries):
 | `USER` `auditd-modular-dnswatch QUERY` | DET-088 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-shellwatch LINE` | DET-094 | from the registry (none: hunting telemetry) |
 | `USER` `auditd-modular-enumwatch PROCESS_LIST` | DET-128 | from the registry |
+| `USER` `auditd-modular-enumwatch NAMESPACE_CLONE` | DET-011 | from the registry |
+| `USER` `auditd-modular-enumwatch MEMORY_ACCESS` | DET-114 | from the registry |
+| `USER` `auditd-modular-enumwatch AGENT_CONNECT` | DET-113 | from the registry |
+| `USER` `auditd-modular-enumwatch LISTEN_UNBOUND` | DET-030 | from the registry |
+| `USER` `auditd-modular-hostwatch CPU_NETWORK` | DET-098 | from the registry |
 | `TTY` | DET-094 | from the registry (none: hunting telemetry) |
 
 `MITRE` is the union, in order, of the techniques the registry gives for each listed DET (a parent technique is
@@ -627,7 +662,8 @@ cannot read ...` once (EventID 142). At most 100 records a scan; the rest is cou
 Every two seconds the process watcher looks for what no audit rule can record. Each finding is one `USER` record:
 
 ```
-auditd-modular-hostwatch SOCKET_SHELL pid=4242 ppid=4240 uid=33 via=socket fd=0 proto=tcp local=192.0.2.10:51000 peer=198.51.100.7:4444 comm="sh" cmdline=7368202D69
+auditd-modular-hostwatch SOCKET_SHELL pid=4242 ppid=4240 uid=33 via=socket fd=0 proto=tcp local=192.0.2.10:51000 peer=198.51.100.7:4444 kind=shell exe="/usr/bin/dash" comm="sh" cmdline=7368202D69
+auditd-modular-hostwatch CPU_NETWORK pid=4242 uid=1000 seconds=300 percent=97 proto=tcp local=192.0.2.10:51000 peer=198.51.100.7:443 exe="/tmp/x" comm="x" cmdline="/tmp/x"
 auditd-modular-hostwatch KERNEL_HELPER name=core_pattern old="core" new=7C2F746D702F78202570
 auditd-modular-hostwatch HIDDEN_PROCESS pid=4242 uid=0 proc=yes comm="x" cmdline="/tmp/x"
 auditd-modular-hostwatch MEMORY_OPEN target_pid=900 target=sshd pid=4242 uid=0 comm="dd" cmdline=...
@@ -635,7 +671,8 @@ auditd-modular-hostwatch MEMORY_OPEN target_pid=900 target=sshd pid=4242 uid=0 c
 
 | Record | EventID | Fields |
 | :--- | ---: | :--- |
-| `SOCKET_SHELL` | 150, DET-097 | `via`: `socket` (`fd` is the descriptor), `parent` or `pipe` (`carrier` is the pid of nc, socat, ... that holds the connection); `proto`, `local`, `peer` |
+| `SOCKET_SHELL` | 150, DET-097 | `via`: `socket` (`fd` is the descriptor), `parent`, `pipe` or `pty` (`carrier` is the pid of the process that holds the connection and the other end of what the shell reads); `proto`, `local`, `peer`; `kind`: `shell`, `interpreter` or `program`, a label |
+| `CPU_NETWORK` | 156, DET-098 | `seconds`, `percent` of one core since the busy time began; the connection as above. `auditd-modular-procwatch --busy-scan SECONDS` does the same look once, with another limit, on standard output |
 | `KERNEL_HELPER` | 152, DET-101 | `name`: `core_pattern`, `modprobe`, `hotplug`, `poweroff_cmd`, `uevent_helper`, or `release_agent:` with the controllers of the cgroup v1 hierarchy; `old`, `new` |
 | `HIDDEN_PROCESS` | 151, DET-108 | `proc`: whether `/proc/PID` can be opened by name |
 | `MEMORY_OPEN` | 10, DET-114 | `target_pid`, `target`: whose memory; `pid`: who opened it, `unknown` when it was already gone |
@@ -658,6 +695,10 @@ watched for one reader, and nearly every program opens `/etc/passwd`. Three sour
 auditd-modular-enumwatch PROCESS_LIST pid=4242 ppid=4100 uid=0 auid=1000 ses=3 how=list count=1 state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
 auditd-modular-enumwatch HOST_INFO what=connections pid=4242 ppid=4100 uid=0 auid=1000 ses=3 state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
 auditd-modular-enumwatch HOST_SURVEY what=processes,connections,modules,users,network by=process pid=4242 ... state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-enumwatch NAMESPACE_CLONE namespaces=user,mnt pid=4242 ... state=live comm="x" exe="/tmp/x" cmdline="/tmp/x"
+auditd-modular-enumwatch MEMORY_ACCESS target_pid=900 target="/usr/sbin/sshd" holds=credentials pid=4242 ...
+auditd-modular-enumwatch AGENT_CONNECT agent_pid=910 agent=ssh-agent agent_uid=1000 pid=4242 ...
+auditd-modular-enumwatch LISTEN_UNBOUND proto=tcp port=41234 pid=4242 ...
 ```
 
 | Field | Meaning |
@@ -675,6 +716,19 @@ name: the path must be in a package list, and the running file must be the host'
 program called `ps`, a copy of a tool, or a file mounted over one does not pass. In a container the packages are not known:
 a program in its system directories passes. `IGNORE=` in `/etc/auditd-modular/enumwatch.conf` leaves out more programs of the
 host (a path that ends with `/` is a directory); ignore an agent's own program, not `/usr/bin/python3`.
+
+**Acts that no audit rule sees whole.** Four probes read an argument of a kernel function, and a filter in the kernel passes only the
+calls that count, so ordinary ones cost nothing more. They ask nothing about the program:
+
+| Record | EventID | When |
+| :--- | ---: | :--- |
+| `NAMESPACE_CLONE` | 114, DET-011 | `clone3` with a `CLONE_NEW*` flag in a login session (`namespaces`); `clone` has a rule (module 04) |
+| `MEMORY_ACCESS` | 10, DET-114 | the kernel's check for a debugger's right on another process's memory (`/proc/PID/mem`, `process_vm_readv`), unless the reader started the target; `holds` is `credentials` for SSH, agents, keyrings, sssd, ... |
+| `AGENT_CONNECT` | 109, DET-113 | a connection to an SSH or GPG agent of a user that is neither the process's uid nor its login uid |
+| `LISTEN_UNBOUND` | 125, DET-030 | `listen` on a TCP socket without a port; `port` is what the kernel chose |
+
+One process is reported once in 10 seconds for the same act and object. They read arguments by name, which needs kernel 6.6 or
+later with BTF; without it `WARN probes missing=...` (EventID 142) names them and the audit rules remain.
 
 The same program, command line and user is reported once in 10 minutes for each kind, a survey once for each parent. Own
 state: EventID 142 (`INFO started ... probes=N files=N`, `INFO stopping`, `WARN not started`, `WARN files not watched`, `ALERT

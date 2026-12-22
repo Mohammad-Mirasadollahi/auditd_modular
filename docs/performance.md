@@ -435,7 +435,7 @@ A host that builds software or unpacks archives in `/tmp` creates many more file
 the module.
 
 ## Process watcher: executables deleted or replaced (EventID 25)
-Every 5 s the process watcher reads `/proc/PID/exe` of every process (one `open`, `readlinkat` and `fstatat` each).
+Every 5 s the process watcher reads `/proc/PID/exe` of every process (one `open`, `readlinkat` and `fstatat` each). With the checks of 2026-12-22 (connections and relations of programs, processor time) it used 8 s of processor time in 352 s on the lab, 2.3 % of a core with about 240 processes, most of it the search for hidden processes; the discovery watcher with its four act probes 1 s in the same time.
 Lab, 2026-12-16, 229 processes: the whole watcher (killed processes, inbound connections every second, this scan)
 used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used about 0.5 s a minute
 (17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.

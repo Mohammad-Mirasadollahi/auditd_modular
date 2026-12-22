@@ -73,7 +73,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087; shells on a network connection, changed kernel helpers, hidden processes, opens of credential processes' memory, DET-097/101/108/114) |
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
 | `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (what a bash does with its history and what the history files lose, EventID 155, DET-095/096, `deploy.sh --history`; each line typed into bash at once, EventID 134, DET-094, `deploy.sh --tty-audit`) |
-| `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131) |
+| `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131), and four acts no rule can test (DET-011, 030, 113, 114) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
@@ -103,7 +103,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `00-base.rules` | `-D`, buffer (`-b 32768`), failure mode (`-f 1`), `--backlog_wait_time 0` (never block), `-c` | — |
 | `02-skip-unwatched.rules` | **generated per host** by `scripts/gen-skip-rules.sh` after every load: one `never,exit` rule per arch for the syscalls no other rule can match, so the kernel stops at the first rule for them instead of walking the whole list ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
 | `03-kernel-filters.rules` | only on a host **without** the enricher (`deploy.sh --no-enrich`): kernel `never` rules for thread creation (`CLONE_VM` in `a0`) and xattr changes on cgroupfs; with the enricher these are rules of the config file ([config.md](config.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)) | — |
-| `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10) | DET-068 |
+| `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10), `clone` with new namespaces (before 11) | DET-011, 068 |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |
 | `10-process-tree.rules` | `execve`/`execveat` (b64 and b32) | DET-001 |
 | `11-fork-tracking.rules` | fork/vfork/clone (threads, `CLONE_VM` in `a0`, are left out of the final log by the config file, or by module 03), `clone3` not tracked | DET-002 |
@@ -126,6 +126,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | `49-network-trusted.rules` | generated per host (`auditd-modular-net-filter`): watches the trusted system programs; with the enricher their connections are dropped by the config file and the list comes from it, without the enricher this file also drops them (`never` rules) ([network.md](network.md)) | DET-081 |
 | `50-network-c2.rules` | outbound connect and datagrams (64/32-bit, `socketcall`), bind, raw sockets | DET-029..031 |
 | `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)`; installed only with the enricher, which sorts them | DET-031, 064, 071 |
+| `98-openat2.rules` | opens by `openat2(2)`, whose flags are in memory; installed only with the enricher, which sorts them | DET-024, 058, 066, 067, 069, 083, 084 |
 
 ### Rule-writing rules learned in the lab
 1. **The first matching exit rule wins.** An event gets the key of the first rule that matches it. Consequences:

@@ -204,7 +204,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-shellwatch auditd-modular-capacity   # expect: active ×6
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 101)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 104)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -302,7 +302,7 @@ Notes:
 | File | Covers |
 | :--- | :--- |
 | `00-base.rules` | Buffer, failure mode, error handling |
-| `04-exec-privesc.rules` | execs that gain root through a setuid binary (key `tactic_privesc_exec`) |
+| `04-exec-privesc.rules` | execs that gain root through a setuid binary (key `tactic_privesc_exec`), `clone` with new namespaces |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`) |
 | `10-process-tree.rules` | `execve`/`execveat` |
 | `11-fork-tracking.rules` | fork/clone for Laurel's process tree (dropped by Laurel) |
@@ -325,6 +325,7 @@ Notes:
 | `49-network-trusted.rules` | generated per host: watches of the trusted system programs (DET-081); without the enricher also the rules that leave out their connections |
 | `50-network-c2.rules` | outbound connect and UDP datagrams (64/32-bit), bind, raw sockets |
 | `51-socketcall.rules` | 32-bit `socket` and `setsockopt` through `socketcall(2)` (with the enricher only) |
+| `98-openat2.rules` | opens by `openat2(2)`, whose flags only the enricher can read (with the enricher only) |
 
 Firewall rule changes (`NETFILTER_CFG`), crashes (`ANOM_ABEND`), execs that gain file capabilities (`BPRM_FCAPS`) and
 group changes (`ADD_GROUP`, `GRP_MGMT`) arrive as native records without a key. Process creation uses the keys

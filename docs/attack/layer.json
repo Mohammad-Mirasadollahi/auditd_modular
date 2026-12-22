@@ -38,7 +38,7 @@
    "metadata": [
     {
      "name": "DET-114",
-     "value": "Memory of a credential process read (Lab tested (#88, #92))"
+     "value": "Memory of a credential process read (Lab tested (#88, #92, #103))"
     }
    ],
    "links": [
@@ -242,7 +242,7 @@
    "metadata": [
     {
      "name": "DET-112",
-     "value": "Outbound SSH (Lab tested (#88))"
+     "value": "Outbound SSH (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -270,7 +270,7 @@
     },
     {
      "name": "DET-067",
-     "value": "Unnamed temporary files (O_TMPFILE) (Lab tested (#50))"
+     "value": "Unnamed temporary files (O_TMPFILE) (Lab tested (#50, #102))"
     },
     {
      "name": "DET-087",
@@ -320,7 +320,7 @@
    "metadata": [
     {
      "name": "DET-066",
-     "value": "Process name change (PR_SET_NAME) (Lab tested (#49))"
+     "value": "Process name change (PR_SET_NAME) (Lab tested (#49, #102))"
     }
    ],
    "links": [
@@ -655,7 +655,7 @@
     },
     {
      "name": "DET-107",
-     "value": "Download and run (Lab tested (#88))"
+     "value": "Download and run (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -670,11 +670,11 @@
    "enabled": true,
    "showSubtechniques": false,
    "score": 1,
-   "comment": "DET-097 Shell or interpreter on a network connection (reverse and bind shell, process watcher)",
+   "comment": "DET-097 Program or shell on a network connection (reverse and bind shell, process watcher)",
    "metadata": [
     {
      "name": "DET-097",
-     "value": "Shell or interpreter on a network connection (reverse and bind shell, process watcher) (Lab tested (#92))"
+     "value": "Program or shell on a network connection (reverse and bind shell, process watcher) (Lab tested (#92, #103))"
     }
    ],
    "links": [
@@ -697,7 +697,7 @@
     },
     {
      "name": "DET-011",
-     "value": "Namespace manipulation (Lab tested (#17))"
+     "value": "Namespace manipulation (Lab tested (#17, #102))"
     },
     {
      "name": "DET-070",
@@ -713,7 +713,7 @@
     },
     {
      "name": "DET-077",
-     "value": "Exploit environment variables (Lab tested (#59))"
+     "value": "Exploit environment variables (Lab tested (#59, #104))"
     }
    ],
    "links": [
@@ -1219,7 +1219,7 @@
    "metadata": [
     {
      "name": "DET-107",
-     "value": "Download and run (Lab tested (#88))"
+     "value": "Download and run (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -1362,11 +1362,11 @@
    "enabled": true,
    "showSubtechniques": false,
    "score": 1,
-   "comment": "DET-100 Application or database server starts a shell or download tool",
+   "comment": "DET-100 Application or database server starts a program",
    "metadata": [
     {
      "name": "DET-100",
-     "value": "Application or database server starts a shell or download tool (Lab tested (#88))"
+     "value": "Application or database server starts a program (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -1468,7 +1468,7 @@
     },
     {
      "name": "DET-052",
-     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39, #102))"
     },
     {
      "name": "DET-062",
@@ -1476,7 +1476,7 @@
     },
     {
      "name": "DET-063",
-     "value": "Inode flags (chattr +i / +a) (Lab tested (#46))"
+     "value": "Inode flags (chattr +i / +a) (Lab tested (#46, #102))"
     }
    ],
    "links": [
@@ -1495,7 +1495,7 @@
    "metadata": [
     {
      "name": "DET-105",
-     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91))"
+     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91, #104))"
     }
    ],
    "links": [
@@ -1514,7 +1514,7 @@
    "metadata": [
     {
      "name": "DET-105",
-     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91))"
+     "value": "Mass delete or rename (ransomware, data destruction) (Lab tested (#91, #104))"
     }
    ],
    "links": [
@@ -1533,7 +1533,7 @@
    "metadata": [
     {
      "name": "DET-106",
-     "value": "Snapshots, volumes or backups removed (Lab tested (#88))"
+     "value": "Snapshots, volumes or backups removed (Lab tested (#88, #102))"
     }
    ],
    "links": [
@@ -1557,7 +1557,7 @@
    "metadata": [
     {
      "name": "DET-098",
-     "value": "Cryptomining (Lab tested (#88, #90))"
+     "value": "Cryptomining (Lab tested (#88, #90, #103))"
     }
    ],
    "links": [
@@ -1627,11 +1627,11 @@
    "enabled": true,
    "showSubtechniques": true,
    "score": 1,
-   "comment": "DET-100 Application or database server starts a shell or download tool",
+   "comment": "DET-100 Application or database server starts a program",
    "metadata": [
     {
      "name": "DET-100",
-     "value": "Application or database server starts a shell or download tool (Lab tested (#88))"
+     "value": "Application or database server starts a program (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -1975,7 +1975,7 @@
     },
     {
      "name": "DET-052",
-     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39, #102))"
     },
     {
      "name": "DET-075",
@@ -2010,7 +2010,7 @@
     },
     {
      "name": "DET-069",
-     "value": "SUID/SGID bit set (Lab tested (#55))"
+     "value": "SUID/SGID bit set (Lab tested (#55, #102))"
     }
    ],
    "links": [
@@ -2045,7 +2045,7 @@
     },
     {
      "name": "DET-115",
-     "value": "Shell started from a program run with sudo (Lab tested (#88))"
+     "value": "Shell started from a program run with sudo (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -2069,7 +2069,7 @@
    "metadata": [
     {
      "name": "DET-099",
-     "value": "Credential file read (Lab tested (#93))"
+     "value": "Credential file read (Lab tested (#93, #104))"
     },
     {
      "name": "DET-127",
@@ -2111,7 +2111,7 @@
    "metadata": [
     {
      "name": "DET-099",
-     "value": "Credential file read (Lab tested (#93))"
+     "value": "Credential file read (Lab tested (#93, #104))"
     }
    ],
    "links": [
@@ -2149,7 +2149,7 @@
    "metadata": [
     {
      "name": "DET-099",
-     "value": "Credential file read (Lab tested (#93))"
+     "value": "Credential file read (Lab tested (#93, #104))"
     }
    ],
    "links": [
@@ -2275,7 +2275,7 @@
    "metadata": [
     {
      "name": "DET-113",
-     "value": "Use of another user's SSH agent (Lab tested (#88))"
+     "value": "Use of another user's SSH agent (Lab tested (#88, #103))"
     }
    ],
    "links": [
@@ -2299,7 +2299,7 @@
    "metadata": [
     {
      "name": "DET-117",
-     "value": "Hidden name in a temporary directory (Lab tested (#91))"
+     "value": "Hidden name in a temporary directory (Lab tested (#91, #104))"
     }
    ],
    "links": [
@@ -2337,7 +2337,7 @@
    "metadata": [
     {
      "name": "DET-052",
-     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39))"
+     "value": "File capabilities and other xattrs (setcap, setfacl, hidden data) (Lab tested (#39, #102))"
     }
    ],
    "links": [
@@ -2376,15 +2376,15 @@
    "enabled": true,
    "showSubtechniques": false,
    "score": 2,
-   "comment": "DET-030 Listening port (bind); DET-097 Shell or interpreter on a network connection (reverse and bind shell, process watcher)",
+   "comment": "DET-030 Listening port (bind); DET-097 Program or shell on a network connection (reverse and bind shell, process watcher)",
    "metadata": [
     {
      "name": "DET-030",
-     "value": "Listening port (bind) (Lab tested (#5))"
+     "value": "Listening port (bind) (Lab tested (#5, #103))"
     },
     {
      "name": "DET-097",
-     "value": "Shell or interpreter on a network connection (reverse and bind shell, process watcher) (Lab tested (#92))"
+     "value": "Program or shell on a network connection (reverse and bind shell, process watcher) (Lab tested (#92, #103))"
     }
    ],
    "links": [
@@ -2412,7 +2412,7 @@
     },
     {
      "name": "DET-077",
-     "value": "Exploit environment variables (Lab tested (#59))"
+     "value": "Exploit environment variables (Lab tested (#59, #104))"
     }
    ],
    "links": [
@@ -2458,7 +2458,7 @@
     },
     {
      "name": "DET-011",
-     "value": "Namespace manipulation (Lab tested (#17))"
+     "value": "Namespace manipulation (Lab tested (#17, #102))"
     },
     {
      "name": "DET-012",
@@ -2719,7 +2719,7 @@
     },
     {
      "name": "DET-058",
-     "value": "Kernel parameter configuration (Lab tested (#44))"
+     "value": "Kernel parameter configuration (Lab tested (#44, #102))"
     },
     {
      "name": "DET-059",
@@ -2731,7 +2731,7 @@
     },
     {
      "name": "DET-109",
-     "value": "Security or logging service stopped (Lab tested (#88))"
+     "value": "Security or logging service stopped (Lab tested (#88, #104))"
     }
    ],
    "links": [
@@ -2777,7 +2777,7 @@
    "metadata": [
     {
      "name": "DET-024",
-     "value": "Log wipe (Lab tested (#29 #30))"
+     "value": "Log wipe (Lab tested (#29 #30, #102))"
     },
     {
      "name": "DET-065",

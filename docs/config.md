@@ -411,8 +411,8 @@ section of their own:
 | loopback addresses `127.0.0.1`, `::1` | Laurel `filter-sockaddr`, with `keep-first-per-process` | `builtin-loopback`: EventID 3 `EVENT.Network.DestinationIp`, EventID 125 `EVENT.Network.LocalIp`, `cidr` `127.0.0.1` and `::1`, `keep_first_per_process = true` | same addresses; `cidr` also matches `::ffff:127.0.0.1`, which Laurel's filter does not (section 7) |
 | trusted network programs (`auditd/network-trusted.conf`, 25 programs) | kernel `never` rules generated into `49-network-trusted.rules` | one rule per program, `builtin-net-NAME`: EventIDs 3 and 125, `SYSCALL.SYSCALL` in `connect`, `sendto`, `sendmsg`, `sendmmsg`, `socketcall`; `SYSCALL.exe` the program; `SYSCALL.AUID` = `unset`; `SYSCALL.UID` the listed user(s) | the same three conditions as the kernel rule (exactly this file, started by a service, as the listed user) and the same syscalls; snap revisions (`/snap/snapd/*/...`) are a `regex` on the revision number |
 
-Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-tools` (a credential file read by the
-program it belongs to), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
+Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-kube`, `builtin-cred-git`, `builtin-cred-docker` (a credential file read by the
+program it belongs to, on that program's files only), `builtin-log-journal`, `builtin-log-login` (logs that are written in place, by their own program, DET-024), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
 runtime on its own socket) for DET-099 and DET-102, `builtin-history-saved` (a shell that saves its own history, DET-060), and `builtin-discovery-*` (the programs whose work it is to read sudoers,
 the password policy, the authentication log, Wi-Fi, browser and history files) for DET-121 to DET-126 ([detection-registry.md](detection-registry.md)).
 
@@ -625,8 +625,8 @@ existing directory, so a file created later is recorded; inferred from auditctl(
 tested) or its directory does not exist (the kernel refuses the watch: the line is skipped at load, inferred, lab
 tested); a project watch covers the path.
 
-**Limit.** `openat2` passes its flags in a structure audit does not record: a read through `openat2` of a watched file
-comes as EventID 11 ([event-ids.md](event-ids.md), open rule 5).
+**Limit.** A kernel older than 5.16 does not record the flags of `openat2`: there a read through `openat2` of a watched
+file comes as EventID 11 ([event-ids.md](event-ids.md), open rule 5).
 
 ## Sources
 

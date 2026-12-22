@@ -16,7 +16,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.5.0.
 | 6 Driver loaded | 6 | kernel module loaded, with `EVENT.Module` {Name, Path, Hashes}: the hash of the module file from IMA (`deploy.sh --ima`), also for a module loaded from a memfd, and `Signature` {Signed, Issuer, KeyId, HashAlgorithm} read from the module file ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 8 CreateRemoteThread | 8 | Linux cannot start a thread in another process: `ptrace` requests that write into one (code or memory: `PTRACE_POKETEXT`/`POKEDATA`; registers: `PTRACE_POKEUSER`, `SETREGS`, `SETFPREGS`, `SETREGSET`), with the request, target pid and address ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |
 | 9 RawAccessRead | 9 | raw disk device opened for reading |
-| 10 ProcessAccess | 10 | `ptrace` attach (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`), `process_vm_readv`/`process_vm_writev`, and `/proc/PID/mem` of a credential process opened (DET-114) |
+| 10 ProcessAccess | 10 | `ptrace` attach (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_TRACEME`), `process_vm_readv`/`process_vm_writev`, and the memory of another process read by any program (DET-114) |
 | 11 FileCreate | 11 | file created or opened for writing |
 | 16 Sysmon configuration change | 16 | audit rules and settings changed |
 | 17 Pipe created | 17 | named pipe (FIFO) created |
@@ -43,13 +43,13 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 | Attack | Detection |
 | :--- | :--- |
 | Reverse shell and bind shell | DET-097 (EventID 150) |
-| Cryptomining | DET-098 |
+| Cryptomining | DET-098 (156) |
 | Credential files read | DET-099 |
-| Exploited application or database server starts a shell | DET-100 |
+| Exploited application or database server starts a program | DET-100 |
 | Container escape: kernel helpers, runtime sockets | DET-101 (152), DET-102 (109) |
 | Brute force, password spraying, success after failures | DET-103 (132) |
 | DNS tunnel, generated domains | DET-104 |
-| Ransomware and data destruction | DET-105, DET-106 |
+| Ransomware and data destruction | DET-105, DET-106 (157) |
 | Download and run | DET-107 |
 | Hidden processes | DET-108 (151) |
 | Security or logging service stopped | DET-109 |
