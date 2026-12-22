@@ -28,8 +28,8 @@ wp() { # wp <path> <key>: watch the path, or its first missing component (so "mk
 d() { # d <dir> <key> <perm>: session-only recursive syscall rule on an existing directory
   [ -d "$1" ] && echo "-a always,exit -F arch=b64 -F dir=$1 -F perm=$3 -F auid!=unset -k $2" || true
 }
-hist() { # hist <file>: delete/rename/link/symlink/truncate of a shell history file (DET-060)
-  [ -d "$(dirname "$1")" ] && echo "-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,link,linkat,symlink,symlinkat,truncate -F path=$1 -k tactic_evasion_history" || true
+hist() { # hist <file>: every write to a shell history file (DET-060)
+  [ -d "$(dirname "$1")" ] && echo "-w $1 -p wa -k tactic_evasion_history" || true
 }
 cred() { # cred <file>: opens of a credential file for reading (DET-099). The programs that use one every day are left out by
   # the config file (builtin-cred-*): the kernel takes one exe field in a rule (kernel/auditfilter.c), not a list
