@@ -39,6 +39,10 @@ name = "auditd-modular-flowwatch"
 path = "src/bin/flowwatch/main.rs"
 
 [[bin]]
+name = "auditd-modular-collectwatch"
+path = "src/bin/collectwatch/main.rs"
+
+[[bin]]
 name = "auditd-modular-capacity"
 path = "src/bin/capacity/main.rs"
 
