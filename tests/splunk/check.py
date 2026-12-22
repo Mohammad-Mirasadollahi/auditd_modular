@@ -327,7 +327,7 @@ ALLOWED = {  # CIM 6.4 prescribed values
     'auditd_modular_service': {'status': {'critical', 'started', 'stopped', 'warning'}},
     'auditd_modular_alert': {'severity': {'critical', 'high', 'medium', 'low', 'informational', 'unknown'},
                              'type': {'alarm', 'alert', 'event', 'task', 'warning', 'unknown'}},
-    'auditd_modular_host_alert': {'severity': {'high'}, 'type': {'alert'}},
+    'auditd_modular_host_alert': {'severity': {'high', 'medium'}, 'type': {'alert'}},
     'auditd_modular_authentication': {'action': {'success', 'failure', 'pending', 'error'}},
     'auditd_modular_change_audit': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
     'auditd_modular_change_account': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
@@ -337,7 +337,8 @@ ALLOWED = {  # CIM 6.4 prescribed values
 WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular-connwatch ACCEPT', 'amod_conn_raddr'),
             ('auditd-modular-procwatch KILLED', 'amod_signal'), ('auditd-modular-hostwatch ', 'amod_host_finding'),
             ('auditd-modular-hostwatch SOCKET_SHELL', 'amod_pid'), ('auditd-modular-hostwatch HIDDEN_PROCESS', 'amod_pid'),
-            ('auditd-modular-hostwatch MEMORY_OPEN', 'amod_target_pid'))
+            ('auditd-modular-hostwatch MEMORY_OPEN', 'amod_target_pid'), ('auditd-modular-enumwatch PROCESS_LIST', 'amod_list_how'),
+            ('auditd-modular-enumwatch HOST_', 'amod_enum_what'))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
