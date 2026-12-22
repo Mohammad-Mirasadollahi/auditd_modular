@@ -19,6 +19,7 @@ pub use sha256::sha256_hex;
 pub use time::{now_s, sleep_s, strftime};
 
 pub mod config;
+pub mod identity;
 pub mod package;
 pub mod program;
 pub mod tracefs;

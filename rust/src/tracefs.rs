@@ -61,6 +61,11 @@ impl Tracefs {
         std::fs::write(self.inst().join("events").join(self.group).join(event).join("enable"), "1")
     }
 
+    /// A condition the kernel checks before it writes an event (https://docs.kernel.org/trace/events.html, "Event filtering").
+    pub fn filter(&self, event: &str, condition: &str) -> io::Result<()> {
+        std::fs::write(self.inst().join("events").join(self.group).join(event).join("filter"), condition)
+    }
+
     /// An event of the kernel's own on, in this instance only ("sched/sched_process_exec").
     pub fn enable_system(&self, event: &str) -> io::Result<()> {
         std::fs::write(self.inst().join("events").join(event).join("enable"), "1")
