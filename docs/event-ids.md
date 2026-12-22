@@ -129,6 +129,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 152 | KernelHelperChange | a value that names a program the kernel starts as root on the host (`core_pattern`, `modprobe`, `release_agent`, ...) was opened for writing (audit) or has changed (process watcher, `auditd-modular-hostwatch KERNEL_HELPER`) | — |
 | 153 | ProcessListRead | a program that is not a known tool read the list of processes from `/proc` (discovery watcher, `USER` record `auditd-modular-enumwatch PROCESS_LIST`) | — |
 | 154 | HostInfoRead | a program of no package, or a shell itself, read information about the host: connections, neighbours, modules, hardware, logs, ... (discovery watcher, `auditd-modular-enumwatch HOST_INFO`, `HOST_SURVEY`) | — |
+| 155 | ShellHistoryChange | a bash kept a line out of its history, cleared or deleted entries, or ended without saving; or a history file lost lines (shell watcher, `USER` record `auditd-modular-shellwatch HISTORY`, `HISTORY_FILE`; section "Shell history") | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -160,6 +161,7 @@ event also has a `SYSCALL` record:
 | `USER` | 22 | text starts with `auditd-modular-dnswatch QUERY` |
 | `USER` | 142 | text starts with `auditd-modular-dnswatch` (any other) |
 | `USER` | 134 | text starts with `auditd-modular-shellwatch LINE` |
+| `USER` | 155 | text starts with `auditd-modular-shellwatch HISTORY` |
 | `USER` | 142 | text starts with `auditd-modular-shellwatch` (any other) |
 | `USER` | 153 | text starts with `auditd-modular-enumwatch PROCESS_LIST` |
 | `USER` | 154 | text starts with `auditd-modular-enumwatch HOST_` |
@@ -322,6 +324,11 @@ lines that keep commands out of the shell history, DET-095 and T1690, for lines 
 An EventID 16 event whose `CONFIG_CHANGE` is `op=tty_set` with `new-enabled` not 0 (TTY auditing turned on, which
 `pam_tty_audit` does at each login) gets DET-094 instead of DET-078, and no MITRE; turned off (`new-enabled=0`), it keeps
 DET-078 and T1685.004. The fast path leaves lines with a `TTY` record to the reference path.
+
+**After step 2: shell history.** An event whose key is `tactic_evasion_history` gets `EVENT.History` with what was done to which
+file; the program that owns the file and saves it (`Action` `Saved` or `Rewritten`) loses DET-060 and its MITRE. An EventID
+155 event gets `EVENT.History` too, with DET-095 (T1690) or DET-096 (T1070.003) by its action, and `EVENT.ChangedBy`, the
+last process that changed the file in the ten seconds before (section "Shell history").
 
 **After step 2: encrypted DNS.** An EventID 3 event from a `connect` gets DET-092 and T1071.004 added when the destination port
 is 853 (DNS over TLS, RFC 7858), and DET-093 when the destination is a public resolver of Cloudflare, Google or Quad9 on
@@ -816,15 +823,16 @@ instead of 5 and keeps DET-079 of its key `process_end`). Input typed with echo 
 is, including secrets typed on a command line. Programs other than shells (editors, `mysql`, `python`) are recorded too:
 their keys are in `Lines`, without patterns.
 
-Limits: a pattern is a guess on text; a command built at run time (`eval "$(echo dW5zZXQ...|base64 -d)"`), an alias
-or a function hides it. A root user can turn TTY auditing off for a process (`AUDIT_TTY_SET`): that is a
+Limits: a pattern is a label on text, never the only thing that finds these techniques: a variable
+(`h=history; $h -c`), a command built at run time, an alias or a function hides it. What the shell really did with its
+history is EventID 155 (section "Shell history"). A root user can turn TTY auditing off for a process (`AUDIT_TTY_SET`): that is a
 `CONFIG_CHANGE op=tty_set new-enabled=0` record (EventID 16, DET-078), and the PAM files are watched (DET-019).
 
 ## Shell watcher
 TTY auditing writes the input of bash and zsh late: they read in character mode, and the kernel writes that input
 when its 4 096-byte buffer is full or the shell exits ([tty_audit.c](https://github.com/torvalds/linux/blob/master/drivers/tty/tty_audit.c)),
 so a session left open shows nothing. `auditd-modular-shellwatch` (its own service, installed with
-`deploy.sh --tty-audit`) puts a kernel return probe on bash's `readline()`, the function that returns each line
+`deploy.sh --history`, part of `--all`; the lines of the users of `--tty-audit`) puts a kernel return probe on bash's `readline()`, the function that returns each line
 typed ([readline(3)](https://man7.org/linux/man-pages/man3/readline.3.html)), through tracefs alone
 ([uprobetracer](https://docs.kernel.org/trace/uprobetracer.html): no eBPF program, nothing compiled on the host),
 in a trace buffer of its own (an ftrace instance `auditd-modular-shellwatch`, group `auditd_modular_shellwatch`;
@@ -844,13 +852,79 @@ Users: `--users` (from `--tty-audit USERS`, the same patterns as `pam_tty_audit`
 runs as. Own state (EventID 142): `INFO started version=.. users=.. probes=/usr/bin/bash`, `INFO stopping lines=N`,
 `WARN not probed ...` / `WARN not started ...`, `ALERT dropped=N` (more than 200 lines a second, or lines the trace
 buffer lost). It runs as root (tracefs is root's) with only `CAP_SYS_PTRACE` (`/proc/PID/exe` of other users'
-shells) and `CAP_AUDIT_WRITE`.
+shells), `CAP_DAC_READ_SEARCH` (history files in homes closed to others, read only) and `CAP_AUDIT_WRITE`. Without
+`--tty-audit` the list of users is empty: no typed line is recorded.
 
-Not seen by the watcher (TTY auditing still has them, late): shells other than bash (zsh, fish, ksh), a copy of bash
-outside `/usr/bin/bash` (its start is an exec event, DET-001), `bash --noediting` (it does not call readline), and
+A bash that is not `/usr/bin/bash` (a renamed copy, one deleted after its start, the bash of a container) is probed too, once
+a process of it with a terminal is seen (looked for every second), whatever its name: its program has bash's functions.
+
+Not seen by the watcher (TTY auditing still has them, late): shells other than bash (zsh, fish, ksh), a bash without its
+symbol table (static and stripped), `bash --noediting` (it does not call readline; its history is still followed), and
 programs other than shells. For those, TTY auditing writes the input when the program exits: lab, `dash -i` reading
 in line mode, nothing while it was open, one `TTY` record at `exit`. A bash replaced by an update is probed again
 within 30 s. Stopping the service is a `SERVICE_STOP` (EventID 4); removing its probe from tracefs needs root.
+
+## Shell history
+Two sources tell of every change of a shell's history, whatever command, program or system call made it.
+
+**What a bash does with its list** (`deploy.sh --history`, the shell watcher; every user, `--tty-audit` or not). The functions
+bash calls are watched, not the text of a command, so `h=history; $h -c`, an alias or `eval` make no difference:
+
+```
+auditd-modular-shellwatch HISTORY action=not_saved lines=12 end=killed pid=75383 ppid=75381 uid=0 auid=1000 ses=1 tty=pts/0 user="root" login_user="alice" comm="bash" exe="/usr/bin/bash"
+```
+
+**What a history file lost** (same watcher): `.bash_history`, `.zsh_history`, `.python_history`, `.mysql_history` and
+`.psql_history` of root and of every account with a login shell are looked at every two seconds; after a change the lines are
+compared with those before (kept in memory as hashes; no text is ever written):
+
+```
+auditd-modular-shellwatch HISTORY_FILE action=lines_removed removed=3 left=120 added=0 user="alice" file="/home/alice/.bash_history"
+```
+
+Both are EventID 155 with `EVENT.History`; for a file, `EVENT.ChangedBy` names the process that changed it, from the audit event
+of the same file (key `tactic_evasion_history`, DET-060):
+
+```json
+"EVENT":{"EventID":155,"EventName":"ShellHistoryChange","DET":["DET-096"],"MITRE":["T1070.003"],
+ "History":{"Action":"LinesRemoved","File":"/home/alice/.bash_history","User":"alice","Removed":3,"Left":120,"Added":0},
+ "ChangedBy":{"ProcessId":4242,"Image":"/usr/bin/python3.14","User":"alice","LoginUser":"alice","Session":3,
+  "CommandLine":"python3 x.py","Action":"OpenedForWriting","Event":"1797000000.123:4567"}}
+```
+
+| `Action` | DET | Meaning |
+| :--- | :--- | :--- |
+| `NotKept` | DET-095 | a line was run and not added to the list. `Reason`: `Filter` (a leading space, `HISTCONTROL`, `HISTIGNORE`), `HistoryOff` (`set +o history` in any form). A repetition of the entry before it is not reported (`ignoredups`: nothing is lost). `Line` only for the users of `--tty-audit` |
+| `NotSaved` | DET-095 | a shell ended and its `Lines` new entries were not written. `Reason`: `Exit` (`HISTFILE` unset, history off), `Killed` (`kill -9 $$`, a killed session) |
+| `SavedElsewhere` | DET-095 | they were written to `File` (`/dev/null`, ...), not to the user's `.bash_history` |
+| `Linked` | DET-095 | the history file is now a symbolic link to `Target`; also told at each start of the watcher |
+| `Cleared` | DET-096 | the list was emptied (`history -c`), at most once in ten minutes for a shell. Not reported when the file is read again right after it and has every entry (`PROMPT_COMMAND='history -a; history -c; history -r'`) |
+| `EntryDeleted` | DET-096 | entries were deleted from the list; `Calls` = how many times |
+| `Emptied`, `FileDeleted`, `Replaced` | DET-096 | the file has no lines, is gone, or is no regular file any more |
+| `LinesRemoved` | DET-096 | lines are missing or changed; `Removed`, `Left`, `Added` count them |
+| `LinesInserted` | DET-096 | nothing is missing, but new lines are not at the end |
+
+Not reported for a file: lines added at the end, and the oldest lines cut off while at least 500 stay (what `HISTFILESIZE` does).
+
+**Every write to a history file** (rules, DET-060; modules 26 and 32): `EVENT.History` = `Action`, `File`, `Program`.
+
+| `Action` | Meaning |
+| :--- | :--- |
+| `Saved` | the program that owns the file saved it: no DET, and left out of the log (`builtin-history-saved`). bash: the file opened with exactly `O_WRONLY\|O_APPEND`, or made with mode 0600; a redirection typed in a bash has `O_CREAT` and mode 0666. less, python, mysql, psql, node, redis-cli, zsh, fish: the installed program and its own file only, and python and node only without a script or `-c` |
+| `Rewritten` | bash put its own new copy in place (`history -w`, `HISTFILESIZE`), or another owner did: no DET; the watcher tells what it lost |
+| `Emptied`, `Appended`, `OpenedForWriting`, `Deleted`, `Renamed`, `Linked`, `AttributesChanged` | by any other program, or by a command of the shell |
+
+Limits:
+- Shells other than bash: only their file (zsh), or only the writes to it (fish); dash keeps no history.
+- `HISTFILE=/another/file` set by the administrator is `SavedElsewhere` at each session: leave it out in the config file.
+- In a bash that was open before the watcher started, a first line kept out by `HISTIGNORE` counts as a repetition (one after a
+  space does not).
+- A change undone within two seconds, and changes while the watcher is stopped, are not compared; the writes are still recorded.
+- The files are those of the accounts of `/etc/passwd`; a user of a directory service has the first source only.
+- A shell with a mount namespace of its own can have another directory over its home: its file is then not the one compared
+  (the mount is DET-012, the namespace DET-011).
+- Lines are read from the trace buffer as text: a line with a newline and a forged trace line inside could mislead the watcher.
+  The line itself is recorded for the users of `--tty-audit`.
 
 ## Cost
 On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
@@ -875,7 +949,8 @@ Events with `EVENT.Process`/`EVENT.Network` (3, 125) are parsed instead of patch
   the end time is the 5 event's time, the exit status `SYSCALL.ARGV[0]`.
 - Persistence file writes: `EVENT.EventID = 11 AND EVENT.DET IN ("DET-015", "DET-016", ...)`.
 - Unclassified events, to extend this table: `EVENT.EventID = 0`, grouped by record type.
-- Commands kept out of the shell history or history cleared: `EVENT.DET IN ("DET-095", "DET-096")`; what was
+- Commands kept out of the shell history or history cleared: `EVENT.EventID = 155` (what the shell did, what a file lost and
+  who changed it), and `EVENT.DET IN ("DET-095", "DET-096")` for the labels on typed text as well; what was
   typed: `EVENT.Terminal.Lines` of `EVENT.EventID = 134`.
 
 - Attacks found by correlation: `EVENT.Burst.Type` (counts), `EVENT.Download`, `EVENT.Mining`, `EVENT.Sudo`, `EVENT.SshAgent`.

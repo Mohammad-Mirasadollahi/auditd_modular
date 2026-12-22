@@ -115,14 +115,15 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --net-filter --config --ima --laurel-log ram` with all rule modules.
-Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`, `--enumwatch`,
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --history --net-filter --config --ima --laurel-log ram` with all rule modules.
+Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`, `--enumwatch`, `--history`,
 `--net-filter`, `--ima`, `--rules 00,10,...`
 (`--rules none` = no rule module).
-Not in `--all`, opt-in: `--tty-audit root` (or `root,admin`, `*`) records what those users type in their sessions, to
-catch commands hidden from the shell history: a leading space, `unset HISTFILE`, `set +o history`, `history -c`
-(EventID 134, DET-095/DET-096; [docs/operations.md](docs/operations.md#terminal-input-tty-audit)). bash lines are
-reported as soon as Enter is pressed (shell watcher), even when the session is never closed. `--tty-audit off` removes it.
+Not in `--all`, opt-in: `--tty-audit root` (or `root,admin`, `*`) records what those users type in their sessions
+(EventID 134, DET-094; [docs/operations.md](docs/operations.md#terminal-input-tty-audit)). bash lines are
+reported as soon as Enter is pressed (shell watcher), even when the session is never closed. `--tty-audit off` ends it.
+Commands hidden from the shell history, history cleared and history files changed are told without it, for every user and
+without typed text (`--history`, EventID 155, DET-095/DET-096; [docs/operations.md](docs/operations.md#shell-history)).
 
 #### Command-line enricher (`--enrich`)
 Laurel gives each process event its own command line (`EXECVE.ARGV`), but for the parent only an event ID. The
@@ -200,10 +201,10 @@ name (`/etc/auditd-modular/laurel-roles.conf`, merged into Laurel's config), so 
 ```sh
 auditd-modular-version                           # versions: Auditd-Modular, each binary and service, auditd, Laurel, kernel, OS
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
-systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-capacity   # expect: active ×5
+systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-shellwatch auditd-modular-capacity   # expect: active ×6
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 99)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 101)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -348,7 +349,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/capacity/` | Optional capacity monitor `auditd-modular-capacity`: logs when the host goes above its ceiling, with the programs that make the most events; `--top 60` shows what uses the resources (troubleshooting) (`deploy.sh --capacity`) |
 | `rust/src/bin/net-filter.rs` | `auditd-modular-net-filter`: generates `49-network-trusted.rules` from the config file (with the enricher) or from `auditd/network-trusted.conf` (`deploy.sh --net-filter`) |
 | `rust/src/bin/procwatch/` | Process watcher `auditd-modular-procwatch`: records every process killed by a signal, from the kernel's process events, every accepted inbound TCP connection, and every process whose program file was deleted or replaced while it runs, or that runs from a memfd (`deploy.sh --procwatch`) |
-| `rust/src/bin/shellwatch/` | Shell watcher `auditd-modular-shellwatch`: each line typed into an interactive bash, as soon as Enter is pressed (a return probe on `readline()` through tracefs), for the users of `deploy.sh --tty-audit` |
+| `rust/src/bin/shellwatch/` | Shell watcher `auditd-modular-shellwatch`: every change of the shell history, in the shell (probes on bash's functions through tracefs) and in the history files (`deploy.sh --history`), and each line typed into an interactive bash, as soon as Enter is pressed, for the users of `deploy.sh --tty-audit` |
 | `rust/src/bin/enumwatch/` | Discovery watcher `auditd-modular-enumwatch`: programs that read the list of processes, or information about the host without belonging to a package, whatever their name (kernel probes through tracefs, fanotify) (`deploy.sh --enumwatch`) |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |

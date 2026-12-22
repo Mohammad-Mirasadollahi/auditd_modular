@@ -231,8 +231,8 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   not recorded on the victim side (see below).
 - `dnswatch not running`: the service `auditd-modular-dnswatch` is installed but stopped: DNS queries are not
   recorded (see below).
-- `shellwatch not running`: the service `auditd-modular-shellwatch` is installed but stopped: bash lines arrive only
-  when the shell exits (TTY auditing).
+- `shellwatch not running`: the service `auditd-modular-shellwatch` is installed but stopped: changes of the shell
+  history (EventID 155) are not told, and typed lines arrive only when the shell exits (TTY auditing).
 - `enumwatch not running`: the service `auditd-modular-enumwatch` is installed but stopped: programs that read the list of
   processes and other information about the host are not recorded.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
@@ -327,18 +327,29 @@ loaded yet, otherwise it applies from the next boot; a host that has its own `/e
 line to it). Rollback removes the file; the loaded policy stays until the next boot. It only audits: no file is
 measured, appraised or refused.
 
+### Shell history
+`sh scripts/deploy.sh --history --apply` (part of `--all`) installs the shell watcher `auditd-modular-shellwatch` (service of the
+same name). It tells of every change of a shell's history (EventID 155, DET-095 and DET-096), for every user: a command that
+bash did not keep, entries cleared or deleted, a shell that ended without saving, and lines that disappeared from a history file,
+whichever program or command did it, with that process in `EVENT.ChangedBy`
+([event-ids.md](event-ids.md#shell-history)). No typed text is recorded unless `--tty-audit` names the user.
+- On a host whose `HISTCONTROL` has `ignorespace` (Ubuntu's default), every command typed after a space is an event.
+- An administrator who sets `HISTFILE` to another file for everyone gets `SavedElsewhere` at each session: exclude it in the
+  config file by `EVENT.History.File`.
+- SIEM: alert on a `SERVICE_STOP` of `auditd-modular-shellwatch` (EventID 4) and on its `WARN`/`ALERT` records (142).
+- It reads the history files (as hashes in memory) and needs a kernel with user probes; without them it is not installed (a note).
+
 ### Terminal input (TTY audit)
 `sh scripts/deploy.sh --tty-audit root --apply` (not part of `--all`) turns on the kernel's TTY auditing for root's
 interactive sessions through `pam_tty_audit` (Debian/Ubuntu: a pam-auth-update profile,
-`/usr/share/pam-configs/auditd-modular-tty`; other systems: deploy prints the PAM line to add), and installs the
-shell watcher `auditd-modular-shellwatch` (service of the same name, users in `/etc/auditd-modular/shellwatch.conf`),
-which reports each line of their bash as soon as Enter is pressed. Give a list
-(`root,admin`) or `*` for every user; `--tty-audit off` removes it. It applies from the next login of those users.
+`/usr/share/pam-configs/auditd-modular-tty`; other systems: deploy prints the PAM line to add), and tells the
+shell watcher `auditd-modular-shellwatch` (service of the same name, users in `/etc/auditd-modular/shellwatch.conf`)
+to report each line of their bash as soon as Enter is pressed. Give a list
+(`root,admin`) or `*` for every user; `--tty-audit off` ends it (the watcher stays for the shell history, without typed lines). It applies from the next login of those users.
 The enricher turns the input into lines (EventID 134, `EVENT.Terminal`) and marks the lines that keep a command out
 of the shell history (DET-095, T1690: a command typed after a space, `unset HISTFILE`, `set +o history`,
 `HISTFILE=`, `HISTSIZE=0`, `kill -9 $$`, ...) or clear it (DET-096, T1070.003: `history -c`, `> ~/.bash_history`,
-`rm ~/.bash_history`). These are shell builtins or typing habits that make no system call of their own, so no rule
-can see them. Patterns and fields: [event-ids.md](event-ids.md#terminal-input-tty-audit).
+`rm ~/.bash_history`). These patterns are labels on text, which a variable or an alias avoids; what the shell really did is EventID 155 (above). Patterns and fields: [event-ids.md](event-ids.md#terminal-input-tty-audit).
 
 Before turning it on:
 - It records every key those users type: commands, and secrets typed on a command line (`mysql -pSECRET`). Password
@@ -347,12 +358,12 @@ Before turning it on:
   session left open shows nothing there. For bash the shell watcher closes that gap: each line within about a second,
   the session still open (lab). zsh, fish, dash and other shells: only when they exit. The watcher hooks
   `/usr/bin/bash` (a kernel return probe on its `readline()`, through tracefs; no eBPF): a copy of bash elsewhere is
-  not hooked, but its start is an exec event (DET-001). SIEM: alert on a `SERVICE_STOP` of `auditd-modular-shellwatch`
+  hooked within a second or two of its start. SIEM: alert on a `SERVICE_STOP` of `auditd-modular-shellwatch`
   (EventID 4) and on its `WARN`/`ALERT` records (EventID 142).
 - The switch at each login is a `CONFIG_CHANGE op=tty_set` record: DET-094 (no alert). Turning it off for a running
   process stays DET-078, the tampering alert.
-- Version report (`scripts/version.sh`): `TTY auditing on for root` and the watcher's version. Rollback (and
-  `--tty-audit off`) removes the profile and the watcher; the watcher's probe goes when it stops.
+- Version report (`scripts/version.sh`): `TTY auditing on for root` and the watcher's version. Rollback
+  removes the profile and the watcher, `--tty-audit off` only the profile; the watcher's probes go when it stops.
 
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to

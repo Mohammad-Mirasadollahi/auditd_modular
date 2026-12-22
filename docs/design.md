@@ -27,7 +27,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-capacity: reads Laurel's log rate and the kernel queue ──> /var/log/auditd-modular/capacity.log
 (optional) auditd-modular-procwatch: kernel process events (killed processes), host state read from /proc ──> USER records ──> kernel audit
 (optional) auditd-modular-dnswatch: DNS packets (UDP 53) + sending process ──> USER records ──> kernel audit
-(optional) auditd-modular-shellwatch: bash's readline() (uprobe, tracefs) ──> USER records ──> kernel audit
+(optional) auditd-modular-shellwatch: bash's history functions and readline() (uprobes, tracefs), history files ──> USER records ──> kernel audit
 (optional) auditd-modular-enumwatch: who reads the host's tables and files (kprobes, fanotify) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
@@ -72,7 +72,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-enrich` | `rust/src/bin/enrich/` | the enricher: command lines, EVENT, EVENT.Process/Network |
 | `auditd-modular-procwatch` | `rust/src/bin/procwatch/` | the process watcher (killed processes, DET-080; inbound TCP connections, DET-082; programs deleted or replaced while they run and memfd programs, DET-086/087; shells on a network connection, changed kernel helpers, hidden processes, opens of credential processes' memory, DET-097/101/108/114) |
 | `auditd-modular-dnswatch` | `rust/src/bin/dnswatch/` | the DNS watcher (DNS queries and the process that sent them, DET-088) |
-| `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (each line typed into bash at once, EventID 134, DET-094/095/096; `deploy.sh --tty-audit`) |
+| `auditd-modular-shellwatch` | `rust/src/bin/shellwatch/` | the shell watcher (what a bash does with its history and what the history files lose, EventID 155, DET-095/096, `deploy.sh --history`; each line typed into bash at once, EventID 134, DET-094, `deploy.sh --tty-audit`) |
 | `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
