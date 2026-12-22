@@ -31,6 +31,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-enumwatch: who reads the host's tables and files (kprobes, fanotify) ──> USER records ──> kernel audit
 (optional) auditd-modular-flowwatch: bytes sent and received per process and peer (sums kept in the kernel, tracefs) ──> USER records ──> kernel audit
 (optional) auditd-modular-collectwatch: capture devices, hooks, files read and archived in bulk, forged ARP (kernel probes, tracefs) ──> USER records ──> kernel audit
+(optional) auditd-modular-stealthwatch: program files, processes, mounts, accounts compared with what they claim to be (/proc, kernel probes) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below), less the events the config file
@@ -78,6 +79,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-enumwatch` | `rust/src/bin/enumwatch/` | the discovery watcher (programs that read the list of processes or survey the host, whatever their name, EventIDs 153 and 154, DET-128/130/131), and four acts no rule can test (DET-011, 030, 113, 114) |
 | `auditd-modular-flowwatch` | `rust/src/bin/flowwatch/` | the byte count watcher (bytes sent per process and peer, EventID 158, DET-132; large uploads and new senders, EventID 159, DET-133/134) |
 | `auditd-modular-collectwatch` | `rust/src/bin/collectwatch/` | the collection watcher (capture devices, password prompts, hooks, bulk reads, archives, ARP and DHCP, database clients; EventIDs 160 to 165, DET-135 to DET-150) |
+| `auditd-modular-stealthwatch` | `rust/src/bin/stealthwatch/` | the stealth watcher (program files, false names, hidden processes, mounts, disks, accounts, services, knocks; EventIDs 166 to 170, DET-156 to DET-175) |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 

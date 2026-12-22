@@ -136,12 +136,16 @@
    "techniqueID": "T1014",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-108 Hidden process (rootkit, process watcher)",
+   "score": 2,
+   "comment": "DET-108 Hidden process (rootkit, process watcher); DET-169 Kernel function redirected, module that is not listed",
    "metadata": [
     {
      "name": "DET-108",
      "value": "Hidden process (rootkit, process watcher) (Lab tested (#92))"
+    },
+    {
+     "name": "DET-169",
+     "value": "Kernel function redirected, module that is not listed (Sources verified)"
     }
    ],
    "links": [
@@ -296,6 +300,105 @@
    "showSubtechniques": true
   },
   {
+   "techniqueID": "T1027.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-159 Program file packed, without headers, filled up, or with another inside",
+   "metadata": [
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.001"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-159 Program file packed, without headers, filled up, or with another inside",
+   "metadata": [
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-160 Program made on this host and run",
+   "metadata": [
+    {
+     "name": "DET-160",
+     "value": "Program made on this host and run (Lab tested (#111); `made_itself`: unit test only, `made_compiled` seen in the lab, without a check of its own)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-159 Program file packed, without headers, filled up, or with another inside",
+   "metadata": [
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.009",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-159 Program file packed, without headers, filled up, or with another inside; DET-160 Program made on this host and run",
+   "metadata": [
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    },
+    {
+     "name": "DET-160",
+     "value": "Program made on this host and run (Lab tested (#111); `made_itself`: unit test only, `made_compiled` seen in the lab, without a check of its own)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.009"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1027.011",
    "enabled": true,
    "showSubtechniques": false,
@@ -319,6 +422,67 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.011"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.013",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-159 Program file packed, without headers, filled up, or with another inside",
+   "metadata": [
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.013"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.014",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-160 Program made on this host and run",
+   "metadata": [
+    {
+     "name": "DET-160",
+     "value": "Program made on this host and run (Lab tested (#111); `made_itself`: unit test only, `made_compiled` seen in the lab, without a check of its own)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.014"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1027.018",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-158 Program with a deceiving name; DET-159 Program file packed, without headers, filled up, or with another inside",
+   "metadata": [
+    {
+     "name": "DET-158",
+     "value": "Program with a deceiving name (Lab tested (#111); `invisible_name`: unit test only)"
+    },
+    {
+     "name": "DET-159",
+     "value": "Program file packed, without headers, filled up, or with another inside (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1027.018"
     }
    ]
   },
@@ -352,7 +516,7 @@
   {
    "techniqueID": "T1036",
    "enabled": true,
-   "showSubtechniques": false,
+   "showSubtechniques": true,
    "score": 1,
    "comment": "DET-066 Process name change (PR_SET_NAME)",
    "metadata": [
@@ -365,6 +529,185 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-158 Program with a deceiving name",
+   "metadata": [
+    {
+     "name": "DET-158",
+     "value": "Program with a deceiving name (Lab tested (#111); `invisible_name`: unit test only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-157 Installed program run under another name",
+   "metadata": [
+    {
+     "name": "DET-157",
+     "value": "Installed program run under another name (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.003"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.004",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-164 Process with a false name; DET-174 Service that passes for another",
+   "metadata": [
+    {
+     "name": "DET-164",
+     "value": "Process with a false name (Lab tested (#112))"
+    },
+    {
+     "name": "DET-174",
+     "value": "Service that passes for another (Lab tested (#114); `same_description`: unit test only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.004"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.005",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-156 Program with the name or place of an installed one; DET-164 Process with a false name",
+   "metadata": [
+    {
+     "name": "DET-156",
+     "value": "Program with the name or place of an installed one (Lab tested (#111))"
+    },
+    {
+     "name": "DET-164",
+     "value": "Process with a false name (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.005"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-158 Program with a deceiving name",
+   "metadata": [
+    {
+     "name": "DET-158",
+     "value": "Program with a deceiving name (Lab tested (#111); `invisible_name`: unit test only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-158 Program with a deceiving name",
+   "metadata": [
+    {
+     "name": "DET-158",
+     "value": "Program with a deceiving name (Lab tested (#111); `invisible_name`: unit test only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.009",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-163 Process cut off from its session",
+   "metadata": [
+    {
+     "name": "DET-163",
+     "value": "Process cut off from its session (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.009"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.010",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-173 Account that hides or passes for another",
+   "metadata": [
+    {
+     "name": "DET-173",
+     "value": "Account that hides or passes for another (Lab tested (#114); `system_shell`, `hidden_greeter`: unit tests only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.010"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1036.011",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-164 Process with a false name",
+   "metadata": [
+    {
+     "name": "DET-164",
+     "value": "Process with a false name (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1036.011"
     }
    ]
   },
@@ -618,8 +961,8 @@
    "techniqueID": "T1055",
    "enabled": true,
    "showSubtechniques": true,
-   "score": 2,
-   "comment": "DET-005 ptrace: a process takes control of another; DET-008 Cross-process memory access",
+   "score": 3,
+   "comment": "DET-005 ptrace: a process takes control of another; DET-008 Cross-process memory access; DET-168 Code from memory, or of a foreign library",
    "metadata": [
     {
      "name": "DET-005",
@@ -628,6 +971,10 @@
     {
      "name": "DET-008",
      "value": "Cross-process memory access (Lab tested (#15))"
+    },
+    {
+     "name": "DET-168",
+     "value": "Code from memory, or of a foreign library (Lab tested (#112))"
     }
    ],
    "links": [
@@ -1102,6 +1449,82 @@
    ]
   },
   {
+   "techniqueID": "T1070.007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-177 List of known hosts changed",
+   "metadata": [
+    {
+     "name": "DET-177",
+     "value": "List of known hosts changed (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.007"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-178 Mail deleted",
+   "metadata": [
+    {
+     "name": "DET-178",
+     "value": "Mail deleted (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.009",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-176 Persistence removed",
+   "metadata": [
+    {
+     "name": "DET-176",
+     "value": "Persistence removed (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.009"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1070.010",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-161 Program that moved to another place",
+   "metadata": [
+    {
+     "name": "DET-161",
+     "value": "Program that moved to another place (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1070.010"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1071",
    "enabled": true,
    "showSubtechniques": true,
@@ -1201,7 +1624,7 @@
   {
    "techniqueID": "T1078",
    "enabled": true,
-   "showSubtechniques": false,
+   "showSubtechniques": true,
    "score": 2,
    "comment": "DET-020 Account changes; DET-025 shadow/gshadow access",
    "metadata": [
@@ -1218,6 +1641,29 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1078"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1078.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-173 Account that hides or passes for another; DET-180 Login to a default account",
+   "metadata": [
+    {
+     "name": "DET-173",
+     "value": "Account that hides or passes for another (Lab tested (#114); `system_shell`, `hidden_greeter`: unit tests only)"
+    },
+    {
+     "name": "DET-180",
+     "value": "Login to a default account (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1078.001"
     }
    ]
   },
@@ -1475,12 +1921,16 @@
    "techniqueID": "T1105",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-107 Download and run",
+   "score": 2,
+   "comment": "DET-107 Download and run; DET-160 Program made on this host and run",
    "metadata": [
     {
      "name": "DET-107",
      "value": "Download and run (Lab tested (#88, #104))"
+    },
+    {
+     "name": "DET-160",
+     "value": "Program made on this host and run (Lab tested (#111); `made_itself`: unit test only, `made_compiled` seen in the lab, without a check of its own)"
     }
    ],
    "links": [
@@ -1760,6 +2210,25 @@
    ]
   },
   {
+   "techniqueID": "T1140",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-160 Program made on this host and run",
+   "metadata": [
+    {
+     "name": "DET-160",
+     "value": "Program made on this host and run (Lab tested (#111); `made_itself`: unit test only, `made_compiled` seen in the lab, without a check of its own)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1140"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1190",
    "enabled": true,
    "showSubtechniques": false,
@@ -1807,11 +2276,30 @@
    "showSubtechniques": true
   },
   {
+   "techniqueID": "T1205.001",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-175 Way in without an open port",
+   "metadata": [
+    {
+     "name": "DET-175",
+     "value": "Way in without an open port (Lab tested (#114))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1205.001"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1205.002",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 2,
-   "comment": "DET-006 eBPF program load; DET-064 Socket filters (classic BPF / eBPF on a socket)",
+   "score": 3,
+   "comment": "DET-006 eBPF program load; DET-064 Socket filters (classic BPF / eBPF on a socket); DET-175 Way in without an open port",
    "metadata": [
     {
      "name": "DET-006",
@@ -1820,12 +2308,35 @@
     {
      "name": "DET-064",
      "value": "Socket filters (classic BPF / eBPF on a socket) (Lab tested (#47))"
+    },
+    {
+     "name": "DET-175",
+     "value": "Way in without an open port (Lab tested (#114))"
     }
    ],
    "links": [
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1205.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1211",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-182 Security program crashed",
+   "metadata": [
+    {
+     "name": "DET-182",
+     "value": "Security program crashed (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1211"
     }
    ]
   },
@@ -1895,6 +2406,44 @@
    ]
   },
   {
+   "techniqueID": "T1218",
+   "enabled": true,
+   "showSubtechniques": true,
+   "score": 1,
+   "comment": "DET-162 Program of no package started through an installed one",
+   "metadata": [
+    {
+     "name": "DET-162",
+     "value": "Program of no package started through an installed one (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1218"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1218.015",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-179 Electron application changed",
+   "metadata": [
+    {
+     "name": "DET-179",
+     "value": "Electron application changed (Lab tested (#115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1218.015"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1222",
    "enabled": true,
    "showSubtechniques": true
@@ -1927,6 +2476,30 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1222.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1480",
+   "enabled": true,
+   "showSubtechniques": true
+  },
+  {
+   "techniqueID": "T1480.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-166 Program that sees to it that it runs once",
+   "metadata": [
+    {
+     "name": "DET-166",
+     "value": "Program that sees to it that it runs once (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1480.002"
     }
    ]
   },
@@ -2067,6 +2640,25 @@
    ]
   },
   {
+   "techniqueID": "T1497.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-167 Long sleep right after the start",
+   "metadata": [
+    {
+     "name": "DET-167",
+     "value": "Long sleep right after the start (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1497.003"
+    }
+   ]
+  },
+  {
    "techniqueID": "T1505",
    "enabled": true,
    "showSubtechniques": true,
@@ -2195,7 +2787,7 @@
   {
    "techniqueID": "T1542",
    "enabled": true,
-   "showSubtechniques": false,
+   "showSubtechniques": true,
    "score": 1,
    "comment": "DET-050 Boot chain: GRUB, initramfs, dracut, /boot",
    "metadata": [
@@ -2208,6 +2800,44 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1542"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1542.002",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-172 Disk or firmware written past the file system",
+   "metadata": [
+    {
+     "name": "DET-172",
+     "value": "Disk or firmware written past the file system (Lab tested (#113, #115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1542.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1542.003",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-172 Disk or firmware written past the file system",
+   "metadata": [
+    {
+     "name": "DET-172",
+     "value": "Disk or firmware written past the file system (Lab tested (#113, #115))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1542.003"
     }
    ]
   },
@@ -2857,12 +3487,16 @@
    "techniqueID": "T1564.001",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-117 Hidden name in a temporary directory",
+   "score": 2,
+   "comment": "DET-117 Hidden name in a temporary directory; DET-158 Program with a deceiving name",
    "metadata": [
     {
      "name": "DET-117",
      "value": "Hidden name in a temporary directory (Lab tested (#91, #104))"
+    },
+    {
+     "name": "DET-158",
+     "value": "Program with a deceiving name (Lab tested (#111); `invisible_name`: unit test only)"
     }
    ],
    "links": [
@@ -2873,15 +3507,114 @@
    ]
   },
   {
-   "techniqueID": "T1564.013",
+   "techniqueID": "T1564.002",
    "enabled": true,
    "showSubtechniques": false,
    "score": 1,
-   "comment": "DET-012 Mount manipulation",
+   "comment": "DET-173 Account that hides or passes for another",
+   "metadata": [
+    {
+     "name": "DET-173",
+     "value": "Account that hides or passes for another (Lab tested (#114); `system_shell`, `hidden_greeter`: unit tests only)"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.002"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.005",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-170 Process covered by a mount, file used as a disk",
+   "metadata": [
+    {
+     "name": "DET-170",
+     "value": "Process covered by a mount, file used as a disk (Lab tested (#113))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.005"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.006",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-171 Virtual machine started",
+   "metadata": [
+    {
+     "name": "DET-171",
+     "value": "Virtual machine started (Lab tested (#113))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.008",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-154 Mail forwarding changed",
+   "metadata": [
+    {
+     "name": "DET-154",
+     "value": "Mail forwarding changed (Lab tested (#110))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.008"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.011",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-165 Process that ignores the end of its session",
+   "metadata": [
+    {
+     "name": "DET-165",
+     "value": "Process that ignores the end of its session (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1564.011"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1564.013",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 2,
+   "comment": "DET-012 Mount manipulation; DET-170 Process covered by a mount, file used as a disk",
    "metadata": [
     {
      "name": "DET-012",
      "value": "Mount manipulation (Lab tested (#18))"
+    },
+    {
+     "name": "DET-170",
+     "value": "Process covered by a mount, file used as a disk (Lab tested (#113))"
     }
    ],
    "links": [
@@ -2989,8 +3722,8 @@
    "techniqueID": "T1574.006",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 2,
-   "comment": "DET-017 Dynamic linker hijacking; DET-077 Exploit environment variables",
+   "score": 3,
+   "comment": "DET-017 Dynamic linker hijacking; DET-077 Exploit environment variables; DET-168 Code from memory, or of a foreign library",
    "metadata": [
     {
      "name": "DET-017",
@@ -2999,12 +3732,35 @@
     {
      "name": "DET-077",
      "value": "Exploit environment variables (Lab tested (#59, #104))"
+    },
+    {
+     "name": "DET-168",
+     "value": "Code from memory, or of a foreign library (Lab tested (#112))"
     }
    ],
    "links": [
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1574.006"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1574.007",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-156 Program with the name or place of an installed one",
+   "metadata": [
+    {
+     "name": "DET-156",
+     "value": "Program with the name or place of an installed one (Lab tested (#111))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1574.007"
     }
    ]
   },
@@ -3154,12 +3910,16 @@
    "techniqueID": "T1620",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-003 Fileless execution (memfd_create)",
+   "score": 2,
+   "comment": "DET-003 Fileless execution (memfd_create); DET-168 Code from memory, or of a foreign library",
    "metadata": [
     {
      "name": "DET-003",
      "value": "Fileless execution (memfd_create) (Lab tested (#10))"
+    },
+    {
+     "name": "DET-168",
+     "value": "Code from memory, or of a foreign library (Lab tested (#112))"
     }
    ],
    "links": [
@@ -3173,12 +3933,16 @@
    "techniqueID": "T1622",
    "enabled": true,
    "showSubtechniques": false,
-   "score": 1,
-   "comment": "DET-118 Discovery command, labelled with its technique",
+   "score": 2,
+   "comment": "DET-118 Discovery command, labelled with its technique; DET-181 Program that has itself traced",
    "metadata": [
     {
      "name": "DET-118",
      "value": "Discovery command, labelled with its technique (Lab tested (#94))"
+    },
+    {
+     "name": "DET-181",
+     "value": "Program that has itself traced (Lab tested (#115))"
     }
    ],
    "links": [
@@ -3262,6 +4026,25 @@
     {
      "label": "Detections on the coverage page",
      "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1673"
+    }
+   ]
+  },
+  {
+   "techniqueID": "T1678",
+   "enabled": true,
+   "showSubtechniques": false,
+   "score": 1,
+   "comment": "DET-167 Long sleep right after the start",
+   "metadata": [
+    {
+     "name": "DET-167",
+     "value": "Long sleep right after the start (Lab tested (#112))"
+    }
+   ],
+   "links": [
+    {
+     "label": "Detections on the coverage page",
+     "url": "https://mohammad-mirasadollahi.github.io/auditd_modular/#T1678"
     }
    ]
   },

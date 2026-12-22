@@ -581,6 +581,21 @@ close, median of 7 x 10 000, mean of two rounds with the service stopped and run
 So 5 to 9 microseconds for each open: 1 000 opens a second cost less than 1 % of a core, a server that opens 100 000 files a second pays more than
 half a core and should do without this watcher. The watcher itself: about 0.2 % of one core and 5 MB of memory.
 
+## Stealth watcher (EventIDs 166 to 170)
+Its probes run in the program that writes, sleeps, opens or starts something. Lab (2026-12-22, two virtual CPUs, kernel 7.0, all other watchers running), CPU time of
+one call, median of 7 rounds, mean of two runs with the service stopped and running:
+
+| Call | Without | With |
+| :--- | ---: | ---: |
+| write(2) of 100 bytes to a file | 1.43 us | 1.93 us |
+| open and close of a public file | 13.0 us | 13.9 us |
+| nanosleep(2) of 1 ns | 13.4 us | 14.5 us |
+| start and end of `/bin/true` | 2.11 ms | 2.14 ms |
+
+So half a microsecond for each write: 10 000 writes a second cost 0.5 % of a core, a server that makes 200 000 a second pays 10 % and should do without
+this watcher. The watcher itself: 0.5 to 0.9 % of one core at rest with 240 processes (every process is looked at each five seconds, so it grows with their number)
+and about 25 MB of memory; 52 MB was the most seen (limit 64 MB).
+
 ## Run it
 ```sh
 python3 tests/perf/stress.py --list                         # scenarios and modules

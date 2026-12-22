@@ -140,6 +140,11 @@ connection. The original records stay unchanged next to `EVENT`.
 | 163 | DataStaged | an archive or encrypted file was made of private files, or many of them were copied (collection watcher, `ARCHIVE_WRITTEN`, `FILES_COPIED`) | — |
 | 164 | NetworkSpoof | a program sent an ARP packet with an address this host does not have, or answers as a DHCP server (collection watcher, `ARP_CLAIM`, `DHCP_SERVER`) | — |
 | 165 | DatabaseConnect | a program of a login session connected to a database (collection watcher, `DATABASE_CONNECT`) | — |
+| 166 | SuspiciousProgram | a program or script of no package started whose name, place, content or origin is that of a hidden one (stealth watcher, `USER` record `auditd-modular-stealthwatch PROGRAM`) | — |
+| 167 | ProcessConcealed | a running process hides its session, name, code or start, or waits long before it acts (stealth watcher, `PROCESS`) | — |
+| 168 | HostConcealment | a kernel function is redirected, a module, process or file system hidden, a virtual machine started, a disk or firmware opened for writing (stealth watcher, `HIDDEN_MODULE`, `KERNEL_HOOK`, `PROCESS_COVERED`, `FILE_DISK`, `VIRTUAL_MACHINE`, `DISK_WRITE`, `FIRMWARE_OPEN`) | — |
+| 169 | FalseIdentity | an account or a service passes for another (stealth watcher, `ACCOUNT`, `SERVICE`) | — |
+| 170 | TrafficSignal | a program listens to packets without an open port, or another host knocked on closed ports and was let in (stealth watcher, `PACKET_LISTENER`, `KNOCK`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -161,7 +166,7 @@ event also has a `SYSCALL` record:
 | `USER_AUTH`, `USER_LOGIN` | 132 | — |
 | `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch`, `auditd-modular-flowwatch` or `auditd-modular-collectwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch`, `auditd-modular-flowwatch`, `auditd-modular-collectwatch` or `auditd-modular-stealthwatch` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -196,6 +201,20 @@ event also has a `SYSCALL` record:
 | `USER` | 164 | text starts with `auditd-modular-collectwatch DHCP_SERVER` |
 | `USER` | 165 | text starts with `auditd-modular-collectwatch DATABASE_CONNECT` |
 | `USER` | 142 | text starts with `auditd-modular-collectwatch` (any other) |
+| `USER` | 166 | text starts with `auditd-modular-stealthwatch PROGRAM` |
+| `USER` | 167 | text starts with `auditd-modular-stealthwatch PROCESS signs` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch HIDDEN_MODULE` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch KERNEL_HOOK` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch PROCESS_COVERED` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch FILE_DISK` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch VIRTUAL_MACHINE` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch DISK_WRITE` |
+| `USER` | 168 | text starts with `auditd-modular-stealthwatch FIRMWARE_OPEN` |
+| `USER` | 169 | text starts with `auditd-modular-stealthwatch ACCOUNT` |
+| `USER` | 169 | text starts with `auditd-modular-stealthwatch SERVICE` |
+| `USER` | 170 | text starts with `auditd-modular-stealthwatch PACKET_LISTENER` |
+| `USER` | 170 | text starts with `auditd-modular-stealthwatch KNOCK` |
+| `USER` | 142 | text starts with `auditd-modular-stealthwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
@@ -434,7 +453,7 @@ only the matching one is listed.
 | `fork_tracking` | DET-002 | |
 | `process_end` | DET-079 | |
 | `tactic_evasion_fileless` | DET-003, DET-067 | `memfd_create` → DET-003; `open`/`openat` → DET-067 |
-| `tactic_persistence_rootkit` | DET-004 | |
+| `tactic_persistence_rootkit` | DET-004 | `unlink`, `unlinkat` → DET-004, DET-176 |
 | `tactic_evasion_injection` | DET-005 | |
 | `tactic_evasion_inject_write` | DET-089 | |
 | `tactic_evasion_ebpf` | DET-006 | |
@@ -447,14 +466,14 @@ only the matching one is listed.
 | `tactic_evasion_mount` | DET-012 | |
 | `tactic_cred_raw_mem`, `tactic_cred_raw_disk` | DET-013 | |
 | `tactic_evasion_kill` | DET-014 | |
-| `tactic_persistence_systemd` | DET-015, DET-033 | |
-| `tactic_persistence_init` | DET-015, DET-035 | |
-| `tactic_persistence_cron` | DET-016, DET-036 | |
-| `tactic_persistence_ldpreload` | DET-017 | |
-| `tactic_persistence_ssh` | DET-018, DET-044 | |
-| `tactic_persistence_pam` | DET-019, DET-045 | |
-| `tactic_persistence_account` | DET-020 | |
-| `tactic_persistence_shell` | DET-021, DET-043 | |
+| `tactic_persistence_systemd` | DET-015, DET-033 | `unlink`, `unlinkat` → DET-015, DET-033, DET-176 |
+| `tactic_persistence_init` | DET-015, DET-035 | `unlink`, `unlinkat` → DET-015, DET-035, DET-176 |
+| `tactic_persistence_cron` | DET-016, DET-036 | `unlink`, `unlinkat` → DET-016, DET-036, DET-176 |
+| `tactic_persistence_ldpreload` | DET-017 | `unlink`, `unlinkat` → DET-017, DET-176 |
+| `tactic_persistence_ssh` | DET-018, DET-044 | `unlink`, `unlinkat` → DET-018, DET-044, DET-176 |
+| `tactic_persistence_pam` | DET-019, DET-045 | `unlink`, `unlinkat` → DET-019, DET-045, DET-176 |
+| `tactic_persistence_account` | DET-020 | `unlink`, `unlinkat` → DET-020, DET-176 |
+| `tactic_persistence_shell` | DET-021, DET-043 | `unlink`, `unlinkat` → DET-021, DET-043, DET-176 |
 | `tactic_evasion_timestomp` | DET-022 | |
 | `tactic_evasion_file_delete`, `tactic_evasion_file_truncate` | DET-023 | |
 | `tactic_evasion_log_wipe` | DET-024, DET-065 | `syslog` → DET-065; other syscalls → DET-024 |
@@ -481,21 +500,25 @@ only the matching one is listed.
 | `tactic_collection_mail` | DET-153 | |
 | `tactic_collection_mail_forward` | DET-154 | |
 | `tactic_collection_name_resolution` | DET-155 | |
-| `tactic_persistence_generator` | DET-034 | |
-| `tactic_persistence_motd` | DET-037 | |
-| `tactic_persistence_udev` | DET-038 | |
-| `tactic_persistence_autostart` | DET-039 | |
-| `tactic_persistence_pkg_hook` | DET-040 | |
-| `tactic_persistence_pkg_scripts` | DET-041 | |
-| `tactic_persistence_kmod_conf` | DET-042 | |
-| `tactic_persistence_python` | DET-046 | |
-| `tactic_persistence_polkit` | DET-047 | |
-| `tactic_persistence_dbus` | DET-048 | |
-| `tactic_persistence_netdispatch` | DET-049 | |
-| `tactic_persistence_boot` | DET-050 | |
-| `tactic_persistence_binary` | DET-051 | |
-| `tactic_persistence_capability` | DET-052 | |
-| `tactic_persistence_webshell` | DET-053 | |
+| `tactic_evasion_connection_history` | DET-177 | |
+| `tactic_evasion_mailbox` | DET-178 | |
+| `tactic_evasion_electron` | DET-179 | |
+| `tactic_evasion_firmware` | DET-172 | |
+| `tactic_persistence_generator` | DET-034 | `unlink`, `unlinkat` → DET-034, DET-176 |
+| `tactic_persistence_motd` | DET-037 | `unlink`, `unlinkat` → DET-037, DET-176 |
+| `tactic_persistence_udev` | DET-038 | `unlink`, `unlinkat` → DET-038, DET-176 |
+| `tactic_persistence_autostart` | DET-039 | `unlink`, `unlinkat` → DET-039, DET-176 |
+| `tactic_persistence_pkg_hook` | DET-040 | `unlink`, `unlinkat` → DET-040, DET-176 |
+| `tactic_persistence_pkg_scripts` | DET-041 | `unlink`, `unlinkat` → DET-041, DET-176 |
+| `tactic_persistence_kmod_conf` | DET-042 | `unlink`, `unlinkat` → DET-042, DET-176 |
+| `tactic_persistence_python` | DET-046 | `unlink`, `unlinkat` → DET-046, DET-176 |
+| `tactic_persistence_polkit` | DET-047 | `unlink`, `unlinkat` → DET-047, DET-176 |
+| `tactic_persistence_dbus` | DET-048 | `unlink`, `unlinkat` → DET-048, DET-176 |
+| `tactic_persistence_netdispatch` | DET-049 | `unlink`, `unlinkat` → DET-049, DET-176 |
+| `tactic_persistence_boot` | DET-050 | `unlink`, `unlinkat` → DET-050, DET-176 |
+| `tactic_persistence_binary` | DET-051 | `unlink`, `unlinkat` → DET-051, DET-176 |
+| `tactic_persistence_capability` | DET-052 | `unlink`, `unlinkat` → DET-052, DET-176 |
+| `tactic_persistence_webshell` | DET-053 | `unlink`, `unlinkat` → DET-053, DET-176 |
 | `tactic_execution_tmp` | DET-054 | |
 | `tactic_evasion_root_cert` | DET-055 | |
 | `tactic_evasion_firewall` | DET-056 | |
@@ -583,6 +606,10 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-132 | 158 | `Network`, `Process` | [below](#bytes-sent-byte-count-watcher) |
 | DET-133, DET-134 | 159 | `Network`, `Process`, `Program` | the same; `Program` {`Path`, `Kind`, `Packaged`}, here also for a program of a package |
 | DET-135 to DET-150 | 160 to 165 | `Collection`, `Process`, `Program` | [below](#data-gathered-on-this-host-collection-watcher); the techniques of DET-140, DET-146 and DET-147 are those of the record, not all of the registry entry |
+| DET-156 to DET-175, DET-022 | 166 to 170 | `Stealth`, `Process` | [below](#what-hides-stealth-watcher); the techniques are those of the signs found, not all of the registry entries |
+| DET-180 | 132 | `Login` | `Account`, `Type` (`service`: uid 1 to 999, `default`: root or the first user of an image), `SourceIp` |
+| DET-181 | 10 | `Program` | as for DET-129 |
+| DET-182 | 131 | `Stealth` | `File`: the program that crashed |
 
 - DET-118 to DET-120, DET-130 and DET-131 cover several techniques: `EVENT.MITRE` gets only those of the command, service or
   information found.
@@ -843,6 +870,66 @@ doing the same to the same object is told once in 10 minutes. The enricher adds:
 `EVENT.Process` is the program of the process's exec event, or what the record says; `EVENT.Program` tells whether a package has it. More than 50 records a second are
 counted in `ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). A kernel function that is missing is named in `WARN probes
 missing=..`. Limits of each: the registry, [DET-135 to DET-155](detection-registry.md#collection-det-135-to-det-155).
+
+### What hides (stealth watcher)
+`auditd-modular-stealthwatch` (its own service, `deploy.sh --stealthwatch`, Linux 6.6 with BTF) compares what a program, process, account or service claims to be with
+what its file, its memory and the kernel say ([stealth-roadmap.md](stealth-roadmap.md)). It does not look for a command.
+
+```
+auditd-modular-stealthwatch PROGRAM signs=renamed_copy,made_decoded kind=file file="/var/tmp/kworker" original="/usr/bin/nc.openbsd" maker="/usr/bin/base64" maker_pid=4100 program=foreign pid=4242 ppid=4100 uid=0 auid=1000 ses=3 state=live comm="kworker" exe="/var/tmp/kworker" cmdline="/var/tmp/kworker"
+auditd-modular-stealthwatch PROCESS signs=orphan,ignores_hangup program=foreign pid=4243 ...
+auditd-modular-stealthwatch KNOCK raddr=192.0.2.7 ports=7000,8000,9000 opened=22
+```
+
+| Record | EventID, DET | When |
+| :--- | :--- | :--- |
+| `PROGRAM signs=.. kind=file\|script file=..` | 166 | a program or script of no package starts and has one of the signs below |
+| `PROCESS signs=..` | 167 | a running process has one; looked for every five seconds, `delay` at once |
+| `HIDDEN_MODULE name=.. seen=proc\|sysfs\|ftrace` | 168, DET-169 | a kernel module is in one of the lists only, at two looks ten seconds apart; `seen`: where it is |
+| `KERNEL_HOOK function=.. by=.. module=..` | 168, DET-169 | code of a module is called for a kernel function |
+| `PROCESS_COVERED target_pid=N fs=..` | 168, DET-170 | something is mounted at `/proc/N` |
+| `FILE_DISK file=.. device=.. hidden=yes\|no` | 168, DET-170 | a file is used as a disk, but those of snapd |
+| `VIRTUAL_MACHINE device=kvm` | 168, DET-171 | a program opens the KVM device |
+| `DISK_WRITE device=..` | 168, DET-172 | a disk is opened for writing by a program that does not manage disks |
+| `FIRMWARE_OPEN device=..` | 168, DET-172 | a flash device (MTD) is opened |
+| `ACCOUNT signs=.. uid=N name=.. like=..` | 169, DET-173 | `/etc/passwd` has such an account, at the start and after each change |
+| `SERVICE signs=.. unit=.. like=.. runs=..` | 169, DET-174 | a unit file of no package looks like one of a package |
+| `PACKET_LISTENER socket=packet\|raw` | 170, DET-175 | a program of no package has such a socket |
+| `KNOCK raddr=.. ports=.. opened=N` | 170, DET-175 | 3 to 10 different closed ports within 10 seconds, then a connection within 30 |
+
+| Sign | DET | Meaning |
+| :--- | :--- | :--- |
+| `copy`, `renamed_copy` | DET-156, DET-157 | the content of the installed program `original`, elsewhere, under its own or another name |
+| `installed_name`, `system_directory`, `first_in_path` | DET-156 | the name of an installed command; lies among installed programs; is found before the installed one in `PATH` |
+| `reversed_name`, `invisible_name`, `trailing_space`, `false_type`, `hidden_path` | DET-158 | the name is not what it looks like |
+| `packed`, `no_sections`, `padded`, `embedded`, `encrypted_data`, `invisible_text` | DET-159 | what the file holds |
+| `made_decoded`, `made_compiled`, `made_received`, `made_dropped`, `made_itself` | DET-160 | how the file came to be in the last hour, by `maker` |
+| `moved_copy` | DET-161 | ran from `earlier` before |
+| `through` | DET-162 | the installed program `through` ran it in its own process |
+| `borrowed_time` | DET-022 | its time stamp is that of an installed file and older than the file itself |
+| `orphan` | DET-163 | its parent is gone while it still belongs to a session, or to another program's service |
+| `kernel_thread`, `other_program`, `arguments_changed` | DET-164 | shows the name of something else; `was`: the command line it was started with |
+| `ignores_hangup`, `ignores_stop` | DET-165 | SIGHUP, SIGTERM do nothing to it |
+| `single_instance` | DET-166 | holds a lock on the whole file `lock` |
+| `delay` | DET-167 | went to sleep for `seconds` within a minute of its start |
+| `memory_code`, `foreign_library` | DET-168 | runs code that is in no file, or in the file `library` of no package |
+| `second_root`, `look_alike`, `system_shell`, `hidden_greeter` | DET-173 | uid 0 twice; name like that of `like`; a system account got a login shell; hidden from the login screen |
+| `look_alike`, `official_name`, `same_description` | DET-174 | name like that of the installed unit `like`; a name of the system's own; its description |
+
+The same signs of the same program and user are told once a day. The enricher adds `EVENT.Stealth`:
+
+| Field | From |
+| :--- | :--- |
+| `Signs` | `signs`, as a list |
+| `File`, `Kind`, `Original`, `Maker`, `MakerProcessId`, `Earlier`, `Through`, `Runs` | `file` or `unit`, `kind`, `original`, `maker`, `maker_pid`, `earlier`, `through`, `runs` |
+| `StartedAs`, `Lock`, `Library`, `Seconds` | `was`, `lock`, `library`, `seconds` |
+| `Function`, `Callback`, `Module`, `Name`, `Seen`, `TargetProcessId`, `FileSystem`, `Device`, `Hidden` | the same of the records of the host |
+| `Name`, `Like` | of an account or a unit |
+| `Socket`, `SourceIp`, `Ports`, `Opened` | of 170 |
+
+`EVENT.Process` is the program of the process's exec event, or what the record says. More than 50 records a second are counted in `ALERT dropped=N lost=N` (EventID 142;
+`lost`: lines of the kernel's trace that were overwritten). A kernel function that is missing is named in `WARN probes missing=..`. Limits of each: the registry,
+[DET-156 to DET-182](detection-registry.md#stealth-det-156-to-det-182).
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any

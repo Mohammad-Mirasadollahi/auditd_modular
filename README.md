@@ -116,8 +116,8 @@ python3 tests/perf/stress.py --capacity --secs 15        # measure this host's c
 sh scripts/deploy.sh --rules none --ceiling 2500 --apply # tell the capacity monitor (2500 = your result)
 ```
 
-`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --flowwatch --collectwatch --history --net-filter --config --ima --laurel-log ram` with all rule modules.
-Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`, `--enumwatch`, `--flowwatch`, `--collectwatch`, `--history`,
+`--all` = `--laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --flowwatch --collectwatch --stealthwatch --history --net-filter --config --ima --laurel-log ram` with all rule modules.
+Single parts: `--laurel`, `--auditd-conf`, `--host-rules`, `--integrity`, `--enrich`, `--capacity`, `--procwatch`, `--dnswatch`, `--enumwatch`, `--flowwatch`, `--collectwatch`, `--stealthwatch`, `--history`,
 `--net-filter`, `--ima`, `--rules 00,10,...`
 (`--rules none` = no rule module).
 Not in `--all`, opt-in: `--tty-audit root` (or `root,admin`, `*`) records what those users type in their sessions
@@ -202,10 +202,10 @@ name (`/etc/auditd-modular/laurel-roles.conf`, merged into Laurel's config), so 
 ```sh
 auditd-modular-version                           # versions: Auditd-Modular, each binary and service, auditd, Laurel, kernel, OS
 auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
-systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-flowwatch auditd-modular-collectwatch auditd-modular-shellwatch auditd-modular-capacity   # expect: active ×8
+systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-flowwatch auditd-modular-collectwatch auditd-modular-stealthwatch auditd-modular-shellwatch auditd-modular-capacity   # expect: active ×9
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 110)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 115)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -355,6 +355,7 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/enumwatch/` | Discovery watcher `auditd-modular-enumwatch`: programs that read the list of processes, or information about the host without belonging to a package, whatever their name (kernel probes through tracefs, fanotify) (`deploy.sh --enumwatch`) |
 | `rust/src/bin/flowwatch/` | Byte count watcher `auditd-modular-flowwatch`: how many bytes each process sends, to where, large uploads and new senders (sums in the kernel, tracefs) (`deploy.sh --flowwatch`) |
 | `rust/src/bin/collectwatch/` | Collection watcher `auditd-modular-collectwatch`: capture devices, hooks, password prompts, bulk reads, archives, forged ARP, database clients (kernel probes, tracefs) (`deploy.sh --collectwatch`) |
+| `rust/src/bin/stealthwatch/` | Stealth watcher `auditd-modular-stealthwatch`: programs, processes, mounts, accounts and services that hide or pass for others (`/proc`, kernel probes, tracefs) (`deploy.sh --stealthwatch`) |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |
 | `scripts/package-splunk.sh` | Checks the Splunk add-on and builds its installable package, `dist/TA-auditd-modular-<version>.tgz` |
@@ -391,6 +392,7 @@ key to its detection, MITRE technique and sources.
 | [docs/roadmap.md](docs/roadmap.md) | Coverage compared with Sysmon: what is covered, what is planned, what is left to other tools |
 | [docs/exfiltration-roadmap.md](docs/exfiltration-roadmap.md) | Plan for exfiltration: every ATT&CK method, the stealthy ways, what to build and in which order |
 | [docs/collection-roadmap.md](docs/collection-roadmap.md) | Collection: every ATT&CK method for Linux, the stealthy ways, what is built and what a host cannot see |
+| [docs/stealth-roadmap.md](docs/stealth-roadmap.md) | Stealth: every ATT&CK method for Linux, how each is told, the ways around it and what a host cannot see |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

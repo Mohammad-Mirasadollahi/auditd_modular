@@ -74,11 +74,16 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 | Many private files, shares and removable disks read, archives made, files copied together | DET-143 to DET-145 (162), DET-146, DET-147 (163) |
 | Forged ARP, DHCP servers, database clients in a session | DET-148, DET-149 (164), DET-150 (165) |
 | Files of databases, Git servers and mailboxes read, mail forwarding and name resolution changed | DET-151 to DET-155 (106, 11) |
+| Programs with the name, place or content of another, packed, padded, made on this host, moved | DET-156 to DET-162 (166) |
+| Processes with a false name, cut off from their session, waiting long, with code from memory | DET-163 to DET-168 (167) |
+| Kernel functions redirected, hidden modules, processes covered by a mount, file disks, virtual machines, raw disk writes | DET-169 to DET-172 (168) |
+| Accounts and services that pass for others, packet listeners and knocks | DET-173, DET-174 (169), DET-175 (170) |
+| Persistence removed, connection history and mail deleted, default accounts, tracing of itself, crashed security programs | DET-176 to DET-182 (26, 11, 132, 10, 131) |
 
 ## To do
 
-Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
-with real servers, DET-108 against a kernel rootkit.
+Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)), stealth ([stealth-roadmap.md](stealth-roadmap.md)). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
+with real servers, DET-108 and DET-169 against a kernel rootkit, DET-171 with KVM, DET-172 on a host with EFI.
 
 The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`
 ([event-ids.md](event-ids.md)), a DNS query over TCP split over segments and DNS over HTTPS to a resolver that is not in the

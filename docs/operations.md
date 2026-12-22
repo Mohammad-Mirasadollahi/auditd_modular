@@ -237,6 +237,7 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
   processes and other information about the host are not recorded.
 - `flowwatch not running`: the service `auditd-modular-flowwatch` is installed but stopped: the bytes that leave the host are not counted.
 - `collectwatch not running`: the service `auditd-modular-collectwatch` is installed but stopped: EventIDs 160 to 165 are not produced.
+- `stealthwatch not running`: the service `auditd-modular-stealthwatch` is installed but stopped: EventIDs 166 to 170 are not produced.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -359,6 +360,24 @@ to treat as a network share or a removable disk. The strongest sign is a chain: 
 
 The rules on databases, Git servers and mailboxes (DET-151 to DET-155) are generated for what the host has: run `sh scripts/deploy.sh --host-rules --apply`
 again after installing such a server.
+
+### What hides
+`sh scripts/deploy.sh --stealthwatch --apply` (part of `--all`) installs the stealth watcher (Linux 6.6 with BTF): EventIDs 166 to 170 for programs, processes,
+mounts, accounts and services that are not what they claim to be. Alert at once on `EVENT.Stealth.Signs` with `renamed_copy`, `kernel_thread`, `reversed_name` or
+`invisible_name`, on 168 but `FILE_DISK`, and on 169. The other signs are often honest alone (an administrator's tool in `/opt` holds a lock and has no parent):
+look at programs with two or more. Each finding is told once a day. Settings are in `/etc/auditd-modular/stealthwatch.conf` (then restart the service):
+
+```
+DELAY=60
+IGNORE=/opt/agent/bin/agent,/srv/build/
+```
+
+`DELAY` is the shortest sleep that is told, in seconds. `IGNORE` leaves out program files, or everything below a directory that ends in `/`: name only places
+that no ordinary user can write to, or an attacker puts the program there. A host that compiles software tells of `made_compiled` all day: name its
+build directory. Programs that a language's own installer puts below a home directory belong to no package, so they count as foreign.
+
+The rules on `known_hosts`, mailboxes, Electron applications and firmware (DET-172, DET-177 to DET-179) are generated for what the host has: run
+`sh scripts/deploy.sh --host-rules --apply` again after adding users or such applications.
 
 ### Kernel module hashes (IMA)
 `sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,
