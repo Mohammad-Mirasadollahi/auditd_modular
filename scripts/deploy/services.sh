@@ -145,6 +145,21 @@ if [ "$DO_COLLECT" -eq 1 ]; then
   run systemctl restart auditd-modular-collectwatch.service
 fi
 
+if [ "$DO_STEALTH" -eq 1 ]; then
+  echo "== Stealth watcher (auditd-modular-stealthwatch)"
+  for pair in "rust/target/release/auditd-modular-stealthwatch:/usr/local/sbin/auditd-modular-stealthwatch:0755" \
+              "auditd/systemd/auditd-modular-stealthwatch.service:/etc/systemd/system/auditd-modular-stealthwatch.service:0644"; do
+    src="$REPO/${pair%%:*}"; rest="${pair#*:}"; dst="${rest%%:*}"; mode="${rest#*:}"
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then echo "unchanged: $dst"; continue; fi
+    echo "install: $dst"
+    [ -f "$dst" ] && run cp -p "$dst" "$BACKUP/"
+    run install -m "$mode" "$src" "$dst"
+  done
+  run systemctl daemon-reload
+  run systemctl enable auditd-modular-stealthwatch.service
+  run systemctl restart auditd-modular-stealthwatch.service
+fi
+
 # also with --tty-audit USERS, which sets whose lines it records (tty.sh)
 if [ "$DO_HIST" -eq 1 ] || { [ -n "$TTY_USERS" ] && [ "$TTY_USERS" != off ]; }; then
   echo "== Shell watcher (auditd-modular-shellwatch): changes of the shell history"

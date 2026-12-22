@@ -95,7 +95,7 @@ run 2 "needs a folder" "package-splunk.sh --out without a value" sh scripts/pack
 run 0 "Usage:" "package-splunk.sh --help"                         sh scripts/package-splunk.sh --help
 run 0 "TA-auditd-modular/default/props.conf" "package-splunk.sh builds the add-on package" \
     sh scripts/package-splunk.sh --no-check --out "$T/pkg"
-for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch capacity net-filter; do
+for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch stealthwatch capacity net-filter; do
   f=rust/target/release/auditd-modular-$b
   [ -x "$f" ] || continue
   # -V must print and exit before the program opens anything; timeout ends a daemon that would start instead

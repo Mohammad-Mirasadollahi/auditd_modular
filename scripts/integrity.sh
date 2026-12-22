@@ -49,6 +49,7 @@ files() {
            /usr/local/sbin/auditd-modular-enumwatch /etc/systemd/system/auditd-modular-enumwatch.service \
            /usr/local/sbin/auditd-modular-flowwatch /etc/systemd/system/auditd-modular-flowwatch.service \
            /usr/local/sbin/auditd-modular-collectwatch /etc/systemd/system/auditd-modular-collectwatch.service /etc/auditd-modular/collectwatch.conf \
+           /usr/local/sbin/auditd-modular-stealthwatch /etc/systemd/system/auditd-modular-stealthwatch.service /etc/auditd-modular/stealthwatch.conf \
            /etc/auditd-modular/flowwatch.conf /etc/auditd-modular/enumwatch.conf /etc/auditd-modular/shellwatch.conf /usr/share/pam-configs/auditd-modular-tty \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
            /usr/local/sbin/auditd-modular-skip-rules /etc/auditd-modular/config.toml /etc/ima/ima-policy \
@@ -132,6 +133,9 @@ if [ -f /etc/systemd/system/auditd-modular-flowwatch.service ] && systemctl is-e
 fi
 if [ -f /etc/systemd/system/auditd-modular-collectwatch.service ] && systemctl is-enabled --quiet auditd-modular-collectwatch.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-collectwatch.service || add "collectwatch not running"
+fi
+if [ -f /etc/systemd/system/auditd-modular-stealthwatch.service ] && systemctl is-enabled --quiet auditd-modular-stealthwatch.service 2>/dev/null; then
+  systemctl is-active --quiet auditd-modular-stealthwatch.service || add "stealthwatch not running"
 fi
 # The skip rule (02-skip-unwatched.rules) must not hold a syscall that another loaded rule names: that rule would
 # never fire (docs/performance.md, "Skip rule for unwatched syscalls")

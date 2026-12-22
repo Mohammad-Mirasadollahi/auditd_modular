@@ -58,7 +58,7 @@ elif r=$(val repo) && [ -n "$r" ] && v=$(copy_of "$r"); then
   [ "$v" = "$d" ] && n="" || n=" (differs from what is deployed: run deploy.sh to install it)"
   row "copy it came from" "$v, $r$n"
 fi
-for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch capacity; do
+for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch stealthwatch capacity; do
   f=$SBIN/auditd-modular-$b
   if [ -f "$f" ]; then row "auditd-modular-$b" "$(binver "$f")$(state "auditd-modular-$b")"; else row "auditd-modular-$b" "not installed"; fi
 done
