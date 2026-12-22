@@ -1,5 +1,6 @@
 //! Executable files dropped in /tmp, /var/tmp, /dev/shm (EventID 29, DET-083).
 
+use auditd_modular::program::normalize_path;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use auditd_modular::{audit_text, laurel_decode, laurel_encode, now_s, stop_signal};
 use serde_json::{Map, Value};
@@ -25,29 +26,6 @@ pub(crate) enum Look {
     Short,
     /// not a program, or not the file of the event, or it cannot be read
     Other,
-}
-
-/// Absolute path without "." and ".." parts (no symlink resolution), as bytes: Laurel's names are decoded first.
-pub(crate) fn normalize_path(p: &[u8]) -> Vec<u8> {
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for c in p.split(|&b| b == b'/') {
-        match c {
-            b"" | b"." => {}
-            b".." => {
-                parts.pop();
-            }
-            x => parts.push(x),
-        }
-    }
-    let mut out = Vec::with_capacity(p.len() + 1);
-    for x in &parts {
-        out.push(b'/');
-        out.extend_from_slice(x);
-    }
-    if out.is_empty() {
-        out.push(b'/');
-    }
-    out
 }
 
 /// Laurel's "dev" of a PATH item ("fc:00", major:minor in hex) as a kernel dev_t.

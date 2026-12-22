@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
-use crate::file_drop::normalize_path;
+use auditd_modular::program::normalize_path;
 
 const TIMEOUT: Duration = Duration::from_millis(200);
 

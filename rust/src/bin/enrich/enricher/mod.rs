@@ -52,6 +52,9 @@ fn delete_of(v: &[u8]) -> Option<(&str, i64)> {
     Some((id, std::str::from_utf8(&n[..d]).ok()?.parse().ok()?))
 }
 
+/// The start of the keys of detect::DISCOVERY_KEYS, as Laurel writes them.
+const DISCOVERY_KEY: &[u8] = b"\"key\":\"tactic_discovery_";
+
 /// A lazily computed lookup argument (pid or comm), like the Python version's callables.
 enum Lazy<'a, T> {
     Val(T),
@@ -102,7 +105,8 @@ impl Enricher {
                 None => v,
             });
         }
-        if !Detector::wants(eid) {
+        // a read of a watched file is parsed only for the keys the detections look at
+        if !Detector::wants(eid) || (eid == 106 && memfind(&v, DISCOVERY_KEY).is_none()) {
             return Res::New(v);
         }
         let Ok(Value::Object(ev)) = serde_json::from_slice::<Value>(&v) else { return Res::New(v) };

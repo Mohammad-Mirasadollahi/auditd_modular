@@ -7,13 +7,18 @@
 
 mod agent;
 mod auth;
+mod discovery;
 mod dns;
 mod exec;
 mod files;
+mod netscan;
 mod window;
 
 use serde_json::{Map, Value};
 use crate::file_drop::DROP_KEY;
+use auditd_modular::package::Packages;
+use auditd_modular::program::{ran, Ran};
+use auditd_modular::{laurel_decode, laurel_encode};
 use crate::json::{js_val, py_int};
 use crate::procfs::event_time;
 
@@ -26,11 +31,17 @@ const STRATUM_PORTS: &[i64] = &[3333, 4444, 5555, 14444];
 pub(crate) struct Finding {
     pub(crate) det: &'static str,
     pub(crate) objects: Vec<(&'static str, Map<String, Value>)>,
+    /// The techniques of this one, when the detection covers several (DET-118 to DET-120); None: those of the table
+    pub(crate) techniques: Option<Vec<&'static str>>,
 }
 
 impl Finding {
     pub(crate) fn new(det: &'static str) -> Finding {
-        Finding { det, objects: Vec::new() }
+        Finding { det, objects: Vec::new(), techniques: None }
+    }
+    pub(crate) fn mitre(mut self, m: &'static [&'static str]) -> Finding {
+        self.techniques = Some(m.to_vec());
+        self
     }
     pub(crate) fn with(mut self, name: &'static str, o: Map<String, Value>) -> Finding {
         self.objects.push((name, o));
@@ -52,16 +63,50 @@ pub(crate) struct Detector {
     files: files::Files,
     auth: auth::Auth,
     dns: dns::Dns,
+    net: netscan::NetScan,
+    packages: Packages,
+}
+
+/// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
+pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
+const UNPACKAGED_DET: &str = "DET-129";
+/// A program that read the list of processes (enumwatch)
+const PROCESS_LIST: &str = "auditd-modular-enumwatch PROCESS_LIST ";
+
+/// What a program learned about the host (enumwatch, what.rs) -> the technique
+const LEARNED: &[(&str, &[&str])] = &[
+    ("processes", &["T1057"]), ("connections", &["T1049"]), ("neighbours", &["T1018"]), ("modules", &["T1652"]), ("hardware", &["T1082", "T1497.001"]),
+    ("software", &["T1518"]), ("logs", &["T1654"]), ("logins", &["T1033"]), ("schedule", &["T1007"]), ("tree", &["T1083"]), ("network", &["T1016"]),
+    ("mounts", &["T1680"]), ("system", &["T1082"]), ("users", &["T1087.001"]), ("groups", &["T1069.001"]),
+];
+
+/// The value of `name=` in a watcher's record: a quoted value, hex text, or a plain word.
+fn record_field(msg: &str, name: &str) -> Option<String> {
+    let v = msg.split(' ').find_map(|w| w.strip_prefix(name)?.strip_prefix('='))?;
+    if let Some(q) = v.strip_prefix('"') {
+        return Some(q.trim_end_matches('"').to_string());
+    }
+    let hex = v.len() % 2 == 0 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit());
+    Some(match (hex, matches!(name, "comm" | "exe" | "cmdline")) {
+        (true, true) => String::from_utf8_lossy(&(0..v.len()).step_by(2).filter_map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect::<Vec<_>>()).into_owned(),
+        _ => v.to_string(),
+    })
+}
+
+fn user_text(ev: &Map<String, Value>) -> Option<&str> {
+    let m = ev.get("USER")?.get("msg")?;
+    m.as_str().or_else(|| m.get("text").and_then(|t| t.as_str()))
 }
 
 impl Detector {
     pub(crate) fn new() -> Detector {
-        Detector { execs: exec::Execs::new(), files: files::Files::new(), auth: auth::Auth::new(), dns: dns::Dns::new() }
+        Detector { execs: exec::Execs::new(), files: files::Files::new(), auth: auth::Auth::new(), dns: dns::Dns::new(),
+                   net: netscan::NetScan::new(), packages: Packages::new() }
     }
 
     /// The EventIDs event() looks at: the fast path parses these lines.
     pub(crate) fn wants(eid: i64) -> bool {
-        matches!(eid, 1 | 3 | 11 | 22 | 29 | 100 | 132)
+        matches!(eid, 1 | 3 | 11 | 22 | 29 | 100 | 106 | 132 | 153 | 154)
     }
 
     /// One delete (EventID 26): counted on the raw line in the fast path, a delete-heavy load is not parsed.
@@ -72,10 +117,113 @@ impl Detector {
     /// The detections that this event completes. `ev` has its EVENT object.
     pub(crate) fn event(&mut self, eid: i64, ev: &Map<String, Value>, id: &str) -> Vec<Finding> {
         let t = event_time(id);
+        let mut out = self.look(eid, ev, id, t);
+        if let Some(f) = self.unpackaged(eid, ev, &out, t) {
+            out.push(f);
+        }
+        out
+    }
+
+    /// What the process of an event runs: from its exec event, else from the event itself.
+    fn runs(&self, ev: &Map<String, Value>, t: f64) -> Option<Ran> {
+        let sc = ev.get("SYSCALL")?;
+        let exe = String::from_utf8_lossy(&laurel_decode(sc.get("exe")?.as_str()?)).into_owned();
+        // the same pid may run another program since (an exec before the enricher started)
+        if let Some(r) = sc.get("pid").and_then(py_int).and_then(|p| self.execs.ran(p, t)).filter(|r| r.exe == exe) {
+            return Some(r.clone());
+        }
+        let argv: Vec<String> = sc.get("PID").and_then(|p| p.get("ARGV")).and_then(|a| a.as_array()).map(|a| {
+            a.iter().filter_map(|x| x.as_str()).map(|s| String::from_utf8_lossy(&laurel_decode(s)).into_owned()).collect()
+        }).unwrap_or_default();
+        // without a command line an interpreter says nothing about its script
+        Some(if argv.is_empty() { Ran { path: exe.clone(), exe, kind: "file", cmd: String::new(), id: String::new() } } else { ran(&exe, &argv, None, "") })
+    }
+
+    /// DET-129: one of the behaviours of discovery by a program that no installed package has.
+    fn unpackaged(&mut self, eid: i64, ev: &Map<String, Value>, found: &[Finding], t: f64) -> Option<Finding> {
+        let has = |d: &[&str]| found.iter().any(|f| d.contains(&f.det));
+        let r = match eid {
+            1 if has(&["DET-118"]) => {
+                let r = self.runs(ev, t)?;
+                // command-line tools of clouds and clusters are installed there by hand
+                if r.path.starts_with("/usr/local/") || r.path.starts_with("/opt/") {
+                    return None;
+                }
+                r
+            }
+            3 if has(&[netscan::SCAN_DET, netscan::DIRECTORY_DET]) => self.runs(ev, t)?,
+            11 | 106 if ev.get("SYSCALL")?.get("key")?.as_str()?.starts_with(DISCOVERY_KEYS) => self.runs(ev, t)?,
+            153 | 154 => {
+                let m = user_text(ev)?;
+                let pid: i64 = record_field(m, "pid")?.parse().ok()?;
+                match self.execs.ran(pid, t) {
+                    Some(r) => r.clone(),
+                    None => {
+                        let exe = record_field(m, "exe").filter(|e| !e.is_empty())?;
+                        let cmd = record_field(m, "cmdline").unwrap_or_default();
+                        ran(&exe, &cmd.split(' ').map(String::from).collect::<Vec<_>>(), None, "")
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let packaged = self.packages.ran(&r)?;
+        if packaged {
+            return None;
+        }
+        let mut o = Map::new();
+        o.insert("Path".into(), Value::from(laurel_encode(r.path.as_bytes())));
+        o.insert("Kind".into(), Value::from(r.kind));
+        o.insert("Packaged".into(), Value::from(false));
+        Some(Finding::new(UNPACKAGED_DET).with("Program", o))
+    }
+
+    /// DET-130, DET-131: what a program of no package, or a shell itself, learned about the host, whatever it is called.
+    fn learned(&self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let m = user_text(ev)?;
+        let what = record_field(m, "what")?;
+        let known: Vec<_> = what.split(',').filter_map(|w| LEARNED.iter().find(|l| l.0 == w)).collect();
+        let mitre: &[&[&'static str]] = &known.iter().map(|l| l.1).collect::<Vec<_>>();
+        let survey = m.contains(" HOST_SURVEY ");
+        let mut o = Map::new();
+        o.insert("Information".into(), Value::from(known.iter().map(|l| l.0).collect::<Vec<_>>()));
+        let mut f = Finding::new(if survey { "DET-131" } else { "DET-130" }).with("Discovery", o);
+        f.techniques = Some(mitre.concat());
+        if let Some(p) = self.process(m, t) {
+            f.objects.push(("Process", p));
+        }
+        Some(f)
+    }
+
+    /// EVENT.Process of a record of the list watcher: the exec event of that process names its program also when the
+    /// process was gone before the watcher looked.
+    fn lister(&self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
+        let m = user_text(ev).filter(|m| m.starts_with(PROCESS_LIST))?;
+        Some(Finding::new("DET-128").with("Process", self.process(m, t)?))
+    }
+
+    fn process(&self, m: &str, t: f64) -> Option<Map<String, Value>> {
+        let pid: i64 = record_field(m, "pid")?.parse().ok()?;
+        let r = self.execs.ran(pid, t)?;
+        let mut o = Map::new();
+        o.insert("ProcessId".into(), Value::from(pid));
+        o.insert("ProcessGuid".into(), Value::from(r.id.clone()));
+        o.insert("Image".into(), Value::from(laurel_encode(r.exe.as_bytes())));
+        o.insert("CommandLine".into(), Value::from(laurel_encode(r.cmd.as_bytes())));
+        Some(o)
+    }
+
+    fn look(&mut self, eid: i64, ev: &Map<String, Value>, id: &str, t: f64) -> Vec<Finding> {
         let sc = |k: &str| ev.get("SYSCALL").and_then(|s| s.get(k));
         match eid {
             1 => self.execs.event(ev, id, t),
-            3 => stratum(ev).into_iter().collect(),
+            3 => {
+                let mut out = self.net.event(ev, t);
+                out.extend(stratum(ev));
+                out
+            }
+            153 => self.lister(ev, t).into_iter().collect(),
+            154 => self.learned(ev, t).into_iter().collect(),
             22 => self.dns.event(ev, t),
             26 => sc("pid").and_then(py_int).and_then(|p| self.files.delete(p, t)).into_iter().collect(),
             132 => self.auth.event(ev, t).into_iter().collect(),
@@ -131,7 +279,7 @@ pub(crate) fn add(ev: &mut Map<String, Value>, found: Vec<Finding>, mitre_of: im
         if !dets.iter().any(|d| d == f.det) {
             dets.push(f.det.to_string());
         }
-        for m in mitre_of(f.det) {
+        for m in f.techniques.as_ref().map_or_else(|| mitre_of(f.det), |m| m.iter().map(|x| x.to_string()).collect()) {
             if !mitre.contains(&m) {
                 mitre.push(m);
             }
@@ -171,6 +319,49 @@ mod tests {
         add(&mut ev, vec![f("DET-097"), f("DET-097"), f("DET-001")], |d| if d == "DET-097" { vec!["T1059.004".into()] } else { vec!["T1059".into()] });
         assert_eq!(ev["EVENT"], json!({"EventID": 1, "DET": ["DET-001", "DET-097"], "MITRE": ["T1059.004"],
                                        "Burst": {"Type": "x", "Count": 3, "WindowSeconds": 10}}));
+    }
+
+    #[test]
+    fn exact_techniques_replace_the_table() {
+        let mut ev = json!({"EVENT": {"EventID": 1, "DET": ["DET-001"], "MITRE": ["T1059"]}}).as_object().unwrap().clone();
+        add(&mut ev, vec![Finding::new("DET-118").mitre(&["T1082"])], |_| vec!["T9999".into()]);
+        assert_eq!(ev["EVENT"]["MITRE"], json!(["T1059", "T1082"]));
+    }
+
+    #[test]
+    fn record_fields() {
+        let m = "auditd-modular-enumwatch PROCESS_LIST pid=42 uid=0 comm=\"x\" exe=\"/tmp/x\" cmdline=2F746D702F78202D61";
+        assert_eq!(record_field(m, "pid").as_deref(), Some("42"));
+        assert_eq!(record_field(m, "exe").as_deref(), Some("/tmp/x"));
+        assert_eq!(record_field(m, "cmdline").as_deref(), Some("/tmp/x -a"));
+        assert_eq!(record_field(m, "ppid"), None);
+    }
+
+    #[test]
+    fn unpackaged_programs() {
+        let mut d = Detector::new();
+        let exec = |exe: &str, argv: Value| json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe},
+                                                   "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/root"}}).as_object().unwrap().clone();
+        d.event(1, &exec("/usr/bin/python3.14", json!(["python3", "scan.py"])), "10.0:1");
+        let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/python3.14", "key": "tactic_discovery_policy"}});
+        let r = d.runs(ev.as_object().unwrap(), 11.0).unwrap();
+        assert_eq!((r.path.as_str(), r.kind, r.id.as_str()), ("/root/scan.py", "script", "10.0:1"));
+        // another program in that pid, and no command line
+        let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/cat"}});
+        assert_eq!(d.runs(ev.as_object().unwrap(), 11.0).unwrap().path, "/usr/bin/cat");
+        d.event(1, &exec("/usr/bin/python3.14", json!(["python3", "-c", "x"])), "12.0:2");
+        let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/python3.14", "key": "tactic_discovery_policy"}});
+        let f = d.event(106, ev.as_object().unwrap(), "13.0:3");
+        assert_eq!((f[0].det, f[0].objects[0].1["Kind"].as_str()), (UNPACKAGED_DET, Some("inline")));
+        let ev = json!({"USER": {"msg": "auditd-modular-enumwatch PROCESS_LIST pid=77 uid=0 comm=\"x\" exe=\"\" cmdline=\"\""}});
+        let f = d.event(153, ev.as_object().unwrap(), "14.0:4");
+        assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-128", UNPACKAGED_DET]);
+        assert_eq!(f[0].objects[0].1["ProcessGuid"], "12.0:2");
+        // a survey of the host: the techniques of what was learned, and no others
+        let ev = json!({"USER": {"msg": "auditd-modular-enumwatch HOST_SURVEY what=users,connections,x by=process pid=77 uid=0 comm=\"x\" exe=\"\" cmdline=\"\""}});
+        let f = d.event(154, ev.as_object().unwrap(), "15.0:5");
+        assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-131", UNPACKAGED_DET]);
+        assert_eq!((f[0].techniques.clone().unwrap(), f[0].objects[0].1["Information"].clone(), f[0].objects[1].0), (vec!["T1087.001", "T1049"], json!(["users", "connections"]), "Process"));
     }
 
     #[test]

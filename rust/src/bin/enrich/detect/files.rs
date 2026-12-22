@@ -10,7 +10,7 @@
 
 use auditd_modular::{laurel_decode, laurel_encode};
 use serde_json::{Map, Value};
-use crate::file_drop::normalize_path;
+use auditd_modular::program::normalize_path;
 use super::window::Window;
 use super::{burst, Finding};
 

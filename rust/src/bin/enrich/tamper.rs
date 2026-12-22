@@ -2,7 +2,7 @@
 
 use auditd_modular::{laurel_decode, laurel_encode};
 use serde_json::{Map, Value};
-use crate::file_drop::normalize_path;
+use auditd_modular::program::normalize_path;
 
 /// Keys of rules.d/27-process-tamper.rules.
 pub(crate) const PROC_MEM_KEY: &str = "tactic_evasion_proc_mem";

@@ -8,6 +8,7 @@
 //! | 109 | a security or logging service stopped | systemctl(1), T1685 |
 //! | 111 | many discovery commands in one session | T1082, T1083, T1087 |
 //! | 112, 113 | outbound SSH; another user's SSH agent | ssh(1), ssh-agent(1), T1021.004, T1563.001 |
+//! | 118 | a discovery command, with its technique | discovery.rs |
 //! | 114 | a process's memory dumped | gcore(1), proc_pid_mem(5), T1003.007 |
 //! | 115 | a shell started from a program run with sudo | GTFOBins, T1548.003 |
 //! The URLs are in docs/detection-registry.md. The lists and limits are this project's choice.
@@ -16,16 +17,14 @@ use std::sync::OnceLock;
 use auditd_modular::{laurel_decode, laurel_encode};
 use regex::Regex;
 use serde_json::{Map, Value};
-use crate::file_drop::normalize_path;
+use auditd_modular::program::{base, normalize_path, program, program_of, ran, stem, Program, Ran, INTERPRETERS, SHELLS};
 use crate::json::py_int;
 use super::agent::AgentOwner;
+use super::discovery::{self, installed_script};
 use super::files::target;
 use super::window::{item, Recent, Window};
 use super::{burst, Finding, MINING_DET};
 
-const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash"];
-/// Interpreters that run a program read from standard input when they get none as an argument
-const INTERPRETERS: &[&str] = &["python", "perl", "ruby", "php", "node", "lua"];
 const DOWNLOADERS: &[&str] = &["curl", "wget", "fetch", "aria2c", "axel", "lynx", "http", "https", "lwp-request", "ftp", "tftp",
                                "scp", "sftp", "rsync"];
 /// Tools that make a connection, besides the downloaders and shells (DET-100)
@@ -39,18 +38,11 @@ const ESCAPE_UI: &[&str] = &["vi", "vim", "nvim", "view", "rvim", "nano", "pico"
 const ESCAPE_RUN: &[&str] = &["env", "nice", "timeout", "xargs", "flock", "stdbuf", "setarch", "strace", "ltrace", "watch", "python", "perl",
                               "ruby", "lua", "php", "node", "script", "unshare", "nsenter", "ionice", "taskset", "nohup", "busybox"];
 
-const DISCOVERY: &[&str] = &[
-    // system (T1082), processes and network
-    "uname", "hostname", "hostnamectl", "lsb_release", "lscpu", "lsblk", "lspci", "lsusb", "lsmod", "df", "mount", "free", "uptime",
-    "dmidecode", "systemd-detect-virt", "ps", "pstree", "ss", "netstat", "ip", "ifconfig", "route", "arp", "lsof", "nmcli", "getcap", "sysctl",
-    // accounts (T1087)
-    "id", "whoami", "who", "w", "last", "lastlog", "groups", "getent", "users", "finger",
-];
 const DISCOVERY_WINDOW: f64 = 60.0;
 const DISCOVERY_COMMANDS: usize = 8;
 
 /// Services whose stop blinds the defender: logging, this project, endpoint agents, firewalls and access control.
-const SECURITY_UNITS: &[&str] = &[
+pub(crate) const SECURITY_UNITS: &[&str] = &[
     "rsyslog", "syslog", "syslog-ng", "systemd-journald", "systemd-journal-upload", "systemd-journal-remote", "auditd", "audit-rules",
     "auditbeat", "filebeat", "elastic-agent", "fluentd", "fluent-bit", "td-agent", "vector", "nxlog", "splunk", "splunkd", "splunkforwarder",
     "osqueryd", "wazuh-agent", "wazuh-manager", "ossec", "ossec-hids", "falcon-sensor", "mdatp", "sentinelone", "sentinelagent", "cbagentd",
@@ -76,24 +68,6 @@ fn piped() -> &'static Regex {
 fn dump_path() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?:^|=)/proc/([0-9]+)/(?:task/[0-9]+/)?mem$").unwrap())
-}
-
-/// "vim.basic" -> "vim", "python3.14" -> "python", "nc.openbsd" -> "nc", "ksh93" -> "ksh".
-fn stem(name: &str) -> &str {
-    let s = name.split('.').next().unwrap_or(name);
-    let s = s.trim_end_matches(|c: char| c.is_ascii_digit());
-    if s.is_empty() { name } else { s }
-}
-
-fn base(p: &str) -> &str {
-    p.rsplit('/').next().unwrap_or(p)
-}
-
-/// The name of the program: that of the file the kernel ran; for a program with many names in one file (busybox), the
-/// name it was called by.
-fn program<'a>(exe: &'a str, argv0: &'a str) -> &'a str {
-    let e = stem(base(exe));
-    if matches!(e, "busybox" | "toybox" | "coreutils" | "lvm") && !argv0.is_empty() { stem(base(argv0).trim_start_matches('-')) } else { e }
 }
 
 /// One successful program start, decoded.
@@ -131,53 +105,6 @@ impl Exec {
     fn is_shell(&self) -> bool {
         SHELLS.contains(&self.name.as_str())
     }
-}
-
-/// How an interpreter got its program.
-#[derive(Debug, PartialEq)]
-enum Program<'a> {
-    /// -c, -e, -m: in the arguments
-    Text,
-    File(&'a str),
-    /// from standard input: a pipe or a terminal
-    Stdin,
-}
-
-fn program_of<'a>(name: &str, args: &'a [String]) -> Program<'a> {
-    let shell = SHELLS.contains(&name);
-    let text = match name {
-        _ if shell => "c",
-        "python" => "cm",
-        "perl" | "ruby" | "lua" => "eE",
-        "php" => "r",
-        _ => "ep",
-    };
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "-" {
-            return Program::Stdin;
-        } else if a == "--" {
-            return args.get(i + 1).map_or(Program::Stdin, |f| Program::File(f));
-        } else if let Some(long) = a.strip_prefix("--") {
-            // the options of bash with a value
-            i += if shell && matches!(long, "rcfile" | "init-file") { 2 } else { 1 };
-        } else if a.len() > 1 && (a.starts_with('-') || (shell && a.starts_with('+'))) {
-            let f = &a[1..];
-            if f.contains(|c| text.contains(c)) {
-                return Program::Text;
-            }
-            if shell && f.contains('s') {
-                return Program::Stdin;
-            }
-            i += if shell && (f.ends_with('o') || f.ends_with('O')) { 2 } else { 1 };
-        } else if a == "/dev/stdin" || a == "/proc/self/fd/0" || a == "/dev/fd/0" {
-            return Program::Stdin;
-        } else {
-            return Program::File(a);
-        }
-    }
-    Program::Stdin
 }
 
 /// The command behind sudo, doas and env: `sudo -u x VAR=1 bash` -> [bash].
@@ -293,6 +220,8 @@ pub(crate) struct Execs {
     sudo: Recent<i64, String>,
     seen: Window,
     agent: AgentOwner,
+    /// pid -> what it runs, for events that name a process only (EventIDs 3, 106, 153)
+    ran: Recent<i64, Ran>,
 }
 
 /// Commands of one pipeline start within this many seconds
@@ -306,7 +235,11 @@ impl Execs {
     pub(crate) fn new() -> Execs {
         Execs { pipe_get: Recent::new(1024, PIPE_SECONDS), pipe_run: Recent::new(1024, PIPE_SECONDS),
                 files: Recent::new(1024, 3600.0), sudo: Recent::new(4096, 86400.0), seen: Window::new(DISCOVERY_WINDOW, 1024, 256),
-                agent: AgentOwner::new() }
+                agent: AgentOwner::new(), ran: Recent::new(8192, 86400.0) }
+    }
+
+    pub(crate) fn ran(&self, pid: i64, t: f64) -> Option<&Ran> {
+        self.ran.get(&pid, t).map(|(_, r)| r)
     }
 
     /// A file created in a temporary directory (EventID 11 or 29, module 36): remembered when a download tool wrote it.
@@ -326,6 +259,8 @@ impl Execs {
         let args = x.argv.get(1..).unwrap_or(&[]);
         let line = x.argv.join(" ");
         let name = x.name.as_str();
+        let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
+        self.ran.put(x.pid, t, ran(&x.exe, &x.argv, cwd.as_deref(), id));
 
         if let Some(m) = miner().find(&line) {
             // the search words of a grep are not a miner
@@ -464,36 +399,35 @@ impl Execs {
         None
     }
 
-    fn discovery(&mut self, x: &Exec, args: &[String], t: f64) -> Option<Finding> {
-        let n = x.name.as_str();
-        let has = |a: &str| args.iter().any(|b| b == a);
-        let what = if DISCOVERY.contains(&n) {
-            n.to_string()
-        } else if n == "sudo" && has("-l") {
-            "sudo -l".into()
-        } else if n == "find" && args.iter().any(|a| matches!(a.as_str(), "-perm" | "-writable" | "-user" | "-nouser")) {
-            "find -perm".into()
-        } else if n == "crontab" && has("-l") {
-            "crontab -l".into()
-        } else if matches!(n, "cat" | "head" | "less" | "more" | "tail" | "grep") {
-            const FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/os-release", "/etc/issue", "/etc/hosts", "/etc/crontab", "/etc/fstab",
-                                     "/proc/version", "/proc/cpuinfo", "/etc/sudoers", "/etc/shadow", "/etc/resolv.conf"];
-            args.iter().find(|a| FILES.contains(&a.as_str()))?.to_string()
-        } else {
-            return None;
+    /// DET-118: the technique of a discovery command; DET-111: many different ones in one session.
+    fn discovery(&mut self, x: &Exec, args: &[String], t: f64) -> Vec<Finding> {
+        let mut out = Vec::new();
+        // `which`, `lsb_release`: an installed script is called by its own name
+        let script = match program_of(&x.name, args) {
+            Program::File(f) if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) => installed_script(f).map(|n| (stem(n), f)),
+            _ => None,
         };
+        let (name, args) = match script {
+            Some((n, f)) => (n, &args[args.iter().position(|a| a == f).map_or(0, |i| i + 1)..]),
+            None => (x.name.as_str(), args),
+        };
+        let Some(l) = discovery::label(name, args) else { return out };
+        out.push(Finding::new("DET-118").mitre(l.mitre).with("Discovery", obj(&[("Command", laurel_encode(l.what.as_bytes()).into())])));
+        if l.weak {
+            return out;
+        }
         let key = match x.ses {
             Some(s) => format!("s{}", s),
             None => format!("p{}", x.ppid),
         };
-        self.seen.hit(&key, t, item(what.as_bytes()));
+        self.seen.hit(&key, t, item(l.group.as_bytes()));
         let c = self.seen.count(&key, t);
         if c.distinct >= DISCOVERY_COMMANDS && self.seen.fire(&key, t) {
             let mut b = burst("Discovery", c.distinct, DISCOVERY_WINDOW);
             b.insert("Commands".into(), Value::from(c.hits));
-            return Some(Finding::new("DET-111").with("Burst", b));
+            out.push(Finding::new("DET-111").with("Burst", b));
         }
-        None
+        out
     }
 }
 

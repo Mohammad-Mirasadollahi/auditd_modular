@@ -16,7 +16,8 @@ fn run_as(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, parent: &str, a
 }
 
 fn dets(f: Vec<Finding>) -> Vec<&'static str> {
-    f.iter().map(|x| x.det).collect()
+    // the label of a command (DET-118) has its own tests: discovery.rs
+    f.iter().map(|x| x.det).filter(|d| *d != "DET-118").collect()
 }
 
 /// One command line in a fresh state.
@@ -47,7 +48,7 @@ fn service_shells() {
     let svc = json!({"auid": 4294967295i64, "ses": 4294967295i64, "LABELS": ["app_server"]});
     assert_eq!(dets(run_as(&mut e, 1.0, 5, 4, "/usr/bin/dash", "/usr/bin/java", &["sh", "-c", "id"], svc.clone())), ["DET-100"]);
     assert_eq!(dets(run_as(&mut e, 1.0, 6, 4, "/usr/bin/curl", "/usr/bin/java", &["curl", "http://192.0.2.1/x"], svc.clone())), ["DET-100"]);
-    assert!(run_as(&mut e, 5.0, 7, 4, "/usr/bin/id", "/usr/bin/java", &["id"], svc).is_empty());
+    assert!(dets(run_as(&mut e, 5.0, 7, 4, "/usr/bin/id", "/usr/bin/java", &["id"], svc)).is_empty());
     // a developer's session, a service without the label
     assert!(run_as(&mut e, 9.0, 8, 4, "/usr/bin/dash", "/usr/bin/node", &["sh", "-c", "id"], json!({"auid": 1000, "LABELS": ["app_server"]})).is_empty());
     assert!(run_as(&mut e, 9.0, 9, 4, "/usr/bin/dash", "/usr/bin/x", &["sh", "-c", "id"], json!({"auid": 4294967295i64})).is_empty());
@@ -152,13 +153,35 @@ fn discovery_burst() {
     let cmds: &[&[&str]] = &[&["id"], &["whoami"], &["uname", "-a"], &["hostname"], &["ps", "aux"], &["ss", "-ltn"], &["cat", "/etc/passwd"]];
     for _ in 0..3 {
         for c in cmds {
-            assert!(run(&mut e, 5.0, 5, 4, &format!("/usr/bin/{}", c[0]), "/usr/bin/bash", c).is_empty());
+            let f = run(&mut e, 5.0, 5, 4, &format!("/usr/bin/{}", c[0]), "/usr/bin/bash", c);
+            assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-118"], "{:?}", c);
         }
     }
     let r = run(&mut e, 6.0, 5, 4, "/usr/bin/find", "/usr/bin/bash", &["find", "/", "-perm", "-4000"]);
-    assert_eq!(r[0].det, "DET-111");
-    assert_eq!(r[0].objects[0].1["Count"], 8);
-    assert!(run(&mut e, 7.0, 5, 4, "/usr/bin/w", "/usr/bin/bash", &["w"]).is_empty()); // once a window
+    assert_eq!((r[0].det, r[0].techniques.clone()), ("DET-118", Some(vec!["T1083"])));
+    assert_eq!(r[1].det, "DET-111");
+    assert_eq!(r[1].objects[0].1["Count"], 8);
+    assert!(dets(run(&mut e, 7.0, 5, 4, "/usr/bin/w", "/usr/bin/bash", &["w"])).is_empty()); // once a window
+    // the same question about many files, or many names, is one
+    let mut e = Execs::new();
+    assert!((0..20).all(|i| dets(run(&mut e, 1.0, 5, 4, "/usr/bin/tail", "/usr/bin/bash", &["tail", &format!("/var/log/l{}", i)])).is_empty()));
+    assert!(["auditd", "falco", "ossec", "laurel", "wazuh", "clamav", "osqueryd", "sssd", "fail2ban"].iter()
+        .all(|n| dets(run(&mut e, 1.0, 5, 4, "/usr/bin/grep", "/usr/bin/bash", &["grep", n, "f"])).is_empty()));
+    // commands that scripts use all day do not count
+    let mut e = Execs::new();
+    assert!((0..20).all(|i| dets(run(&mut e, 1.0, 5, 4, "/usr/bin/systemctl", "/usr/bin/bash", &["systemctl", "show", &format!("u{}", i)])).is_empty()));
+}
+
+#[test]
+fn installed_scripts_and_multi_call_programs() {
+    let mut e = Execs::new();
+    let mut what = |exe: &str, argv: &[&str]| run(&mut e, 1.0, 5, 4, exe, "/usr/bin/bash", argv).first().map(|f| f.objects[0].1["Command"].as_str().unwrap().to_string());
+    assert_eq!(what("/usr/bin/python3.14", &["/usr/bin/python3", "-Es", "/usr/bin/lsb_release", "-a"]).as_deref(), Some("lsb_release"));
+    assert_eq!(what("/usr/bin/kmod", &["lsmod"]).as_deref(), Some("lsmod"));
+    assert_eq!(what("/usr/lib/cargo/bin/coreutils", &["uname", "-a"]).as_deref(), Some("uname"));
+    assert!(what("/usr/bin/bash", &["bash", "/root/id"]).is_none() && what("/usr/bin/bash", &["bash", "-c", "id"]).is_none());
+    let r = e.ran(5, 1.0).unwrap();
+    assert_eq!((r.path.as_str(), r.kind, r.cmd.as_str()), ("/usr/bin/bash", "file", "bash -c id"));
 }
 
 #[test]
@@ -167,6 +190,6 @@ fn other_shapes() {
     for v in [json!({}), json!({"SYSCALL": 1}), json!({"SYSCALL": {"success": "no", "exe": "/x"}}), json!({"SYSCALL": {"success": "yes", "exe": 5}}),
               json!({"SYSCALL": {"success": "yes", "exe": "/usr/bin/ssh", "pid": 1, "ppid": 1, "uid": 0}, "EXECVE": {"ARGV": [1, null]}}),
               json!({"SYSCALL": {"success": "yes", "exe": "/usr/bin/systemctl", "pid": 1, "ppid": 1, "uid": 0}, "EXECVE": {"ARGV": ["systemctl"]}})] {
-        assert!(e.event(v.as_object().unwrap(), "x", 0.0).is_empty());
+        assert!(dets(e.event(v.as_object().unwrap(), "x", 0.0)).is_empty());
     }
 }
