@@ -2,7 +2,7 @@
 # Generate 32-persistence-host.rules: persistence and defense-evasion locations that depend on the host
 # (run ON the server as root). auditctl has no ~ and no wildcards, and a watch whose parent directory is missing
 # fails to load, so per-user files and optional components are written out per host. A watch is emitted only if
-# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102 (docs/detection-registry.md); every block below names
+# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126 (docs/detection-registry.md); every block below names
 # the sources it is based on.
 #
 # Usage: sh scripts/gen-host-rules.sh            # print the rules
@@ -49,6 +49,23 @@ creds() { # creds <home>: the credential files of one home directory
   cred "$1/.netrc"
   cred "$1/.pgpass"
   cred "$1/.docker/config.json"
+}
+disc() { # disc <path> <key>: opens of a file, or of what is in a directory, for reading (DET-121, DET-122, DET-124..DET-126); only
+  # what exists. The programs whose work it is are left out by the config file (builtin-discovery-*)
+  f=path; [ -d "$1" ] && f=dir; [ -e "$1" ] || return 0
+  case "$1" in *[!A-Za-z0-9/._@+-]*) echo "# not watched (a character auditctl does not take): $(printf %s "$1" | tr -c 'A-Za-z0-9/._@+-' '?')"; return 0 ;; esac
+  for a in b64 b32; do echo "-a always,exit -F arch=$a -S open,openat,openat2 -F $f=$1 -F perm=r -k $2"; done
+}
+discs() { # discs <home>: browser profiles and shell histories of one home directory
+  for p in "$1"/.mozilla/firefox/*/ "$1"/snap/firefox/common/.mozilla/firefox/*/; do
+    [ -d "$p" ] && for f in places.sqlite logins.json key4.db; do disc "$p$f" tactic_discovery_browser; done
+  done
+  for p in "$1"/.config/google-chrome "$1"/.config/chromium "$1"/.config/BraveSoftware/Brave-Browser "$1"/.config/microsoft-edge \
+           "$1"/snap/chromium/common/chromium; do
+    for q in "$p"/Default "$p"/Profile_*; do [ -d "$q" ] && for f in Bookmarks History Cookies; do disc "$q/$f" tactic_discovery_browser; done; done
+  done
+  for f in .bash_history .zsh_history .python_history .mysql_history .psql_history .local/share/fish/fish_history; do
+    disc "$1/$f" tactic_discovery_history; done
 }
 src() { echo "#   $*"; }  # source line
 
@@ -235,6 +252,27 @@ cred /var/run/secrets/kubernetes.io/serviceaccount/token
 echo "# root (/root)"
 creds /root
 
+echo; echo "# DET-121 sudoers.d read — T1087.001 (sudoers itself: module 41)"
+src https://attack.mitre.org/techniques/T1087/001/
+src "sudoers(5) https://man7.org/linux/man-pages/man5/sudoers.5.html"
+disc /etc/sudoers.d tactic_discovery_sudoers
+echo "# DET-122 Password policy, Red Hat family — T1201"
+src https://attack.mitre.org/techniques/T1201/
+src "authselect(8) https://www.mankier.com/8/authselect (the files that /etc/pam.d/system-auth links to)"
+disc /etc/authselect/system-auth tactic_discovery_policy
+[ -L /etc/pam.d/system-auth ] || disc /etc/pam.d/system-auth tactic_discovery_policy
+echo "# DET-124 Saved Wi-Fi networks — T1016.002"
+src https://attack.mitre.org/techniques/T1016/002/
+src "NetworkManager nm-settings-keyfile(5) https://manpages.debian.org/bookworm/network-manager/nm-settings-keyfile.5.en.html"
+disc /etc/NetworkManager/system-connections tactic_discovery_wifi
+disc /etc/wpa_supplicant tactic_discovery_wifi
+echo "# DET-125 Browser profiles — T1217 ; DET-126 shell histories — T1552.003, T1497.002 (the files of each user: below)"
+src https://attack.mitre.org/techniques/T1217/
+src https://attack.mitre.org/techniques/T1552/003/
+src https://attack.mitre.org/techniques/T1497/002/
+echo "# root (/root)"
+discs /root
+
 echo; echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
 src https://attack.mitre.org/techniques/T1611/
 src "Docker daemon attack surface https://docs.docker.com/engine/security/ ; containerd https://github.com/containerd/containerd/blob/main/docs/ops.md"
@@ -270,6 +308,7 @@ while IFS=: read -r user home; do
   for f in .bash_history .zsh_history .python_history .mysql_history .psql_history .node_repl_history \
            .rediscli_history .lesshst .local/state/lesshst .local/share/fish/fish_history; do hist "$home/$f"; done
   creds "$home"
+  discs "$home"
 done
 echo "# DET-060 root's fish and less histories (module 26 has root's other history files; these directories may not exist)"
 hist /root/.local/share/fish/fish_history

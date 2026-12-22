@@ -101,6 +101,80 @@ eventid = [106]
 "SYSCALL.key" = { is = "tactic_cred_files" }
 "SYSCALL.exe" = { in = ["/usr/bin/kubectl", "/usr/local/bin/kubectl", "/usr/local/bin/helm", "/usr/lib/git-core/git", "/usr/libexec/git-core/git", "/usr/bin/docker"] }
 
+# Files that discovery reads (DET-121 to DET-126; rules of 41-discovery.rules and 32-persistence-host.rules): the programs
+# whose work it is to read them. Every other program that opens one is recorded. Decoys (DET-127) have no exception here.
+# The attributes of these files read (ls -l), as for the credential files above:
+[[exclude]]
+name = "builtin-discovery-attributes"
+eventid = [0]
+[exclude.match]
+"SYSCALL.key" = { begins_with = "tactic_discovery_" }
+
+# sudo at each use; visudo and the package tools
+[[exclude]]
+name = "builtin-discovery-sudoers"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_sudoers" }
+"SYSCALL.exe" = { regex = '^/usr/(bin/(sudo|sudo\.ws|dpkg|rpm)|sbin/visudo(\.ws)?|lib/cargo/bin/(sudo|visudo))$' }
+
+# PAM reads the password stack of each service that has one, at each login
+[[exclude]]
+name = "builtin-discovery-policy"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_policy" }
+"SYSCALL.exe" = { regex = '^/usr/(sbin/(sshd|chpasswd|newusers|cron|crond)|lib(exec)?/openssh/sshd-(session|auth)|bin/(login|su|sudo|sudo\.ws|passwd|chfn|chsh|dpkg|rpm)|lib/cargo/bin/(sudo|su)|lib/systemd/systemd(-executor)?|lib/polkit-1/polkit-agent-helper-1)$' }
+
+# the log service and rotation
+[[exclude]]
+name = "builtin-discovery-log"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_log" }
+"SYSCALL.exe" = { in = ["/usr/sbin/rsyslogd", "/usr/sbin/syslog-ng", "/usr/sbin/logrotate", "/usr/bin/gzip", "/usr/bin/xz"] }
+"SYSCALL.AUID" = { is = "unset" }
+
+[[exclude]]
+name = "builtin-discovery-wifi"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_wifi" }
+"SYSCALL.exe" = { in = ["/usr/sbin/NetworkManager", "/usr/sbin/wpa_supplicant", "/usr/libexec/netplan/generate", "/usr/libexec/netplan/configure"] }
+
+# a browser on its own profile
+[[exclude]]
+name = "builtin-discovery-browser"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_browser" }
+"SYSCALL.exe" = { regex = '^(/usr/lib(64)?/firefox(-esr)?/[a-z-]+|/snap/firefox/[0-9x]+/usr/lib/firefox/[a-z-]+|/opt/google/chrome/chrome|/usr/lib(64)?/chromium(-browser)?/chrom[a-z-]+|/snap/chromium/[0-9x]+/usr/lib/chromium-browser/chrome|/opt/brave\.com/brave/brave|/opt/microsoft/msedge/msedge)$' }
+
+# a shell or client on its own history, and on no other: a Python script that reads .bash_history is recorded
+[[exclude]]
+name = "builtin-discovery-history-shell"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_history" }
+"SYSCALL.exe" = { regex = '^/usr/bin/(bash|zsh|zsh5|fish)$' }
+"PATH.name" = { regex = '(\.bash_history|\.zsh_history|/fish_history)$' }
+
+[[exclude]]
+name = "builtin-discovery-history-python"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_history" }
+"SYSCALL.exe" = { regex = '^/usr/bin/python3?(\.[0-9]+)?$' }
+"PATH.name" = { regex = '\.python_history$' }
+
+[[exclude]]
+name = "builtin-discovery-history-sql"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_discovery_history" }
+"SYSCALL.exe" = { regex = '^/usr/(bin/(mysql|mariadb|psql)|lib/postgresql/[0-9]+/bin/psql)$' }
+"PATH.name" = { regex = '\.(mysql|psql)_history$' }
+
 # The container runtime itself on its socket (DET-102): kubelet, dockerd, containerd and its shims, k3s
 [[exclude]]
 name = "builtin-runtime-socket"
