@@ -6,8 +6,9 @@ Laurel-style rotation (file -> file.1 -> ... -> file.G, the oldest deleted), as 
 The binary runs on a temporary directory, through its own files only: --input, --output, --state and stderr.
 Cases: reader keeps up (restarted each time, and running); reader restarted from a saved position after several
 rotations; files deleted before they were read (loss reported); running reader overtaken by deletion (loss
-reported). The binary runs as nobody, so the loss alert goes to stderr only: without CAP_AUDIT_WRITE no USER
-record (EventID 143) reaches this host's audit trail.
+reported); a quiet log that is written to, rotated, deleted and made again while the reader waits, which costs no
+wakeups, and a stop meanwhile; a reader killed right after its first start. The binary runs as nobody, so the loss
+alert goes to stderr only: without CAP_AUDIT_WRITE no USER record (EventID 143) reaches this host's audit trail.
 
 Run as root: python3 tests/enrich/follower.py [--bin PATH]   (default: rust/target/release, else the installed one)
 """
@@ -71,8 +72,9 @@ class Reader:
             os.chown(self.state, NOBODY, NOBODY)
         self.err += subprocess.run(self.args(True), capture_output=True, text=True, timeout=30).stderr
 
-    def start(self):
-        self.once()
+    def start(self, first=False):
+        if not first:
+            self.once()
         self.p = subprocess.Popen(self.args(False), stderr=subprocess.PIPE, text=True)
         end = time.time() + 10  # running: it holds the input file open
         while time.time() < end and not self.holds(self.L.path):
@@ -199,10 +201,66 @@ def deleted_while_open(d):
           R.lost() == ["behind"] and len(got) == len(set(got)) and got[-1] == L.n, f"{got} lost={R.lost()}")
 
 
+def quiet(d):
+    L = Laurel(d, 4)
+    R = Reader(d, L)
+    L.write(1)
+    R.start()
+    late = []
+
+    def seen(what):
+        t = time.time()
+        L.write(3)
+        R.wait_for(L.n)
+        late.append((what, round(time.time() - t, 2)))
+
+    def wakeups():
+        with open(f"/proc/{R.p.pid}/status") as f:
+            return next(int(ln.split()[1]) for ln in f if ln.startswith("voluntary_ctxt_switches"))
+    time.sleep(1)
+    n = wakeups()
+    time.sleep(2)
+    n = wakeups() - n
+    seen("a write")
+    time.sleep(1)
+    os.unlink(L.path)
+    time.sleep(1)
+    seen("a deletion")
+    time.sleep(1)
+    os.replace(L.path, L.path + ".1")  # Laurel makes the new file at its next write, not at the rename
+    time.sleep(1)
+    seen("a rotation")
+    time.sleep(1)
+    t = time.time()
+    R.stop()
+    late.append(("a stop", round(time.time() - t, 2)))
+    check("a quiet log is waited for: every line once, soon after its write",
+          R.got() == list(range(1, L.n + 1)) and all(x < 1 for _, x in late), f"{R.got()} {late} lost={R.lost()}")
+    check("waiting costs no wakeups", n <= 1, f"{n} in 2 s")
+
+
+def killed(d):
+    L = Laurel(d, 4)
+    R = Reader(d, L)
+    L.write(5)  # logged before the first start: learned, not copied
+    R.start(first=True)
+    time.sleep(1)
+    L.write(5)
+    R.wait_for(L.n)
+    R.p.kill()
+    R.p.communicate()
+    L.write(5)
+    R.start(first=True)
+    R.wait_for(L.n)
+    R.stop()
+    got = R.got()
+    check("killed right after the first start: the lines of the meantime are read", set(got) == set(range(6, L.n + 1)), f"{got}")
+
+
 if os.geteuid() != 0:
     sys.exit("run as root (the binary is run as nobody)")
 print("binary:", os.path.realpath(BIN))
-for c in (keeps_up, keeps_up_running, restart, deleted, deleted_while_open):
+for c in (keeps_up, keeps_up_running, restart, deleted, deleted_while_open, quiet, killed):
     run(c)
 print("RESULT:", "OK" if not fails else f"{fails} FAIL")
 sys.exit(1 if fails else 0)

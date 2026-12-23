@@ -194,6 +194,10 @@ fn main() {
         }
         state.save(&mut en.cache, at, src.in_ram(), stop);
     };
+    if first_run && !a.once {
+        // a crash in the next 30 s would make the next start a first one again, which skips the events of the meantime
+        save(&mut en, &mut out, &src, false);
+    }
     let mut line_out = Vec::with_capacity(1 << 16);
     // config: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
     let mut tstat = [0u64; 4];
