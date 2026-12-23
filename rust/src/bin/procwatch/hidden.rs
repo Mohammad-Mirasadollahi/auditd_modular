@@ -10,13 +10,18 @@ use std::collections::HashSet;
 use crate::hostwatch::{listed, who};
 use crate::output::emit;
 
-/// A whole pass over the pids takes this many looks (two seconds each: 15 minutes)
+/// A pass over the pids up to the last one that the kernel gave takes this many looks (two seconds each: 15 minutes). It gives them in
+/// order, so what started since boot, or since it began again at the bottom, is among these.
 const LOOKS: i32 = 450;
+/// ... and one over those above it: older processes, or a pid that someone chose (clone3(2), set_tid) (2 hours)
+const LOOKS_ABOVE: i32 = 3600;
 /// More "hidden" pids than this in one look: /proc does not show other users' processes (hidepid), not a rootkit
 const TOO_MANY: usize = 20;
 
 pub(crate) struct Hidden {
+    /// where the next look begins: up to the last pid given, and above it
     next: i32,
+    above: i32,
     max: i32,
     seen: HashSet<i32>,
     off: bool,
@@ -60,19 +65,38 @@ fn pid_max() -> i32 {
     std::fs::read_to_string("/proc/sys/kernel/pid_max").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(4_194_304)
 }
 
+/// The last pid that the kernel gave: the last field of /proc/loadavg (proc_loadavg(5)).
+fn last_pid(loadavg: &str) -> Option<i32> {
+    loadavg.split_ascii_whitespace().last()?.parse().ok()
+}
+
+/// The next part of the pids from `first` to `last`, of so many; moves `next`, and says whether this was the last part.
+fn part(next: &mut i32, first: i32, last: i32, looks: i32) -> (std::ops::Range<i32>, bool) {
+    if first > last {
+        return (0..0, true);
+    }
+    let from = if (first..=last).contains(next) { *next } else { first };
+    let end = from.saturating_add((last - first) / looks + 1).min(last.saturating_add(1));
+    *next = end;
+    (from..end, end > last)
+}
+
 impl Hidden {
     pub(crate) fn new() -> Hidden {
-        Hidden { next: 1, max: pid_max(), seen: HashSet::new(), off: false }
+        Hidden { next: 1, above: 1, max: pid_max(), seen: HashSet::new(), off: false }
     }
 
     pub(crate) fn look(&mut self, list: &HashSet<i32>) -> Vec<String> {
         if self.off {
             return Vec::new();
         }
-        let end = self.next.saturating_add(self.max / LOOKS + 1).min(self.max.saturating_add(1));
-        let c = confirm(candidates(self.next..end, list));
-        self.next = if end > self.max { 1 } else { end };
-        if self.next == 1 {
+        let last = std::fs::read_to_string("/proc/loadavg").ok().and_then(|s| last_pid(&s)).unwrap_or(self.max).clamp(1, self.max);
+        let (low, done) = part(&mut self.next, 1, last, LOOKS);
+        let (high, _) = part(&mut self.above, last + 1, self.max, LOOKS_ABOVE);
+        let mut c = candidates(low, list);
+        c.extend(candidates(high, list));
+        let c = confirm(c);
+        if done {
             self.max = pid_max();
             self.seen.retain(|p| alive(*p));
         }
@@ -96,6 +120,27 @@ pub(crate) fn scan_once() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pid_has_its_turn() {
+        assert_eq!((last_pid("0.05 0.34 1.10 1/354 555346\n"), last_pid("")), (Some(555346), None));
+        let pass = |first: i32, last: i32, looks: i32| {
+            let (mut next, mut all, mut n) = (1, Vec::new(), 0);
+            loop {
+                let (r, done) = part(&mut next, first, last, looks);
+                all.extend(r);
+                n += 1;
+                if done { break }
+            }
+            assert!(all.iter().copied().eq(first..=last) && n <= looks, "{} looks", n);
+            // and again from the start
+            part(&mut next, first, last, looks).0.start
+        };
+        assert_eq!((pass(1, 100_000, 450), pass(100_001, 4_194_304, 3600), pass(1, 1, 450)), (1, 100_001, 1));
+        // the kernel went on in the meantime: what is not looked at yet keeps its turn
+        let mut next = 500;
+        assert_eq!((part(&mut next, 1, 900, 450).0, next, part(&mut next, 901, 900, 450)), (500..502, 502, (0..0, true)));
+    }
 
     #[test]
     fn a_process_missing_from_the_list() {

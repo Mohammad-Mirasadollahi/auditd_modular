@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
+use auditd_modular::process::small;
 use auditd_modular::program::ran;
 use crate::hostwatch::{exe_path, who};
 use crate::stdio::{connections, Conn};
@@ -43,7 +44,7 @@ pub(crate) struct Busy {
 
 /// (start time, ticks of processor time) of a process.
 fn times(pid: i32) -> Option<(u64, u64)> {
-    let s = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    let s = String::from_utf8_lossy(&small(&format!("/proc/{}/stat", pid))?).into_owned();
     let f: Vec<&str> = s[s.rfind(')')? + 1..].split_ascii_whitespace().collect();
     Some((f.get(19)?.parse().ok()?, f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
 }

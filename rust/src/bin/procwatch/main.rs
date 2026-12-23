@@ -20,7 +20,8 @@
 //! with its parent's (info=parent).
 //!
 //! Inbound connections (DET-082, EventID 3): a second thread asks the kernel's socket diagnostics (NETLINK_SOCK_DIAG,
-//! linux/sock_diag.h, linux/inet_diag.h) for every TCP socket in state LISTEN or ESTABLISHED once a second. An
+//! linux/sock_diag.h, linux/inet_diag.h) for every TCP socket in state LISTEN or ESTABLISHED, at most once a second and only when the
+//! kernel has accepted a connection since the last time (PassiveOpens). An
 //! ESTABLISHED socket whose local port is a listening port and that was not there at the previous look is an
 //! accepted connection. One USER record each:
 //!   auditd-modular-connwatch ACCEPT proto=tcp laddr=.. lport=.. raddr=.. rport=.. uid=.. inode=.. pid=.. comm=.. exe=..
@@ -63,7 +64,7 @@ use auditd_modular::{install_signals, stop_signal};
 use crate::connector::{connector, i32at, signame, u32at};
 use crate::connwatch::conn_watch;
 use crate::exewatch::exe_watch;
-use crate::hostwatch::host_watch;
+use crate::hostwatch::{changed, host_watch};
 use crate::output::{emit, enc, enc_cap};
 use crate::proc_info::{read_proc, scan};
 
@@ -111,6 +112,7 @@ fn main() {
         // (the receive timeout), not only when another one follows
         if stale && last_scan.elapsed().as_secs_f64() >= 1.0 {
             table = scan();
+            changed(None);
             last_scan = Instant::now();
             stale = false;
         }
@@ -147,6 +149,7 @@ fn main() {
                 let what = u32at(d, ev);
                 if what == PROC_EVENT_EXEC && ev + 24 <= d.len() {
                     let tgid = i32at(d, ev + 20);
+                    changed(Some(tgid));
                     if let Some(mut info) = read_proc(tgid) {
                         info.src = "exec";
                         table.insert(tgid, info);
@@ -158,6 +161,7 @@ fn main() {
                     let ptgid = i32at(d, ev + 36);
                     if pid == tgid {
                         // the main thread: the process
+                        changed(Some(tgid));
                         let info = table.remove(&tgid);
                         let sig = code & 0x7f;
                         if sig != 0 {

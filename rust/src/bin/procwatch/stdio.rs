@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
+use auditd_modular::process::small;
 use auditd_modular::program::{program_of, Program};
 use crate::hostwatch::who;
 
@@ -42,7 +43,7 @@ pub(crate) struct Conn {
 }
 
 pub(crate) fn read_process(pid: i32) -> Option<Proc> {
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    let stat = String::from_utf8_lossy(&small(&format!("/proc/{}/stat", pid))?).into_owned();
     // comm is in parentheses and may hold any character: the fields start after the last one
     let f: Vec<&str> = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().collect();
     let fd = |n: usize| std::fs::read_link(format!("/proc/{}/fd/{}", pid, n)).ok()
@@ -84,8 +85,22 @@ fn find_conn(table: &str, proto: &'static str, ino: &str) -> Option<Conn> {
     })
 }
 
-/// The TCP or UDP connection behind a socket inode, in the process's own network namespace (None: a Unix socket).
-fn connection(pid: i32, ino: &str) -> Option<Conn> {
+/// Whether a socket can have a row in the tables of /proc/PID/net: the kernel names the protocol of a socket in the extended attribute
+/// system.sockprotoname (net/socket.c https://github.com/torvalds/linux/blob/master/net/socket.c, lsof asks the same). For a Unix
+/// socket the kernel would otherwise walk its whole connection table four times. No answer: it can.
+fn of_a_network(pid: i32, fd: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(format!("/proc/{}/fd/{}", pid, fd)) else { return true };
+    let mut name = [0u8; 64];
+    let n = unsafe { libc::getxattr(path.as_ptr(), c"system.sockprotoname".as_ptr(), name.as_mut_ptr() as *mut libc::c_void, name.len()) };
+    let name = &name[..n.clamp(0, 64) as usize];
+    !name.starts_with(b"UNIX") && !name.starts_with(b"NETLINK")
+}
+
+/// The TCP or UDP connection behind descriptor `fd` with this socket inode, in the process's own network namespace (None: a Unix socket).
+fn connection(pid: i32, fd: usize, ino: &str) -> Option<Conn> {
+    if !of_a_network(pid, &fd.to_string()) {
+        return None;
+    }
     [("tcp", "tcp"), ("tcp6", "tcp"), ("udp", "udp"), ("udp6", "udp")].iter().find_map(|(f, proto)| {
         find_conn(&std::fs::read_to_string(format!("/proc/{}/net/{}", pid, f)).ok()?, proto, ino)
     })
@@ -94,7 +109,10 @@ fn connection(pid: i32, ino: &str) -> Option<Conn> {
 /// The connections and listening sockets of a process.
 pub(crate) fn connections(pid: i32) -> Vec<Conn> {
     let Ok(d) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else { return Vec::new() };
-    let mine: HashSet<String> = d.flatten().take(1024).filter_map(|e| inode(std::fs::read_link(e.path()).ok()?.to_str()?, "socket").map(String::from)).collect();
+    let mine: HashSet<String> = d.flatten().take(1024).filter_map(|e| {
+        let ino = inode(std::fs::read_link(e.path()).ok()?.to_str()?, "socket").map(String::from)?;
+        of_a_network(pid, e.file_name().to_str()?).then_some(ino)
+    }).collect();
     if mine.is_empty() {
         return Vec::new();
     }
@@ -136,6 +154,8 @@ pub(crate) struct Shells {
 const ASK_AGAIN: u32 = 15;
 /// Looks at a new program that is no shell before it is only looked at every ASK_AGAIN
 const YOUNG: u32 = 3;
+/// The same for an interpreter that has run for a minute
+const OLD_STEP: u32 = 3;
 /// How long one look may search all descriptors of the host
 const BUDGET: Duration = Duration::from_millis(100);
 /// Installed programs that hand a connection to the program they start, or give a shell on it, as their work
@@ -199,20 +219,25 @@ impl Shells {
         let mut now = HashSet::new();
         let mut other = HashMap::new();
         let mut out = Vec::new();
-        // programs that are no shell: when they are new, then once in a while
+        // programs that are no shell: when they are new, then once in a while; an interpreter every six seconds from its second minute on
         self.rest.retain(|p, r| exes.get(p) == Some(&r.0));
         let mut pids: Vec<i32> = Vec::new();
+        let mut later: HashSet<i32> = HashSet::new();
         for p in names.keys() {
-            if is(p, SHELLS) || is(p, INTERPRETERS) {
+            if is(p, SHELLS) {
                 pids.push(*p);
                 continue;
             }
+            let (young, step) = if is(p, INTERPRETERS) { (30, OLD_STEP) } else { (YOUNG, ASK_AGAIN) };
             let r = self.rest.entry(*p).or_insert_with(|| (exe(p).clone(), 0));
             r.1 += 1;
-            if r.1 <= YOUNG || (r.1 + *p as u32) % ASK_AGAIN == 0 {
+            if r.1 <= young || (r.1 + *p as u32) % step == 0 {
                 pids.push(*p);
+            } else {
+                later.insert(*p);
             }
         }
+        other.extend(self.other.iter().filter(|o| later.contains(&o.0.0)).map(|(k, o)| (*k, (o.0.clone(), o.1.saturating_sub(1)))));
         pids.sort_unstable();
         // shells whose input has another end: (pid, end)
         let mut ends: Vec<(i32, End)> = Vec::new();
@@ -241,7 +266,7 @@ impl Shells {
                 continue;
             }
             let direct = p.fds.iter().enumerate().filter_map(|(i, l)| Some((i, inode(l, "socket")?)))
-                .find_map(|(i, ino)| connection(pid, ino).filter(|c| !c.listening && !c.peer.ends_with(":0")).map(|c| (i, c)));
+                .find_map(|(i, ino)| connection(pid, i, ino).filter(|c| !c.listening && !c.peer.ends_with(":0")).map(|c| (i, c)));
             if let Some((i, c)) = direct {
                 // an installed server that init, inetd or sshd gave its connection
                 if !known && packages.has(exe(&pid)) == Some(true)
@@ -328,6 +353,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sockets_of_a_network() {
+        use std::os::fd::AsRawFd;
+        let me = std::process::id() as i32;
+        let (u, _v) = std::os::unix::net::UnixStream::pair().unwrap();
+        let t = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let d = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let is = |fd: i32| of_a_network(me, &fd.to_string());
+        assert!(!is(u.as_raw_fd()) && is(t.as_raw_fd()) && is(d.as_raw_fd()) && is(9999));
+        assert!(connections(me).iter().any(|c| c.listening && c.local == t.local_addr().unwrap().to_string()));
+    }
+
+    #[test]
     fn tables() {
         assert_eq!(address("0100007F:1F90").as_deref(), Some("127.0.0.1:8080"));
         assert_eq!(address("0000000000000000FFFF00000100007F:0016").as_deref(), Some("127.0.0.1:22"));
@@ -351,7 +388,7 @@ mod tests {
         let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
         use std::os::fd::AsRawFd;
         let link = std::fs::read_link(format!("/proc/self/fd/{}", c.as_raw_fd())).unwrap();
-        let got = connection(me, inode(link.to_str().unwrap(), "socket").unwrap()).unwrap();
+        let got = connection(me, c.as_raw_fd() as usize, inode(link.to_str().unwrap(), "socket").unwrap()).unwrap();
         assert_eq!((got.peer, got.listening), (l.local_addr().unwrap().to_string(), false));
     }
 }

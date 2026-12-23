@@ -12,6 +12,7 @@
 //! One thread. A shell that lives less than two seconds, or a value changed and set back within two seconds, is missed.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
 use auditd_modular::package::Packages;
@@ -66,28 +67,83 @@ fn program(exe: &str) -> String {
 #[derive(Default)]
 struct Names {
     identity: Identity,
-    /// (link text, inode) of a file outside the system directories -> the original's name
-    copies: HashMap<(String, u64), Option<&'static str>>,
+    /// (link text, inode, its change time) of a file outside the system directories -> the original's name
+    copies: HashMap<(String, u64, (i64, i64)), Option<&'static str>>,
 }
 
 impl Names {
     fn of(&mut self, exes: &HashMap<i32, String>) -> HashMap<i32, String> {
         use std::os::unix::fs::MetadataExt;
-        let mut used = HashSet::new();
-        let r = exes.iter().map(|(pid, e)| {
+        if self.copies.len() >= 4096 {
+            self.copies.clear();
+        }
+        exes.iter().map(|(pid, e)| {
             if ["/usr/bin/", "/usr/sbin/", "/usr/lib"].iter().any(|d| e.starts_with(d)) && !e.ends_with(" (deleted)") {
                 return (*pid, program(e));
             }
             // through /proc, so also a deleted file and one in another mount namespace
             let link = format!("/proc/{}/exe", pid);
-            let k = (e.clone(), std::fs::metadata(&link).map_or(0, |m| m.ino()));
+            let k = std::fs::metadata(&link).map_or((e.clone(), 0, (0, 0)), |m| (e.clone(), m.ino(), (m.ctime(), m.ctime_nsec())));
             let identity = &mut self.identity;
-            let n = *self.copies.entry(k.clone()).or_insert_with(|| identity.look(&link));
-            used.insert(k);
+            let n = *self.copies.entry(k).or_insert_with(|| identity.look(&link));
             (*pid, n.map_or_else(|| program(e), String::from))
-        }).collect();
-        self.copies.retain(|k, _| used.contains(k));
-        r
+        }).collect()
+    }
+}
+
+/// Processes that ran another program or ended since the last look, as the process events tell (main.rs).
+#[derive(Default)]
+pub(crate) struct Changed {
+    pids: HashSet<i32>,
+    /// events were lost
+    all: bool,
+}
+
+pub(crate) static CHANGED: Mutex<Option<Changed>> = Mutex::new(None);
+
+pub(crate) fn changed(pid: Option<i32>) {
+    let mut c = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    let c = c.get_or_insert_with(Changed::default);
+    match pid {
+        Some(p) if c.pids.len() < 65536 => { c.pids.insert(p); }
+        _ => (c.all, c.pids) = (true, HashSet::new()),
+    }
+}
+
+/// Everything is read again after this long: a program file is deleted, a link has another text
+const REREAD: Duration = Duration::from_secs(30);
+
+/// The program and its name of each process, read when it is new or runs another one.
+#[derive(Default)]
+struct Programs {
+    exes: HashMap<i32, String>,
+    names: HashMap<i32, String>,
+    /// threads of the kernel
+    none: HashSet<i32>,
+    read: Option<Instant>,
+}
+
+impl Programs {
+    fn update(&mut self, pids: &HashSet<i32>, changed: Changed, of: &mut Names) {
+        if changed.all || self.read.map_or(true, |t| t.elapsed() >= REREAD) {
+            *self = Programs { read: Some(Instant::now()), ..Default::default() };
+        }
+        let keep = |p: &i32| pids.contains(p) && !changed.pids.contains(p);
+        self.exes.retain(|p, _| keep(p));
+        self.names.retain(|p, _| keep(p));
+        self.none.retain(keep);
+        let mut new = HashMap::new();
+        for p in pids {
+            if self.exes.contains_key(p) || self.none.contains(p) {
+                continue;
+            }
+            match exe_path(*p) {
+                Some(e) => { new.insert(*p, e); }
+                None => { self.none.insert(*p); }
+            }
+        }
+        self.names.extend(of.of(&new));
+        self.exes.extend(new);
     }
 }
 
@@ -97,6 +153,7 @@ pub(crate) fn host_watch() {
     let mut hidden = Hidden::new();
     let mut mem = MemOpen::new();
     let mut names_of = Names::default();
+    let mut programs = Programs::default();
     let mut packages = Packages::new();
     let mut busy = Busy::new(busy::LONG);
     let mut dropped = 0usize;
@@ -104,14 +161,16 @@ pub(crate) fn host_watch() {
     let mut tick = 0u64;
     while stop_signal() == 0 {
         let start = Instant::now();
+        // first what changed, then the list: a program that starts in between is read now and once more at the next look
+        let changed = CHANGED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
         let pids = listed();
-        let exes: HashMap<i32, String> = pids.iter().filter_map(|p| Some((*p, exe_path(*p)?))).collect();
-        let names = names_of.of(&exes);
-        let mut out = shells.look(&names, &exes, &mut packages, stdio::read_process);
+        programs.update(&pids, changed, &mut names_of);
+        let (names, exes) = (&programs.names, &programs.exes);
+        let mut out = shells.look(names, exes, &mut packages, stdio::read_process);
         out.extend(busy.look(&pids, &mut packages));
         out.extend(helpers.look(tick % 5 == 0, &pids));
         out.extend(hidden.look(&pids));
-        mem.update(&names);
+        mem.update(names);
         dropped += out.len().saturating_sub(MAX_PER_LOOK);
         out.iter().take(MAX_PER_LOOK).for_each(|t| report(t));
         if dropped > 0 && last_alert.map_or(true, |t| t.elapsed().as_secs_f64() >= 10.0) {
@@ -124,5 +183,33 @@ pub(crate) fn host_watch() {
         while start.elapsed() < EVERY && stop_signal() == 0 {
             mem.wait((EVERY.saturating_sub(start.elapsed())).min(Duration::from_millis(200)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_is_read_when_it_changes() {
+        let me = std::process::id() as i32;
+        let (mut p, mut n) = (Programs::default(), Names::default());
+        let pids: HashSet<i32> = [me, 2].into_iter().collect();
+        p.update(&pids, Changed::default(), &mut n);
+        let exe = p.exes[&me].clone();
+        assert!(exe.starts_with('/') && p.names.contains_key(&me) && !p.exes.contains_key(&2));
+        // not read again, until the kernel tells that it runs another program, or events were lost
+        let forget = |p: &mut Programs| p.exes.insert(me, "old".into());
+        forget(&mut p);
+        p.update(&pids, Changed::default(), &mut n);
+        assert_eq!(p.exes[&me], "old");
+        p.update(&pids, Changed { pids: [me].into_iter().collect(), all: false }, &mut n);
+        assert_eq!(p.exes[&me], exe);
+        forget(&mut p);
+        p.update(&pids, Changed { pids: HashSet::new(), all: true }, &mut n);
+        assert_eq!(p.exes[&me], exe);
+        // one that ended
+        p.update(&HashSet::new(), Changed::default(), &mut n);
+        assert!(p.exes.is_empty() && p.names.is_empty());
     }
 }
