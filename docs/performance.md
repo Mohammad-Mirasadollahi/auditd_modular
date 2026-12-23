@@ -290,6 +290,7 @@ Each knob is per host (`deploy.sh`), so one busy server can be raised without ch
 | :--- | :--- | :--- | :--- |
 | Remove noise | `measure.sh` top keys/programs → Laurel `filter-labels`, labels, rule tuning (operations.md §4) | fewer events is the only lever that scales without limit | tuning time; never drop detection coverage |
 | Faster enricher | default since this change (splices the command line into the original line; only exec events are parsed) | enricher CPU at 3 000 events/s: ≈ 17% → 4–6% of a core; 2.5× less CPU offline, byte-for-byte same fields (0 differences in 179 641 events) | — |
+| Enricher decodes only what is read | default since 2026-12-23 | its processor time per event: 34.6 → 18.2 µs on average ([per event](#processor-time-of-the-enricher-per-event)) | — |
 | One copy on disk (default) | `deploy.sh --all` (raw log off, Laurel's log in RAM) | disk writes 6.2 → 2.1 kB per event, auditd CPU −29% (soak, [Challenge suite](#challenge-suite)); raw log off alone: capacity 6 000 and 6 000 events/s (raw log on: 6 000 and 4 000) | no `ausearch`/`aureport`; no second copy on the host (design.md, Log storage) |
 | `--no-enrich` | `deploy.sh --no-enrich --apply` | removes the third copy of every event and the enricher's CPU | no `PPID.ARGV`; the SIEM reads Laurel's log |
 | `--backlog N` | `deploy.sh --backlog 65536 --apply` | absorbs longer bursts (32 768 ≈ 16 s at 2 000 events/s above capacity; 65 536 ≈ 33 s) | kernel memory while the queue is full; does not raise sustained capacity |
@@ -491,6 +492,9 @@ first 18 bytes of each such file (docs/event-ids.md, step 1b). Lab, 2026-12-16 (
 | the same events with the path moved out of the drop directories (no file read) | 0.22-0.24 s |
 | extra cost per event in a drop directory | ≈ 20 µs (a full parse and one `open`/`fstat`/`pread`) |
 
+Since 2026-12-23 these events are not parsed as a whole, and files created together are read for one wake-up of the thread
+that reads them: 66 µs an event instead of 113 ([per event](#processor-time-of-the-enricher-per-event)).
+
 A host that builds software or unpacks archives in `/tmp` creates many more files: measure with
 `auditd-modular-capacity --top` and exclude the builder (`[[exclude]]` on `SYSCALL.exe`, EventID 11) or narrow
 the module.
@@ -518,10 +522,40 @@ spread over 15 minutes; all at once (`--hidden-scan`) it takes 4 s.
 - An interpreter that has run for a minute is looked at every 6 s, not every 2 s. With 3 000 idle Python processes: 15 % before, 7.8 % after.
 - The end of a thread that is not the main one stays in the kernel (a socket filter).
 
+## Processor time of the enricher per event
+Lab, 2026-12-23 (2 vCPU, kernel 7.0): `auditd-modular-enrich --once` with the shipped config file, user and system time per
+line in microseconds, best of 4, before and after the changes of that day. The first row is five log files as Laurel wrote them
+(57 614 lines), the others 30 000 to 34 000 lines of one kind (3 000 with 8 kB).
+
+| Events | Before | After |
+| :--- | ---: | ---: |
+| all | 34.6 | 18.2 |
+| program start | 75.5 | 37.5 |
+| program start with a command line of 8 kB: 100 arguments | 289 | 176 |
+| the same, one argument | 198 | 104 |
+| file created in a temporary directory and read | 113 | 66 |
+| the same, already gone | 108 | 59 |
+| directory created there | 87.6 | 16.4 |
+| file renamed | 55.5 | 26.6 |
+| connection to another host | 50.2 | 43.8 |
+| connection to 127.0.0.1, dropped by the config file | 38.9 | 16.3 |
+| fork | 21.6 | 10.9 |
+| process end | 8.7 | 6.3 |
+| file deleted | 8.7 | 6.5 |
+
+The same on the live log, 100 times a second, all events of each and without what the enricher uses anyway: a file created, written
+and deleted 129 before and 57 after, a short program run 78 and 36, a connection to 127.0.0.1 73 and 33.
+
+Before, an event of any kind but the last two was decoded as a whole or nearly so, 60 to 100 fields, and written anew when it was
+a connection or a created file. Now only the fields that the detections and the rules of the config file read are decoded
+(`rust/src/pick.rs`), and created files keep Laurel's line. A connection to the host itself that is dropped gets no finished
+event, files that were created together are read for one wake-up of the reading thread (0.35 waits an event instead of 1.5), and
+the fields of a line are found without regular expressions. Connections that are written are still decoded as a whole.
+
 ## Correlated detections in the enricher
 Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two runs each): 1.17 s of CPU before (1.4.1), 1.64 s
-with the detections (1.5.0), about 30 and 41 microseconds a line. Program starts, connections, DNS queries, renames and
-created files are parsed once more; deletes are counted on the raw line.
+with the detections (1.5.0), about 30 and 41 microseconds a line. Connections and DNS queries are parsed for them; of program
+starts, renames and created files only the fields that they read are decoded (since 2026-12-23); deletes are counted on the raw line.
 
 ## Discovery watcher (EventIDs 153, 154)
 Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of one core), 7 MB of memory, most of it the hashes of

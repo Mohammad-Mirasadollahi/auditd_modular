@@ -216,14 +216,17 @@ parent's event ID, pid, comm and exe only ([laurel(8) v0.8.2](https://github.com
 `[enrich] pid`, `ppid-verbose`, `spawned-by`). `auditd-modular-enrich` (`rust/src/bin/enrich/`, service of the same name, user `_laurel`)
 follows Laurel's log and fills it in:
 
-0. Fast path: only exec events are parsed as JSON. For other events the parent's event ID is found with a pattern
-   and the cached `,"ARGV":[...],"ARGV_STR":"..."` fragment is inserted into the original line, so the other bytes
-   are unchanged. Lines of an unexpected shape take the full parse (`--slow` forces it; same fields, verified on
-   179 641 lab events): `ID` not first, a line that does not end with `}` (text after the object, or a line cut
-   short), a second `"ID":` (a cut line followed by the next one, or `ID` twice), an `EVENT` key already there, a
-   `SYSCALL` record twice in one line (the full parse keeps the last), and any line that is not valid JSON as a whole.
+0. Fast path: the parent's event ID is found in the line and the cached `,"ARGV":[...],"ARGV_STR":"..."` fragment is
+   inserted into the original line, so the other bytes are unchanged. Of program starts and of created and renamed files
+   only the fields that the detections read are decoded (`rust/src/pick.rs`); rarer events that a detection reads (DNS
+   queries, logins, records of the watchers) are parsed for it. Events that get more fields than that (connections, module
+   loads, shell history and others) and lines of an unexpected shape take the full parse, the reference path (`--slow`
+   forces it; same fields, verified on 179 641 lab events): `ID` not first, a line that does not end with `}` (text after
+   the object, or a line cut short), a second `"ID":` (a cut line followed by the next one, or `ID` twice), an `EVENT`
+   key already there, a `SYSCALL` record twice in one line (the full parse keeps the last), and any line that is not valid
+   JSON as a whole.
    The last check is a plain scan (`clearly_valid_json`: structure, strings, numbers, UTF-8, no control character, at
-   most 128 levels), not a tree: a full parse of every line costs 25-35% more CPU, the scan about 10-15% of the
+   most 127 levels), not a tree: a full parse of every line costs 25-35% more CPU, the scan about 10-15% of the
    enricher's own run (about 2 microseconds a line, lab 2026-12-15). It says "valid" only when it is sure; anything
    doubtful (a lone surrogate escape, a control character) takes the full parse, which decides. A line that is not
    valid JSON is written as it is, as on the reference path. Laurel writes none of these (0 of 55 530 lab lines).
@@ -246,7 +249,7 @@ follows Laurel's log and fills it in:
    so it looks the same as one from an exec event ([config.md](config.md#6-how-values-are-written-in-the-event)).
 4. Otherwise no `ARGV` is added.
 
-Ordering is kept and nothing is dropped except by the config file (after enrichment, [config.md](config.md)); lines
+Ordering is kept and nothing is dropped except by the config file ([config.md](config.md#2-where-it-runs)); lines
 that are not JSON are copied unchanged. The read position is saved every
 30 s, so a crash can repeat up to 30 s of events but does not skip any, unless Laurel rotated its log more than once
 while the service was stopped. Laurel's heartbeat passes through, so the telemetry watchdog (DET-032) also notices a

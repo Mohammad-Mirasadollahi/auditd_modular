@@ -60,11 +60,15 @@ kernel rules ──▶ auditd ──▶ Laurel (filter-keys, filter-labels, filt
 ```
 
 The enricher applies the file to each event **after** enriching it, just before writing it
-(rust/src/bin/enrich/main.rs, output loop):
+(rust/src/bin/enrich/line.rs):
 
 - It sees the final event, so every field the operator sees in the log or the SIEM can be used, with one meaning.
 - The command-line cache is filled before the decision (`cache.put` runs while the event is enriched), so dropping an
   event does not change what later events say about their parents.
+- Connections to 127.0.0.1 and ::1 (EventIDs 3 and 125), nearly all of the connections that the shipped rules drop, are
+  decided before their command lines are added, so that no event is made to be thrown away
+  (rust/src/bin/enrich/enricher/connection.rs). The decision is the same, and so is what the event leaves behind: when a
+  rule before the one that drops it reads a field that is not known at that point, the event takes the ordinary way.
 - Lines that are not events (no `ID` at the start) or that are not valid JSON are written unchanged today; they are
   never filtered.
 - The read position advances over dropped events like over written ones; after a restart the same lines get the same
@@ -351,10 +355,12 @@ event than the fast path (derived from the two runs).
 - **Parsed events cost no parse.** On the parse path the matcher reads the event the enricher already holds.
 - **EventID first.** On the fast path the EventID comes with the cached `EVENT` fragment; events whose EventID no rule
   names cost one table lookup.
-- **Decode only what the rules read.** A fast-path candidate is not parsed whole: only the top-level records its
-  rules name (plus `SYSCALL`, for the protected key). When those are `EVENT` and `SYSCALL`, the two objects are read
-  where they are (right after `ID`) and the rest of the line, often a long command line, is not read at all. A full
-  parse happens only to mark an event in test mode.
+- **Decode only what the rules read.** A fast-path candidate is not parsed whole: only the fields that the rules of its
+  EventID name are decoded (plus `SYSCALL.key`, for the protected key, and with `keep_first_per_process` the two IDs that
+  it compares); the rest of the line, often a long command line, is passed over. A full parse happens only to mark an
+  event in test mode.
+- **Drop loopback connections early.** A connection to 127.0.0.1 or ::1 is decided on a few fields of Laurel's event
+  ([section 2](#2-where-it-runs)): when it is dropped, its command lines are looked up, but no event is built from them.
 - **Literal pre-check.** On the fast path, for `is`, `in`, `begins_with`, `ends_with`, `contains` with values of
   printable ASCII without `"` and `\`, the value must occur in the raw line; if one such value is absent, the rule
   cannot match and the line is not parsed. Laurel writes no `\uXXXX` escapes for such characters (lab: none in the
@@ -367,7 +373,8 @@ Result (lab, same 46 021 events, user CPU, median of 3): without a file, with an
 nothing, the output is byte-identical to the version before (tests/config/check.py, step 1). With 19 typical rules
 (`is`, `in`, `regex`, `cidr`, numbers, two conditions per rule) on the EventIDs of most events: 1.29 s → 1.41 s, about
 2.6 µs per event on average; with the same rules on an EventID no event has: 1.36 s (≈ 0.2 µs per event, the
-lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding only `EVENT` and `SYSCALL`: 40 µs).
+lookup). The 4 936 fast-path candidates cost about 14 µs each (before decoding only `EVENT` and `SYSCALL`: 40 µs). Since
+2026-12-23 only the fields that the rules read are decoded: with the shipped rules a fork costs the enricher 11 µs in all, not 22.
 
 ## 13. Security
 
@@ -485,7 +492,7 @@ say so. Command lines cached before the update keep their old form until they le
 | :--- | :--- |
 | 1. Command lines from /proc in Laurel's form (section 17) | rust/src/encoding.rs (`laurel_encode`, `laurel_decode`), rust/src/bin/enrich/procfs.rs (`read_proc`) |
 | 2. Loading, validation, matching, warnings, counters, `--explain` | rust/src/config/ (new dependency `toml`, pinned in rust/Cargo.lock; CIDR with `std::net`) and its unit tests |
-| 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich/main.rs and filter.rs, rust/src/signals.rs (`install_reload_signal`) |
+| 3. Decision in the output loop, pre-checks, test mode, hourly counters, `SIGHUP` reload | rust/src/bin/enrich/line.rs, main.rs and filter.rs, rust/src/signals.rs (`install_reload_signal`) |
 | 4. `--config-check`, `--config-dry-run`, `--explain [--rule]`; example file | rust/src/bin/enrich/modes.rs, auditd/config.example.toml |
 | 5. Unit `ExecReload`, `deploy.sh --config`, integrity check hashes the file, rollback keeps it | auditd/systemd/auditd-modular-enrich.service, scripts/deploy.sh, scripts/integrity.sh, scripts/rollback.sh |
 | 6. Watch on `/etc/auditd-modular/` (DET-007) | rules.d/20-execution-evasion.rules, docs/detection-registry.md |

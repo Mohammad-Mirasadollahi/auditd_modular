@@ -411,7 +411,8 @@ the same address looks the same. The process, its command line and its user come
 directory, so a path through a symlink counts too) is looked at once more by the enricher. It takes the last `PATH`
 item that is not a parent directory, decodes Laurel's `%xx` encoding of the name (`+`, `%`, bytes that are not UTF-8),
 joins a relative name with `CWD.cwd`, opens the file without following a symlink and without blocking on a FIFO,
-checks that it is the file of the event (the `inode` and `dev` of the `PATH` item) and reads the first 18 bytes. An
+checks that it is the file of the event (the `inode` and `dev` of the `PATH` item) and reads the first 18 bytes; an item
+whose `mode` is that of a directory, a FIFO or another file that is not a regular one is not opened. An
 ELF program or shared object (`7f 45 4c 46`, `e_type` `ET_EXEC` or `ET_DYN`: not the object files a compiler writes,
 not core dumps) or a file starting with `#!` makes the event EventID 29 with DET-083 and `EVENT.File` = `{"Path": ...,
 "Type": "ELF"}` or `"script"` (`Path` encoded as Laurel writes names). Everything else stays 11: a file that cannot be
@@ -427,8 +428,9 @@ open is 29, test #72). That wait is to a point in time (event time + 1 s), not a
 behind while files are being created empty. The read runs in a thread of its own: when it takes more than 200
 ms (a FUSE or network file system that does not answer) the event stays 11, the enricher writes `WARN
 executable_check_stalled` (EventID 143) and skips the check until that read returns (`INFO executable_check_resumed`
-with the number of files not checked). The read may update the file's access time (relatime). The check is in the
-reference path only: the fast path sends such lines there. `--classify` does not read files, so it answers 11.
+with the number of files not checked). The files of events that arrive together are read one after the other for one
+wake-up of that thread, up to 64 files ahead; an answer counts for 100 ms, later the file is read again at its event's
+turn. The read may update the file's access time (relatime). `--classify` does not read files, so it answers 11.
 
 **Step 3.** Anything else → 0.
 
