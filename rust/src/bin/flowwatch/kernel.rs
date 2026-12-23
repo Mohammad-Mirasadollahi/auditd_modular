@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
-use auditd_modular::tracefs::Tracefs;
+use auditd_modular::tracefs::{Births, Tracefs};
 
 pub(crate) const GROUP: &str = "auditd_modular_flowwatch";
 const INSTANCE: &str = "auditd-modular-flowwatch";
@@ -45,7 +45,6 @@ const PROBES: &[(&str, &str, bool)] = &[
     ("ping6", "p:{} ping_v6_sendmsg name=+0($arg2):x64 fam=+0(+0($arg2)):u16 hi=+8(+0($arg2)):x64 lo=+16(+0($arg2)):x64 dp=+2(+0($arg2)):x16 proto=sk->sk_protocol:u16 n=$arg3:u64", false),
     ("raw6", "p:{} rawv6_sendmsg name=+0($arg2):x64 fam=+0(+0($arg2)):u16 hi=+8(+0($arg2)):x64 lo=+16(+0($arg2)):x64 dp=+2(+0($arg2)):x16 proto=sk->sk_protocol:u16 n=$arg3:u64", false),
     // a thread or child and who made it: tells the process of a thread that is gone
-    ("task", "t:{} task_newtask pid=task->pid:s32 flags=clone_flags:x64", false),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -396,6 +395,7 @@ pub(crate) struct Kernel {
     pub(crate) lost: u64,
     pub(crate) pipe: i32,
     pub(crate) missing: Vec<&'static str>,
+    pub(crate) births: Option<Births>,
 }
 
 impl Kernel {
@@ -420,14 +420,15 @@ impl Kernel {
                 on.push(i);
             }
             t.wake_at_once();
-            if !missing.contains(&"task") {
-                t.enable_one("task")?;
+            let births = t.births().ok();
+            if births.is_none() {
+                missing.push("task");
             }
             let _ = t.enable_system("sched/sched_process_exec");
-            Ok((t.pipe()?, missing, on))
+            Ok((t.pipe()?, missing, on, births))
         })();
         match r {
-            Ok((pipe, missing, on)) => Ok(Kernel { t, sums: Sums { before, ..Sums::default() }, on, dropped: HashMap::new(), still: HashMap::new(), cleared: HashMap::new(), lost: 0, pipe, missing }),
+            Ok((pipe, missing, on, births)) => Ok(Kernel { t, sums: Sums { before, ..Sums::default() }, on, dropped: HashMap::new(), still: HashMap::new(), cleared: HashMap::new(), lost: 0, pipe, missing, births }),
             Err(e) => {
                 t.close();
                 Err(e)

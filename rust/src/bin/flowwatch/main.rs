@@ -193,6 +193,9 @@ fn main() {
     emit(&format!("INFO started: source={} min_bytes={} large={} new={} {}", if matches!(source, Source::Trace(_)) { "kernel" } else { "socket-table" }, min, large, new,
                   w.senders.learning_until(t).map_or("learned".into(), |u| format!("learning_until={}", u))));
 
+    if let Source::Trace(k) = &mut source {
+        k.births.take().into_iter().for_each(|b| w.procs.listen(b));
+    }
     let mut buf = vec![0u8; 262144];
     // the end of the last read that had no newline yet
     let mut rest: Vec<u8> = Vec::new();
@@ -220,6 +223,7 @@ fn main() {
             }
         }
         next = Instant::now() + LOOK;
+        w.procs.tick();
         let mut out = w.flows.due(Instant::now(), min, &ran, false);
         let sample = match &mut source {
             Source::Trace(k) => k.sample(),
