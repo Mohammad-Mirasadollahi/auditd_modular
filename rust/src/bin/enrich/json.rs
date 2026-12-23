@@ -133,9 +133,9 @@ pub(crate) fn hex_arg(v: Option<&Value>) -> Option<i128> {
     Some(if neg { -n } else { n })
 }
 
-/// A line that is valid JSON beyond doubt (RFC 8259: structure, strings, numbers, UTF-8, at most 128 levels, as
+/// A line that is valid JSON beyond doubt (RFC 8259: structure, strings, numbers, UTF-8, at most 127 levels, as
 /// serde_json allows). Anything doubtful is "not": the caller then takes the full parse, which decides. So it may say
-/// no to a valid line (a lone surrogate escape, more than 128 levels), never yes to an invalid one. It is a plain scan
+/// no to a valid line (a lone surrogate escape, more than 127 levels), never yes to an invalid one. It is a plain scan
 /// without a tree (a full serde parse of every line cost 25-35% of the run, this one a few percent).
 pub(crate) fn clearly_valid_json(b: &[u8]) -> bool {
     #[derive(PartialEq, Clone, Copy)]
@@ -154,7 +154,7 @@ pub(crate) fn clearly_valid_json(b: &[u8]) -> bool {
     }
     let n = b.len();
     let mut i = 0;
-    let mut stack = [0u8; 128];
+    let mut stack = [0u8; 127];
     let mut d = 0usize;
     let mut st = S::Val;
     loop {
@@ -168,7 +168,7 @@ pub(crate) fn clearly_valid_json(b: &[u8]) -> bool {
         match st {
             S::Val | S::ValOrEnd => match c {
                 b'{' | b'[' => {
-                    if d >= 128 {
+                    if d >= stack.len() {
                         return false;
                     }
                     stack[d] = c;
@@ -414,8 +414,12 @@ mod tests {
             assert!(!ok(bad), "{:?}", bad);
         }
         assert!(!clearly_valid_json(b"\"\xff\"")); // not UTF-8
-        assert!(!ok(&"[".repeat(129)) && !ok(&format!("{}{}", "[".repeat(129), "]".repeat(129))));
-        assert!(ok(&format!("{}{}", "[".repeat(128), "]".repeat(128))));
+        // as deep as serde_json reads, and no deeper
+        for (n, yes) in [(127, true), (128, false), (129, false)] {
+            let l = format!("{}{}", "[".repeat(n), "]".repeat(n));
+            assert_eq!((ok(&l), serde_json::from_str::<serde_json::Value>(&l).is_ok()), (yes, yes), "{}", n);
+            assert!(!ok(&l[..n]));
+        }
         // differential: mutations of real-shaped lines; a "yes" must be a "yes" of serde_json too
         let mut seeds: Vec<Vec<u8>> = corpus().into_iter().filter(|l| l.len() > 20 && l.len() < 5000).collect();
         seeds.push(br#"{"a":[1,2,{"b":"c\"d"}],"e":-1.5E+3,"f":null}"#.to_vec());
