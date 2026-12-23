@@ -238,6 +238,26 @@ fn protected() {
     assert_eq!(t.decide(1, &e), Decision::Protected(0));
 }
 
+/// A connection is dropped before its command lines are there: only by a rule that `decide` comes to with what is known.
+#[test]
+fn dropped_early() {
+    let rule = |name: &str, more: &str, cond: &str| format!("[[exclude]]\nname = \"{}\"\neventid = [3]\n{}\n[exclude.match]\n{}\n", name, more, cond);
+    let t = parse(&["version = 1\n".to_string(), rule("marks", "mode = \"test\"", r#""SYSCALL.UID" = { is = "root" }"#),
+                    rule("first-kept", "keep_first_per_process = true", r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#),
+                    rule("late", "", r#""EVENT.Process.CommandLine" = { contains = "x" }"#), rule("after", "", r#""SYSCALL.UID" = { is = "root" }"#)].concat(), &known()).unwrap();
+    let early = |e: &str| t.drops(3, &ev(e), |p| p[0] != "EVENT" || p[1] == "Network");
+    let e = r#"{"ID":"1.0:2","EVENT":{"EventID":3,"Network":{"DestinationIp":"192.0.2.7"}},"SYSCALL":{"UID":"root","PID":{"EVENT_ID":"1.0:1"},"key":"k"}}"#;
+    // a rule in test mode does not stop it
+    assert_eq!((early(e), t.decide(3, &ev(e))), (Some(1), Decision::Drop(1)));
+    // the first event of its process, another address: the next rule reads what is not there yet
+    for other in [e.replace("1.0:1", "1.0:2"), e.replace("192.0.2.7", "192.0.3.7")] {
+        assert_eq!((early(&other), t.decide(3, &ev(&other))), (None, Decision::Drop(3)));
+    }
+    let tamper = e.replace("\"k\"", "\"tactic_evasion_tamper\"");
+    assert_eq!((early(&tamper), t.decide(3, &ev(&tamper))), (None, Decision::Protected(0)));
+    assert_eq!(t.drops(125, &ev(e), |_| true), None);
+}
+
 #[test]
 fn errors() {
     assert!(err("version = 2").contains("version = 2"));

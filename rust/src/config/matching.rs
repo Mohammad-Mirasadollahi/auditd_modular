@@ -157,6 +157,24 @@ impl Config {
         first_test.map_or(Decision::Keep, Decision::Mark)
     }
 
+    /// The rule that drops an event of which only the fields that `known` accepts are there yet: what `decide` will say. None:
+    /// it is not dropped, or a rule that is asked before reads another field.
+    pub fn drops(&self, eid: i64, ev: &Map<String, Value>, known: impl Fn(&[String]) -> bool) -> Option<usize> {
+        if PROTECTED_EVENTIDS.contains(&eid) || tamper(ev) {
+            return None;
+        }
+        for &i in self.by_eid.get(&eid)? {
+            let r = &self.rules[i];
+            if !r.conds.iter().all(|c| known(&c.path)) {
+                return None;
+            }
+            if r.mode == Mode::Drop && r.matches(ev) && !(r.keep_first && first_of_process(ev)) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     pub fn count(&mut self, d: &Decision) {
         if let Decision::Drop(i) | Decision::Mark(i) = d {
             self.counts[*i] += 1;

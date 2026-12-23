@@ -21,9 +21,10 @@ fn slow_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
 }
 
 fn fast_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
-    match en.enrich_line(ln, &[]) {
+    match en.enrich_line(ln, &[], None) {
         Res::New(v) => v,
         Res::Slow => slow_line(en, ln),
+        Res::Drop(_) => panic!("dropped without a config"),
     }
 }
 
@@ -154,7 +155,7 @@ fn created_files_stay_on_the_fast_path() {
     ];
     let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
     for (ln, eid, kind) in &lines {
-        let Res::New(a) = fast.enrich_line(ln.as_bytes(), &[]) else { panic!("not on the fast path: {}", ln) };
+        let Res::New(a) = fast.enrich_line(ln.as_bytes(), &[], None) else { panic!("not on the fast path: {}", ln) };
         assert_eq!(String::from_utf8_lossy(&a), String::from_utf8_lossy(&slow_line(&mut slow, ln.as_bytes())));
         let v: Value = serde_json::from_slice(&a).unwrap();
         assert_eq!((v["EVENT"]["EventID"].as_i64(), v["EVENT"]["File"]["Type"].as_str().unwrap_or("")), (Some(*eid), *kind), "{}", ln);
@@ -165,17 +166,17 @@ fn created_files_stay_on_the_fast_path() {
     let (mut one, mut all, mut at) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0), 0);
     for (ln, _, _) in &lines {
         at += ln.len() + 1;
-        let (Res::New(a), Res::New(b)) = (one.enrich_line(ln.as_bytes(), &[]), all.enrich_line(ln.as_bytes(), &text.as_bytes()[at..])) else { panic!() };
+        let (Res::New(a), Res::New(b)) = (one.enrich_line(ln.as_bytes(), &[], None), all.enrich_line(ln.as_bytes(), &text.as_bytes()[at..], None)) else { panic!() };
         assert_eq!(a, b);
     }
     // with a record that such an event does not have the reference path decides
     for record in ["\"EXECVE\":{\"ARGV\":[\"a\"]}", "\"KERN_MODULE\":{\"name\":\"x\"}"] {
         let ln = lines[0].0.replace("\"PROCTITLE\":", &format!("{},\"PROCTITLE\":", record));
-        assert!(matches!(fast.enrich_line(ln.as_bytes(), &[]), Res::Slow), "{}", ln);
+        assert!(matches!(fast.enrich_line(ln.as_bytes(), &[], None), Res::Slow), "{}", ln);
     }
     // a first start learns the command lines of old events and opens no file
     fast.learning = true;
-    let Res::New(a) = fast.enrich_line(lines[0].0.as_bytes(), &[]) else { panic!() };
+    let Res::New(a) = fast.enrich_line(lines[0].0.as_bytes(), &[], None) else { panic!() };
     assert!(memfind(&a, b"\"EventID\":11,").is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }

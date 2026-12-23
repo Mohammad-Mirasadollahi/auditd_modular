@@ -153,11 +153,12 @@ impl NetScan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{picked, CONNECT_FIELDS};
     use serde_json::json;
 
     fn conn(n: &mut NetScan, t: f64, pid: i64, ppid: i64, ip: &str, port: i64) -> Vec<Finding> {
-        n.event(json!({"SYSCALL": {"pid": pid, "ppid": ppid, "uid": 0, "exe": "/tmp/x", "comm": "x"},
-                       "EVENT": {"EventID": 3, "Network": {"Direction": "outbound", "DestinationIp": ip, "DestinationPort": port}}}).as_object().unwrap(), t)
+        n.event(&picked(&json!({"SYSCALL": {"pid": pid, "ppid": ppid, "uid": 0, "exe": "/tmp/x", "comm": "x"},
+                                "EVENT": {"EventID": 3, "Network": {"Direction": "outbound", "DestinationIp": ip, "DestinationPort": port}}}), CONNECT_FIELDS), t)
     }
     fn kinds(f: &[Finding]) -> Vec<String> {
         f.iter().map(|x| x.objects[0].1.get("Type").or(x.objects[0].1.get("Service")).unwrap().as_str().unwrap().to_string()).collect()

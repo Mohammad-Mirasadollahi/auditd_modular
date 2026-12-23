@@ -84,6 +84,8 @@ pub(crate) const EXEC_FIELDS: &[&str] = &[
     "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
 ];
 pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
+/// The same for a connection (EventID 3): of one that a rule drops no others are decoded (connection.rs).
+pub(crate) const CONNECT_FIELDS: &[&str] = &["ID", "EVENT.Network", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.comm", "SYSCALL.exe", "SYSCALL.PID.ARGV"];
 
 /// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
 pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
@@ -532,11 +534,11 @@ mod tests {
     #[test]
     fn stratum_ports() {
         let e = |ip: &str, port: i64, d: &str| json!({"EVENT": {"Network": {"Direction": d, "DestinationIp": ip, "DestinationPort": port}}});
-        let s = |v: Value| stratum(v.as_object().unwrap()).is_some();
+        let s = |v: Value| stratum(&picked(&v, CONNECT_FIELDS)).is_some();
         assert!(s(e("192.0.2.1", 3333, "outbound")) && s(e("2001:db8::1", 14444, "outbound")));
         assert!(!s(e("127.0.0.1", 3333, "outbound")) && !s(e("::ffff:127.0.0.1", 3333, "outbound")) && !s(e("192.0.2.1", 443, "outbound")));
         assert!(!s(e("192.0.2.1", 3333, "listen")) && !s(json!({})));
-        let h = |v: Value| ssh_port(v.as_object().unwrap()).map(|f| f.objects[0].1["Destination"].clone());
+        let h = |v: Value| ssh_port(&picked(&v, CONNECT_FIELDS)).map(|f| f.objects[0].1["Destination"].clone());
         assert_eq!(h(e("192.0.2.1", 22, "outbound")), Some(json!("192.0.2.1")));
         assert!(h(e("127.0.0.1", 22, "outbound")).is_none() && h(e("192.0.2.1", 2222, "outbound")).is_none());
     }

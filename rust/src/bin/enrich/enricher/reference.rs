@@ -159,52 +159,7 @@ impl Enricher {
                 self.cache.put(&eid, argv, "exec");
             }
         }
-        let recent = is_recent(event_time(&eid), now_s(), self.proc_max_age);
-        let sc = ev.get("SYSCALL").unwrap().as_object().unwrap();
-        let empty = Map::new();
-        let sb = sc.get("SPAWNED_BY").and_then(|v| v.as_object()).unwrap_or(&empty);
-        let pp = sc.get("PPID");
-        let same = pp.and_then(|p| p.as_object()).map_or(false, |p| not_none(p.get("EVENT_ID")) && py_eq(p.get("EVENT_ID"), sb.get("EVENT_ID")));
-        let fields: [(&str, Option<Value>, Option<Value>); 3] = [
-            // PPID first: when SPAWNED_BY is the same process, its pid and comm guard the /proc read
-            ("PPID", if same { sb.get("pid").cloned() } else { sc.get("ppid").cloned() },
-             if same { sb.get("comm").cloned() } else { None }),
-            ("SPAWNED_BY", sb.get("pid").cloned(), sb.get("comm").cloned()),
-            ("PID", sc.get("pid").cloned(), sc.get("comm").cloned()),
-        ];
-        let mut updates: Vec<(&str, Map<String, Value>)> = Vec::new();
-        for (field, pid, comm) in fields {
-            let o = match sc.get(field).and_then(|v| v.as_object()) {
-                Some(o) if !o.contains_key("ARGV") => o,
-                _ => continue,
-            };
-            let rf = if let Some(e) = o.get("EVENT_ID") {
-                match e {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                }
-            } else if o.contains_key("START_TIME") && not_none(pid.as_ref()) {
-                // started before Laurel: no event to point to
-                format!("start:{}:{}", py_str(&o["START_TIME"]), py_str(pid.as_ref().unwrap()))
-            } else {
-                continue;
-            };
-            if field == "SPAWNED_BY" && same {
-                continue; // already in PPID.ARGV
-            }
-            if field == "PID" && is_exec {
-                continue; // an exec event's own command line is EXECVE.ARGV
-            }
-            let pid_i = pid.as_ref().filter(|v| !v.is_null()).and_then(py_int);
-            // a pid that int() refuses: no /proc read, like a TypeError/ValueError in the Python version
-            let hit = self.lookup(&rf, &Lazy::Val(pid_i), &Lazy::Val(comm_check(comm.as_ref())), recent);
-            self.stat(&format!("{}_{}", if hit { "hit" } else { "miss" }, field));
-            if hit {
-                if let Some(f) = self.cache.fields(&rf) {
-                    updates.push((field, f));
-                }
-            }
-        }
+        let updates = self.command_lines(&eid, ev["SYSCALL"].as_object().unwrap(), is_exec, true);
         let scm = ev.get_mut("SYSCALL").unwrap().as_object_mut().unwrap();
         for (field, f) in updates {
             if let Some(o) = scm.get_mut(field).and_then(|v| v.as_object_mut()) {
@@ -244,6 +199,57 @@ impl Enricher {
             }
         }
         true
+    }
+
+    /// The command lines that belong into SYSCALL.PPID, SPAWNED_BY and PID of an event; `add`: false when the event is not
+    /// written, the cache and the statistics change all the same.
+    pub(super) fn command_lines(&mut self, eid: &str, sc: &Map<String, Value>, is_exec: bool, add: bool) -> Vec<(&'static str, Map<String, Value>)> {
+        let recent = is_recent(event_time(eid), now_s(), self.proc_max_age);
+        let empty = Map::new();
+        let sb = sc.get("SPAWNED_BY").and_then(|v| v.as_object()).unwrap_or(&empty);
+        let pp = sc.get("PPID");
+        let same = pp.and_then(|p| p.as_object()).map_or(false, |p| not_none(p.get("EVENT_ID")) && py_eq(p.get("EVENT_ID"), sb.get("EVENT_ID")));
+        let fields: [(&'static str, Option<Value>, Option<Value>); 3] = [
+            // PPID first: when SPAWNED_BY is the same process, its pid and comm guard the /proc read
+            ("PPID", if same { sb.get("pid").cloned() } else { sc.get("ppid").cloned() },
+             if same { sb.get("comm").cloned() } else { None }),
+            ("SPAWNED_BY", sb.get("pid").cloned(), sb.get("comm").cloned()),
+            ("PID", sc.get("pid").cloned(), sc.get("comm").cloned()),
+        ];
+        let mut updates = Vec::new();
+        for (field, pid, comm) in fields {
+            let o = match sc.get(field).and_then(|v| v.as_object()) {
+                Some(o) if !o.contains_key("ARGV") => o,
+                _ => continue,
+            };
+            let rf = if let Some(e) = o.get("EVENT_ID") {
+                match e {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }
+            } else if o.contains_key("START_TIME") && not_none(pid.as_ref()) {
+                // started before Laurel: no event to point to
+                format!("start:{}:{}", py_str(&o["START_TIME"]), py_str(pid.as_ref().unwrap()))
+            } else {
+                continue;
+            };
+            if field == "SPAWNED_BY" && same {
+                continue; // already in PPID.ARGV
+            }
+            if field == "PID" && is_exec {
+                continue; // an exec event's own command line is EXECVE.ARGV
+            }
+            let pid_i = pid.as_ref().filter(|v| !v.is_null()).and_then(py_int);
+            // a pid that int() refuses: no /proc read, like a TypeError/ValueError in the Python version
+            let hit = self.lookup(&rf, &Lazy::Val(pid_i), &Lazy::Val(comm_check(comm.as_ref())), recent);
+            self.stat(&format!("{}_{}", if hit { "hit" } else { "miss" }, field));
+            if hit && add {
+                if let Some(f) = self.cache.fields(&rf) {
+                    updates.push((field, f));
+                }
+            }
+        }
+        updates
     }
 }
 
@@ -295,7 +301,8 @@ fn process_fields(ev: &Map<String, Value>, sc: &Map<String, Value>) -> Map<Strin
     p
 }
 
-fn network_fields(ev: &Map<String, Value>, sc: &Map<String, Value>, eid: i64) -> Map<String, Value> {
+/// EVENT.Network
+pub(super) fn network_fields(ev: &Map<String, Value>, sc: &Map<String, Value>, eid: i64) -> Map<String, Value> {
     let (direction, side) = if eid == 3 { ("outbound", "Destination") } else { ("listen", "Local") };
     let mut n = Map::new();
     n.insert("Direction".into(), Value::from(direction));

@@ -1,5 +1,5 @@
 use super::*;
-use super::super::{picked, EXEC_FIELDS, FILE_FIELDS};
+use super::super::{picked, CONNECT_FIELDS, EXEC_FIELDS, FILE_FIELDS};
 use serde_json::json;
 
 fn run(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, parent: &str, argv: &[&str]) -> Vec<Finding> {
@@ -109,7 +109,7 @@ fn downloaded_file() {
 /// An outbound connection.
 fn conn(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, port: i64) -> Vec<&'static str> {
     let ev = json!({"SYSCALL": {"pid": pid, "ppid": ppid, "exe": exe}, "EVENT": {"Network": {"Direction": "outbound", "DestinationIp": "192.0.2.1", "DestinationPort": port}}});
-    e.connected(ev.as_object().unwrap(), &format!("{}:7", t), t).iter().map(|f| f.det).collect()
+    e.connected(&picked(&ev, CONNECT_FIELDS), &format!("{}:7", t), t).iter().map(|f| f.det).collect()
 }
 
 #[test]

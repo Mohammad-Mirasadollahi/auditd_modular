@@ -1,6 +1,7 @@
 //! The enricher: its state and the lookup of a command line, shared by the two paths:
-//! fast.rs (the raw line, see main.rs) and reference.rs (the parsed event).
+//! fast.rs (the raw line, see main.rs) and reference.rs (the parsed event), and by connection.rs (connections that are dropped).
 
+mod connection;
 mod fast;
 mod reference;
 #[cfg(test)]
@@ -8,10 +9,11 @@ mod tests;
 
 use std::collections::BTreeMap;
 use serde_json::{Map, Value};
+use auditd_modular::config::Config;
+use auditd_modular::pick::Pick;
 use crate::argv_cache::ArgvCache;
 use crate::detect::{self, Detector};
 use crate::fastmap::FastMap;
-use auditd_modular::pick::Pick;
 use crate::file_drop::{DropReader, TARGET_FIELDS};
 use crate::json::memfind;
 use crate::procfs::{CommCheck, read_proc};
@@ -19,6 +21,8 @@ use crate::tables::{load_tables, Tables};
 use fast::{Fast, Re};
 
 pub(crate) enum Res {
+    /// a rule of the config file (its index) drops the line
+    Drop(usize),
     New(Vec<u8>),
     Slow,
 }
@@ -36,6 +40,8 @@ pub(crate) struct Enricher {
     /// What the fast path reads of a program start, and of a created or renamed file
     start: Pick,
     created: Pick,
+    /// ... and of a connection that a rule may drop (connection.rs)
+    connection: Pick,
     /// Detections over several events (detect/)
     det: Detector,
     /// set by the reference path for a line the enricher itself drops (a 32-bit socketcall that is none of the cases)
@@ -89,6 +95,7 @@ impl Enricher {
             drop: DropReader::new(),
             start: Pick::new(&[detect::EXEC_FIELDS, &["PROCTITLE.ARGV"]].concat()),
             created: Pick::new(&[TARGET_FIELDS, detect::FILE_FIELDS, &["SYSCALL.SYSCALL", "SYSCALL.ARGV"]].concat()),
+            connection: connection::wanted(),
             det: Detector::new(),
             drop_line: false,
             learning: false,
@@ -96,9 +103,11 @@ impl Enricher {
     }
 
     /// Fast path on the raw line (fast.rs), then the detections over several events. Slow: the line goes to enrich().
-    /// `next`: the lines that were read together with this one.
-    pub(crate) fn enrich_line(&mut self, ln: &[u8], next: &[u8]) -> Res {
-        let Some(Fast { line: v, eid, ev }) = self.fast(ln, next) else { return Res::Slow };
+    /// `next`: the lines that were read together with this one; `config`: its rules decide on some lines early.
+    pub(crate) fn enrich_line(&mut self, ln: &[u8], next: &[u8], config: Option<&Config>) -> Res {
+        let Some(Fast { line: v, eid, ev }) = self.fast(ln, next) else {
+            return config.and_then(|t| self.dropped_connection(ln, t)).map_or(Res::Slow, Res::Drop);
+        };
         if self.learning {
             return Res::New(v);
         }

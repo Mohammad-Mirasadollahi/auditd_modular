@@ -44,6 +44,15 @@ impl Pick {
         }
     }
 
+    /// Is the field with this name read?
+    pub fn has(&self, path: &[String]) -> bool {
+        match (self, path.split_first()) {
+            (Pick::All, _) => true,
+            (Pick::Of(l), Some((k, rest))) => l.iter().any(|x| x.0 == *k && x.1.has(rest)),
+            _ => false,
+        }
+    }
+
     fn of(&self, key: &[u8]) -> Option<&Pick> {
         match self {
             Pick::All => Some(self),
@@ -214,6 +223,8 @@ mod tests {
         assert_eq!(Pick::new(&["a.b", "a.c", "d"]), Pick::Of(vec![("a".into(), Pick::Of(vec![all("b"), all("c")])), all("d")]));
         assert_eq!(Pick::new(&["a.b.0.c", "a.b.d"]), Pick::Of(vec![("a".into(), Pick::Of(vec![all("b")]))]));
         assert_eq!(Pick::new(&["a.b", "a"]), Pick::new(&["a", "a.b"]));
+        let has = |n: &str| Pick::new(&["a.b", "c"]).has(&n.split('.').map(String::from).collect::<Vec<_>>());
+        assert_eq!(["a", "a.b", "a.b.0.x", "a.c", "b", "c", "c.d"].map(has), [false, true, true, false, false, true, true]);
     }
 
     #[test]

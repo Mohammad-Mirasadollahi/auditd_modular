@@ -15,7 +15,8 @@ pub(crate) fn finish(en: &mut Enricher, config: Option<&mut Config>, ln: &[u8], 
                      out: &mut Vec<u8>) -> bool {
     out.clear();
     let mut decision = Decision::Keep;
-    match if slow { Res::Slow } else { en.enrich_line(ln, next) } {
+    match if slow { Res::Slow } else { en.enrich_line(ln, next, config.as_deref()) } {
+        Res::Drop(i) => decision = Decision::Drop(i),
         Res::New(v) => {
             if let Some(t) = &config {
                 // EventID from the fragment, then the literal pre-check, then a parse
@@ -133,14 +134,16 @@ mod tests {
     /// event leaves behind is the same (command lines, statistics, what the detections remember).
     #[test]
     fn both_paths_end_alike() {
-        // a rule that reads what only the finished event has; the others are then never decided early
-        let late = "[[exclude]]\nname = \"late\"\neventid = [3]\n[exclude.match]\n\"EVENT.Process.CommandLine\" = { contains = \"none\" }\n";
-        for (rules, cache) in [(RULES.to_string(), 1000), (RULES.to_string(), 3), (RULES.replace("version = 1", "version = 1\nmode = \"test\""), 1000),
-                               (format!("{}{}", RULES, late), 1000)] {
+        // a rule that reads what only the finished event has: the ones after it are not asked before that
+        let late = "[[exclude]]\nname = \"late\"\neventid = [3, 125]\n[exclude.match]\n\"EVENT.Process.CommandLine\" = { contains = \"none\" }\n";
+        let top = |t: &str| RULES.replace("version = 1", &format!("version = 1\n{}", t));
+        for (rules, cache, early) in [(top(""), 1000, true), (top(""), 3, true), (top("mode = \"test\""), 1000, false), (format!("{}{}", RULES, late), 1000, true),
+                                      (top(late), 1000, false)] {
             let new = || (Enricher::new(cache, 64, 0.0), config::parse(&rules, &known_eventids()).unwrap(), [0u64; 4]);
             let (mut a, mut b) = (new(), new());
-            let (mut dropped, mut run) = (0, 0);
+            let (mut dropped, mut before, mut run) = (0, 0, 0);
             for ln in corpus() {
+                let slow = a.0.stats.get("slow").copied();
                 let (mut x, mut y) = (b"old".to_vec(), Vec::new());
                 let kept = finish(&mut a.0, Some(&mut a.1), &ln, &[], false, &mut a.2, &mut x);
                 assert_eq!(kept, finish(&mut b.0, Some(&mut b.1), &ln, &[], true, &mut b.2, &mut y), "{}", String::from_utf8_lossy(&ln));
@@ -148,6 +151,7 @@ mod tests {
                     // nothing is made for an event that is not written
                     assert!(x.is_empty() && y.is_empty());
                     dropped += 1;
+                    before += (memfind(&ln, b"\"SOCKADDR\":").is_some() && a.0.stats.get("slow").copied() == slow) as u32;
                 } else if x != y {
                     let v = |l: &[u8]| serde_json::from_slice::<Value>(l).unwrap();
                     assert_eq!(v(&x), v(&y));
@@ -163,6 +167,8 @@ mod tests {
             };
             assert_eq!(left(&mut a.0), left(&mut b.0));
             assert!(run == 1 && (dropped > 10 || a.2[2] > 10), "{} {} {:?}", run, dropped, a.2);
+            // connections are dropped before there is a finished event
+            assert_eq!(before > 5, early, "{}", before);
         }
     }
 }
