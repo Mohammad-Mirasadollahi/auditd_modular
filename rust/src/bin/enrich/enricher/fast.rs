@@ -130,6 +130,23 @@ impl Enricher {
             None => return None,
         };
         let m_end = m.get(0).unwrap().end();
+        let i = m_end + 1;
+        if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) {
+            return None; // the first record is not SYSCALL
+        }
+        let f = find_anchored(&re.scfields, &re.scfields_lit, ln, i)?;
+        let keyb = f.span(1).as_bytes();
+        let argsb = f.span(2).as_bytes();
+        let name = f.span(3).as_bytes();
+        // Decided on the parsed event, so told before the checks that read the whole line: connections (EVENT.Process and
+        // EVENT.Network), openat2 (its flags are in another record, openhow.rs), module 27 (25), the ptrace write rules of
+        // module 20 (8, EVENT.Injection), log writes and history files
+        let key_is = |k: &str| keyb.len() == k.len() + 2 && &keyb[1..keyb.len() - 1] == k.as_bytes();
+        if NET_SYSCALLS.contains(&name) || name == b"openat2"
+            || [PROC_MEM_KEY, EXE_BUSY_KEY, LOG_WRITE_KEY, CONNECTIONS_KEY, INJECT_KEY, HISTORY_KEY].iter().any(|k| key_is(k))
+        {
+            return None;
+        }
         // Cheap checks of Laurel's shape, instead of a full JSON check (that costs 25-35% more CPU, lab 2026-12-15):
         // a line that does not end with '}' (text after it, or a line cut short), a second "ID": (a cut line followed
         // by the next one, or ID twice: json.loads keeps the last), or an EVENT key already there. The reference path
@@ -138,35 +155,14 @@ impl Enricher {
         if ln.last() != Some(&b'}') || memfind(&ln[m_end..], b"\"ID\":").is_some() || memfind(ln, b"\"EVENT\":").is_some() {
             return None;
         }
-        // a SYSCALL record twice at the top level: the full parse keeps the last; and a line that is not valid JSON
-        // is written as it is, with no EVENT (docs/design.md)
-        let sk = b"\"SYSCALL\":{";
-        if let Some(p) = memfind(ln, sk) {
-            if memfind(&ln[p + sk.len()..], sk).is_some() {
-                return None;
-            }
-        }
-        if !clearly_valid_json(ln) {
+        // a SYSCALL record twice at the top level: the full parse keeps the last; BPRM_FCAPS, or terminal input (EventID
+        // 134): parse
+        if memfind(&ln[i + 1..], b"\"SYSCALL\":{").is_some() || memfind(ln, b"\"BPRM_FCAPS\":").is_some() || memfind(ln, b"\"TTY\":").is_some() {
             return None;
         }
-        let i = m_end + 1;
-        if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) || memfind(ln, b"\"BPRM_FCAPS\":").is_some()
-            || memfind(ln, b"\"TTY\":").is_some()
-        {
-            return None; // first record is not SYSCALL, BPRM_FCAPS, or terminal input (EventID 134): parse
-        }
-        let f = match find_anchored(&re.scfields, &re.scfields_lit, ln, i) {
-            Some(f) => f,
-            None => return None,
-        };
-        let keyb = f.span(1).as_bytes();
-        let argsb = f.span(2).as_bytes();
-        let name = f.span(3).as_bytes();
-        if NET_SYSCALLS.contains(&name) {
-            return None; // EVENT.Process/Network need the parsed event
-        }
-        if name == b"openat2" {
-            return None; // its flags are in another record (openhow.rs)
+        // a line that is not valid JSON is written as it is, with no EVENT (docs/design.md)
+        if !clearly_valid_json(ln) {
+            return None;
         }
         let name_s = std::str::from_utf8(name).unwrap_or("");
         let pos = match self.t.syscall_ids.get(name_s) {
@@ -215,10 +211,8 @@ impl Enricher {
             }
         };
         // adjtimex(2) and clock_adjtime(2) that only read the clock are left out (129, reference.rs); module loads (6,
-        // EVENT.Module), module 27 (25), the ptrace write rules of module 20 (8, EVENT.Injection), log writes and history
-        // files: decided on the parsed event
-        let key_is = |k: &str| keyb.len() == k.len() + 2 && &keyb[1..keyb.len() - 1] == k.as_bytes();
-        if matches!(eid, 6 | 129) || [PROC_MEM_KEY, EXE_BUSY_KEY, LOG_WRITE_KEY, CONNECTIONS_KEY, INJECT_KEY, HISTORY_KEY].iter().any(|k| key_is(k)) {
+        // EVENT.Module): decided on the parsed event
+        if matches!(eid, 6 | 129) {
             return None;
         }
         // a program started by a web user or by something a web server started (DET-091): decided on the parsed event

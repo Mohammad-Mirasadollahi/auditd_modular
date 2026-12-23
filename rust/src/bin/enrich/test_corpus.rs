@@ -6,6 +6,31 @@ pub(crate) const PARENT: &str = r#"{"ID":"100.000:1","SYSCALL":{"arch":"0xc00000
 /// A file created in /tmp (module 36, EventID 11), as Laurel writes it.
 pub(crate) const CREATED: &str = r#"{"ID":"100.000:20","SYSCALL":{"arch":"0xc000003e","syscall":257,"success":"yes","exit":3,"items":2,"ppid":500,"pid":501,"auid":1000,"uid":0,"ses":3,"comm":"cp","exe":"/usr/bin/cp","key":"tactic_exec_file_drop","ARGV":["0xffffff9c","0x55","0x241","0x1b6"],"ARCH":"x86_64","SYSCALL":"openat","PID":{"EVENT_ID":"100.000:2"},"PPID":{"EVENT_ID":"100.000:1"},"SPAWNED_BY":{"EVENT_ID":"100.000:1","pid":500,"comm":"bash","exe":"/usr/bin/bash"}},"CWD":{"cwd":"/tmp"},"PATH":[{"item":0,"name":"/tmp/","inode":1,"dev":"00:2a","mode":"0o41777","nametype":"PARENT"},{"item":1,"name":"/tmp/amod-none","inode":77,"dev":"00:2a","mode":"0o100644","nametype":"CREATE"}],"PROCTITLE":{"ARGV":["cp","a","/tmp/amod-none"]}}"#;
 
+/// A connection (module 50, EventID 3), as Laurel writes it.
+pub(crate) const CONNECT: &str = r#"{"ID":"100.000:30","SYSCALL":{"arch":"0xc000003e","syscall":42,"success":"no","exit":-115,"items":0,"ppid":500,"pid":501,"auid":1000,"uid":0,"ses":3,"comm":"ls","exe":"/usr/bin/ls","key":"tactic_c2_network_out","ARGV":["0x3","0x7ffd","0x10","0x0"],"ARCH":"x86_64","SYSCALL":"connect","PID":{"EVENT_ID":"100.000:2"},"PPID":{"EVENT_ID":"100.000:1"},"UID":"root","AUID":"u","EXE_HASH":"00","SPAWNED_BY":{"EVENT_ID":"100.000:1","pid":500,"comm":"bash","exe":"/usr/bin/bash","pid":500}},"SOCKADDR":[{"SADDR":{"saddr_fam":"inet","addr":"127.0.0.1","port":8089}}],"PROCTITLE":{"ARGV":["ls","-l"]}}"#;
+
+/// Connections: addresses, calls and keys, the first event of a process, one without an address, more records.
+fn connections() -> Vec<String> {
+    let to = |a: &str| CONNECT.replace("\"addr\":\"127.0.0.1\"", &format!("\"addr\":\"{}\"", a));
+    let mut v: Vec<String> = ["127.0.0.1", "127.8.0.9", "::1", "::ffff:127.0.0.1", "0.0.0.0", "192.0.2.1", "1.1.1.1", "2001:db8::1", "x"].map(to).to_vec();
+    for call in ["bind", "sendto", "sendmsg", "socketcall"] {
+        v.push(CONNECT.replace("\"SYSCALL\":\"connect\"", &format!("\"SYSCALL\":\"{}\"", call)));
+        v.push(CONNECT.replace("\"SYSCALL\":\"connect\"", &format!("\"SYSCALL\":\"{}\"", call)).replace("network_out", "network_bind"));
+    }
+    v.extend([
+        CONNECT.replace("tactic_c2_network_out", "tactic_privesc_runtime_socket"),
+        CONNECT.replace("\"key\":\"tactic_c2_network_out\"", "\"key\":null"),
+        CONNECT.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:30\"}"),
+        CONNECT.replace("\"PPID\":{\"EVENT_ID\":\"100.000:1\"}", "\"PPID\":{\"START_TIME\":\"1.0\"}"),
+        CONNECT.replace("\"SADDR\":{\"saddr_fam\":\"inet\",\"addr\":\"127.0.0.1\",\"port\":8089}", "\"SADDR\":{\"saddr_fam\":\"netlink\"}"),
+        CONNECT.replace("\"SOCKADDR\":[", "\"SOCKADDR\":[{\"SADDR\":{\"saddr_fam\":\"inet\",\"addr\":\"192.0.2.1\",\"port\":1}}],\"SOCKADDR\":["),
+        CONNECT.replace(",\"PROCTITLE\":", ",\"CWD\":{\"cwd\":\"/\"},\"PROCTITLE\":"),
+        CONNECT.replace("\"exe\":\"/usr/bin/ls\"", "\"exe\":\"/usr/bin/\\u006cs\""),
+        CONNECT.replace("\"PROCTITLE\":{\"ARGV\":[\"ls\",\"-l\"]}", "\"PROCTITLE\":{\"ARGV\":[\"ls\",\"-l\"]"),
+    ]);
+    v
+}
+
 /// Events that the detections over program starts and files look for (detect/exec.rs, files.rs), each of them once.
 fn detected() -> Vec<String> {
     // a program start: process, parent, programs, arguments, more fields of SYSCALL
@@ -44,6 +69,13 @@ fn detected() -> Vec<String> {
     for c in ["whoami", "uname", "hostname", "ps", "ss", "lsmod", "mount", "last", "lscpu"] {
         v.push(start(620, 600, &format!("/usr/bin/{}", c), bash, &format!("[\"{}\"]", c), ""));
     }
+    // a program makes a connection to this host, then the file that it wrote is run
+    v.extend([
+        start(630, 600, "/tmp/getit", bash, r#"["getit"]"#, ""),
+        CONNECT.replace("\"pid\":501", "\"pid\":630").replace("/usr/bin/ls", "/tmp/getit").replace("100.000:30", "200.030:30"),
+        CREATED.replace("\"pid\":501", "\"pid\":630").replace("/usr/bin/cp", "/tmp/getit").replace("/tmp/amod-none", "/tmp/amod-got").replace("100.000:20", "200.031:31"),
+        start(631, 600, "/tmp/amod-got", bash, r#"["./amod-got"]"#, ""),
+    ]);
     v
 }
 
@@ -118,6 +150,7 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
     // the same lines once more: the second time every reference is in the cache
     let again = v.clone();
     v.extend(detected());
+    v.extend(connections());
     v.extend(again);
     let mut out: Vec<Vec<u8>> = v.into_iter().map(String::into_bytes).collect();
     out.push(b"{\"ID\":\"1.0:1\",\"S\":\"\xff\xfe\"}".to_vec()); // invalid UTF-8
