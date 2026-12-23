@@ -122,7 +122,7 @@ const NET_SYSCALLS: &[&[u8]] = &[b"connect", b"bind", b"sendto", b"sendmsg", b"s
 impl Enricher {
     /// Fast path on the raw line (see the module comment). None: the line is for the reference path; the cache, the counters
     /// and the file system are as before.
-    pub(super) fn fast(&mut self, ln: &[u8]) -> Option<Fast> {
+    pub(super) fn fast(&mut self, ln: &[u8], next: &[u8]) -> Option<Fast> {
         let re = self.re.clone();
         let m = match re.id.captures(ln) {
             Some(m) => m,
@@ -272,7 +272,7 @@ impl Enricher {
             objs.push(mm);
         }
         // from here on the line stays on this path
-        if let Some(f) = ev.as_ref().and_then(|e| dropped_executable(e, &mut self.drop)) {
+        if let Some(f) = ev.as_ref().and_then(|e| dropped_executable(e, &mut self.drop, next)) {
             let mut o = self.t.event_object(29, &[FILE_DROP_DET.to_string()], &[]);
             o["File"] = Value::Object(file_object(f));
             (eid, ev_frag) = (29, std::rc::Rc::new(event_fragment(&o)));

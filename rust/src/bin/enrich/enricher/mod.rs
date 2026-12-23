@@ -94,8 +94,9 @@ impl Enricher {
     }
 
     /// Fast path on the raw line (fast.rs), then the detections over several events. Slow: the line goes to enrich().
-    pub(crate) fn enrich_line(&mut self, ln: &[u8]) -> Res {
-        let Some(Fast { line: v, eid, ev }) = self.fast(ln) else { return Res::Slow };
+    /// `next`: the lines that were read together with this one.
+    pub(crate) fn enrich_line(&mut self, ln: &[u8], next: &[u8]) -> Res {
+        let Some(Fast { line: v, eid, ev }) = self.fast(ln, next) else { return Res::Slow };
         if self.learning {
             return Res::New(v);
         }

@@ -126,6 +126,11 @@ impl Follower {
 
     /// Calls `each` for the complete lines available now.
     pub(crate) fn lines(&mut self, mut each: impl FnMut(&[u8]) -> bool) {
+        self.lines_and_next(|ln, _| each(ln))
+    }
+
+    /// The same; `each` also gets what was read after the line (the last line of it may be cut).
+    pub(crate) fn lines_and_next(&mut self, mut each: impl FnMut(&[u8], &[u8]) -> bool) {
         if self.chunk.is_empty() {
             self.chunk = vec![0u8; 1 << 20];
         }
@@ -145,7 +150,7 @@ impl Follower {
                         self.lost.push("partial");
                         continue;
                     }
-                    if !each(ln) {
+                    if !each(ln, &buf[start..]) {
                         stopped = true;
                         break;
                     }
@@ -165,7 +170,7 @@ impl Follower {
             // Laurel renamed the file and started a new one; the old one is complete (drained above)
             if !self.buf.is_empty() {
                 let ln = std::mem::take(&mut self.buf);
-                if !each(&ln) {
+                if !each(&ln, &[]) {
                     return;
                 }
             }

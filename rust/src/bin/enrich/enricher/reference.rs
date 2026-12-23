@@ -92,7 +92,7 @@ impl Enricher {
                     extra = Some(("Module", o));
                 }
             } else if c.0 == 11 && !self.learning {
-                if let Some(f) = dropped_executable(ev, &mut self.drop) {
+                if let Some(f) = dropped_executable(ev, &mut self.drop, &[]) {
                     c = (29, vec![FILE_DROP_DET.to_string()], Vec::new());
                     extra = Some(("File", file_object(f)));
                 }

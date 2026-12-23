@@ -193,7 +193,7 @@ fn main() {
         // First start: learn the command lines already logged (rotated files oldest first), but do not copy old
         // events (the SIEM has them)
         let learn = |en: &mut Enricher, ln: &[u8]| {
-            if let Res::Slow = en.enrich_line(ln) {
+            if let Res::Slow = en.enrich_line(ln, &[]) {
                 if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(ln) {
                     en.enrich(&mut ev);
                 }
@@ -248,9 +248,9 @@ fn main() {
         let mut n = 0u64;
         let slow = a.slow;
         let mut werr = None;
-        src.lines(|ln| {
+        src.lines_and_next(|ln, next| {
             n += 1;
-            let res = if slow { Res::Slow } else { en.enrich_line(ln) };
+            let res = if slow { Res::Slow } else { en.enrich_line(ln, next) };
             line_out.clear();
             // config decision after enrichment (docs/config.md section 2); Keep = write line_out as it is
             let mut decision = Decision::Keep;
