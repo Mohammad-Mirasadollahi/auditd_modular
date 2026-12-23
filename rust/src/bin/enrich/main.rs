@@ -33,14 +33,14 @@
 //! Input:  Laurel's log (default /var/log/laurel/audit.log), followed across Laurel's renaming rotation.
 //! Output: the same events, one JSON object per line, with the fields above added (default
 //!         /var/log/auditd-modular/audit.log, rotated by size like Laurel's log). The SIEM reads this file.
-//! State:  read position (state.json) and recent command lines (state.json.argv) in
-//!         /var/lib/auditd-modular-enrich, same format as the Python version.
+//! State:  read position (state.json) and recent command lines (state.json.argv, state.rs) in
+//!         /var/lib/auditd-modular-enrich.
 //! Config: events the config file (/etc/auditd-modular/config.toml, docs/config.md) excludes are dropped (or, in
 //!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
 //! Modules: cli (options), follower (input), line (what becomes of a line), enricher (fast and reference path), tables (EventID classification),
 //!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), tty (EventID 134, DET-094..096), json (writing and checking JSON),
-//!          filter (config file at run time), modes (one-shot modes), output (rotated log, state files, alerts),
+//!          filter (config file at run time), modes (one-shot modes), output (rotated log, alerts), state (state files),
 //!          fastmap (hasher).
 //!
 //! Sources: laurel(8) v0.8.2 https://github.com/threathunters-io/laurel/blob/v0.8.2/man/laurel.8.md
@@ -68,6 +68,7 @@ mod sockcall;
 mod openhow;
 mod output;
 mod procfs;
+mod state;
 mod tables;
 mod tamper;
 mod tty;
@@ -86,11 +87,11 @@ use crate::filter::{config_report, load_config, start_text};
 use crate::follower::Follower;
 use crate::line::finish;
 use crate::modes::{classify_mode, config_check_mode, dry_run_mode, explain_mode, watch_rules_mode};
-use crate::output::{alert, RotatingWriter, write_json, write_with};
+use crate::output::{alert, RotatingWriter};
+use crate::state::State;
 use crate::tables::known_eventids;
 
-const SAVE_EVERY: f64 = 30.0; // read position (a few bytes)
-const ARGV_SAVE_EVERY: f64 = 300.0; // command lines: only when changed
+const SAVE_EVERY: f64 = 30.0; // new command lines and the read position (state.rs)
 const POLL: f64 = 0.2;
 const CONFIG_REPORT_EVERY: f64 = 3600.0; // config counters (docs/config.md section 9)
 
@@ -134,44 +135,7 @@ fn main() {
     let mut tun = load_config(&a.config, &known, None, a.once);
     let mut last_report = Instant::now();
     let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
-    let argv_file = format!("{}.argv", a.state);
-    let (mut ino, mut offset): (Option<u64>, u64) = (None, 0);
-    let mut state_bad = false;
-    match std::fs::read_to_string(&a.state) {
-        Ok(s) => match serde_json::from_str::<Value>(&s) {
-            Ok(st) if st.get("ino").is_some() && st.get("offset").is_some() => {
-                ino = st["ino"].as_u64();
-                offset = st["offset"].as_u64().unwrap_or(0);
-                if let Some(rows) = st.get("argv") {
-                    en.cache.load(rows); // state files written before the command lines had their own file
-                }
-            }
-            _ => {
-                eprintln!("enrich: unreadable state {}", a.state);
-                state_bad = true;
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            eprintln!("enrich: unreadable state {}: {}", a.state, e);
-            state_bad = true;
-        }
-    }
-    // A state file that exists but cannot be used is not a first run: the position is lost, so reading starts at
-    // the oldest file of the input (events may repeat, none is skipped) and input_lost reason=restart is written.
-    // inode 0 never exists: Follower::new takes it as "the saved file is gone".
-    if state_bad {
-        ino = Some(0);
-    }
-    let have_argv_file = std::path::Path::new(&argv_file).exists();
-    if have_argv_file {
-        if !File::open(&argv_file).is_ok_and(|f| en.cache.read_from(&mut BufReader::with_capacity(1 << 16, f))) {
-            eprintln!("enrich: ignoring unreadable state {}", argv_file);
-        }
-    }
-    // an old-format state: move its command lines to their own file at the first save
-    en.cache.changes = if have_argv_file { 0 } else { en.cache.d.len() as u64 };
-
+    let (mut state, ino, offset) = State::load(&a.state, a.state_entries, &mut en.cache);
     let first_run = ino.is_none();
     let mut src = match Follower::new(&a.input, ino, offset) {
         Ok(f) => f,
@@ -217,27 +181,13 @@ fn main() {
     let mut lost_why = "behind";
     let mut lost_t: Option<Instant> = None;
     let mut last_save = Instant::now();
-    let mut last_argv: Option<Instant> = if have_argv_file { Some(Instant::now()) } else { None };
-    let mut save = |en: &mut Enricher, out: &mut RotatingWriter, src: &Follower, final_: bool| {
-        // The read position is saved every SAVE_EVERY s; the command lines only when the cache changed, at most
-        // every ARGV_SAVE_EVERY s, and at stop. They are written first, so a saved position never refers to
-        // command lines that were not saved.
+    let mut save = |en: &mut Enricher, out: &mut RotatingWriter, src: &Follower, stop: bool| {
         // a failed write must not be followed by a saved position: that would skip the lines not written
         if let Err(e) = out.sync() {
             eprintln!("enrich: cannot write {}: {}", a.output, e);
             std::process::exit(1);
         }
-        if en.cache.changes > 0 && (final_ || last_argv.map_or(true, |t| t.elapsed().as_secs_f64() >= ARGV_SAVE_EVERY)) {
-            let n = a.state_entries;
-            if let Err(e) = write_with(&argv_file, |w| en.cache.dump_to(n, w)) {
-                eprintln!("enrich: cannot save {}: {}", argv_file, e);
-            }
-            last_argv = Some(Instant::now());
-        }
-        let (i, o) = src.position();
-        if let Err(e) = write_json(&a.state, &serde_json::json!({"ino": i, "offset": o})) {
-            eprintln!("enrich: cannot save {}: {}", a.state, e);
-        }
+        state.save(&mut en.cache, src.position(), stop);
     };
     let mut line_out = Vec::with_capacity(1 << 16);
     // config: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)

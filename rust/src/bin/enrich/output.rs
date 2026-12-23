@@ -80,17 +80,20 @@ pub(crate) fn alert(text: &str) {
     }
 }
 
-/// Writes path.new through a buffer with f, then renames it into place (mode 0600).
+/// Writes path.new through a buffer with f, then renames it into place (mode 0600). After an error path.new is removed: on a
+/// full disk it would keep the space that others need.
 pub(crate) fn write_with<F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Result<()>>(path: &str, f: F) -> std::io::Result<()> {
     let tmp = format!("{}.new", path);
     let mut w = std::io::BufWriter::with_capacity(1 << 16, File::create(&tmp)?);
-    f(&mut w)?;
-    w.flush()?;
-    // on disk before the rename: after a power loss the old file or the new one, not an empty one
-    w.get_ref().sync_all()?;
-    drop(w);
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)
+    let r = f(&mut w).and_then(|()| w.flush())
+        // on disk before the rename: after a power loss the old file or the new one, not an empty one
+        .and_then(|()| w.get_ref().sync_all())
+        .and_then(|()| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 pub(crate) fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
@@ -131,6 +134,16 @@ mod tests {
         w.flush().unwrap();
         assert_eq!(read("out.log"), "0123456789\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file_alone() {
+        let p = std::env::temp_dir().join(format!("acc-enrich-with-{}", std::process::id())).to_str().unwrap().to_string();
+        write_with(&p, |w| w.write_all(b"one")).unwrap();
+        assert!(write_with(&p, |w| w.write_all(&[b'x'; 200_000]).and(Err(std::io::ErrorKind::StorageFull.into()))).is_err());
+        assert!(!std::path::Path::new(&format!("{}.new", p)).exists());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

@@ -14,16 +14,24 @@ pub(crate) struct Entry {
     source: String,
     frag: Option<std::rc::Rc<Vec<u8>>>,
     seq: u64,
+    /// its row in the saved file (state.rs), the first is 1; 0: none
+    row: u64,
 }
 
 pub(crate) struct ArgvCache {
     limit: usize,
-    max_bytes: usize,
+    pub(crate) max_bytes: usize,
     pub(crate) d: FastMap<std::rc::Rc<str>, Entry>,
     order: BTreeMap<u64, std::rc::Rc<str>>,
     seq: u64,
     pub(crate) bytes: usize,
+    /// entries put since the last save
     pub(crate) changes: u64,
+    /// `seq` at the last save, and the rows the saved file has
+    saved: u64,
+    rows: u64,
+    /// an entry had to leave: a restart cannot keep all rows of the saved file either
+    full: bool,
 }
 
 const OVERHEAD: usize = 250;
@@ -56,7 +64,8 @@ fn build_fragment(argv: &[String], src: &str) -> Vec<u8> {
 
 impl ArgvCache {
     pub(crate) fn new(limit: usize, max_bytes: usize) -> ArgvCache {
-        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, changes: 0 }
+        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, changes: 0, saved: 0,
+                    rows: 0, full: false }
     }
 
     fn touch(&mut self, k: &str) {
@@ -75,6 +84,7 @@ impl ArgvCache {
             if let Some(e) = self.d.remove(&*k) {
                 self.bytes -= esize(&e);
             }
+            self.full = true;
         }
     }
 
@@ -93,7 +103,7 @@ impl ArgvCache {
             self.order.remove(&old.seq);
         }
         self.seq += 1;
-        let e = Entry { argv: Some(argv), source: source.into(), frag: None, seq: self.seq };
+        let e = Entry { argv: Some(argv), source: source.into(), frag: None, seq: self.seq, row: 0 };
         self.bytes += esize(&e);
         let key: std::rc::Rc<str> = k.into();
         self.order.insert(self.seq, key.clone());
@@ -138,46 +148,97 @@ impl ArgvCache {
     }
 
     /// Writes the last n entries as [[event id, argv, source], ...] straight to w: no copy of the cache is built
-    /// (a JSON tree of 7 500 entries of 8 kB held twice the cache at every save). The ARGV array of a built entry
-    /// is cut from its fragment: inside a JSON string every quote is escaped, so the first `],"ARGV_STR":` is the
-    /// end of the array.
-    pub(crate) fn dump_to<W: Write>(&mut self, n: usize, w: &mut W) -> std::io::Result<()> {
-        self.changes = 0;
-        let skip = self.order.len().saturating_sub(n);
+    /// (a JSON tree of 7 500 entries of 8 kB held twice the cache at every save).
+    pub(crate) fn dump_to<W: Write>(&self, n: usize, w: &mut W) -> std::io::Result<()> {
         let mut row = Vec::with_capacity(16 << 10);
         w.write_all(b"[")?;
         let mut first = true;
-        for k in self.order.values().skip(skip) {
-            let e = &self.d[&**k];
+        for k in self.order.values().skip(self.order.len().saturating_sub(n)) {
             row.clear();
-            row.extend_from_slice(if first { b"[" } else { b",[" });
-            js_str(&mut row, k);
-            row.push(b',');
-            if let Some(a) = &e.argv {
-                row.push(b'[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        row.push(b',');
-                    }
-                    js_str(&mut row, x);
-                }
-                row.push(b']');
-            } else if let Some(f) = &e.frag {
-                const HEAD: &[u8] = b",\"ARGV\":";
-                match memchr::memmem::find(f, b"],\"ARGV_STR\":") {
-                    Some(end) if f.starts_with(HEAD) => row.extend_from_slice(&f[HEAD.len()..end + 1]),
-                    _ => continue,
-                }
-            } else {
-                continue;
+            if !first {
+                row.push(b',');
             }
-            row.push(b',');
-            js_str(&mut row, &e.source);
-            row.push(b']');
-            w.write_all(&row)?;
-            first = false;
+            if self.row(k, &mut row) {
+                w.write_all(&row)?;
+                first = false;
+            }
         }
         w.write_all(b"]")
+    }
+
+    /// The entries that a file of dump_to() and later rows lacks: those put since the last save, and those used since then
+    /// whose row is so far back that a restart, which keeps the newest rows, may leave it out.
+    pub(crate) fn unsaved(&self) -> Vec<std::rc::Rc<str>> {
+        let far = if self.full { self.d.len() as u64 / 2 } else { u64::MAX };
+        let lacks = |e: &Entry| e.row == 0 || self.rows - e.row >= far;
+        self.order.range(self.saved + 1..).map(|(_, k)| k).filter(|k| lacks(&self.d[&***k])).cloned().collect()
+    }
+
+    /// Writes one row for each of these entries, each on a line of its own. The newline comes first: when a crash cut the last
+    /// row of the file short, the next one does not become part of it. Returns the bytes written.
+    pub(crate) fn append_to<W: Write>(&self, keys: &[std::rc::Rc<str>], w: &mut W) -> std::io::Result<u64> {
+        let mut row = Vec::new();
+        let mut n = 0;
+        for k in keys {
+            row.clear();
+            row.push(b'\n');
+            if self.row(k, &mut row) {
+                w.write_all(&row)?;
+                n += row.len() as u64;
+            }
+        }
+        Ok(n)
+    }
+
+    /// These entries were appended to the saved file.
+    pub(crate) fn appended(&mut self, keys: &[std::rc::Rc<str>]) {
+        for k in keys {
+            self.rows += 1;
+            if let Some(e) = self.d.get_mut(&**k) {
+                e.row = self.rows;
+            }
+        }
+        (self.saved, self.changes) = (self.seq, 0);
+    }
+
+    /// The saved file is dump_to(n) now.
+    pub(crate) fn dumped(&mut self, n: usize) {
+        let skip = self.order.len().saturating_sub(n);
+        for (i, k) in self.order.values().enumerate() {
+            if let Some(e) = self.d.get_mut(&**k) {
+                e.row = (i + 1).saturating_sub(skip) as u64;
+            }
+        }
+        self.rows = (self.order.len() - skip) as u64;
+        (self.saved, self.changes) = (self.seq, 0);
+    }
+
+    /// Adds [event id, argv, source] to `out`. The ARGV array of a built entry is cut from its fragment: inside a JSON string
+    /// every quote is escaped, so the first `],"ARGV_STR":` is the end of the array.
+    fn row(&self, k: &str, out: &mut Vec<u8>) -> bool {
+        const HEAD: &[u8] = b",\"ARGV\":";
+        let Some(e) = self.d.get(k) else { return false };
+        out.push(b'[');
+        js_str(out, k);
+        out.push(b',');
+        if let Some(a) = &e.argv {
+            out.push(b'[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                js_str(out, x);
+            }
+            out.push(b']');
+        } else {
+            let Some(f) = e.frag.as_ref().filter(|f| f.starts_with(HEAD)) else { return false };
+            let Some(end) = memchr::memmem::find(f, b"],\"ARGV_STR\":") else { return false };
+            out.extend_from_slice(&f[HEAD.len()..end + 1]);
+        }
+        out.push(b',');
+        js_str(out, &e.source);
+        out.push(b']');
+        true
     }
 
     /// The rows inside an old state.json.
@@ -196,14 +257,27 @@ impl ArgvCache {
         }
     }
 
-    /// Reads what dump_to() wrote, one row at a time: the text and the JSON tree of the whole file (10 MB) left 41 MB of
-    /// free heap in the process. False: the file is damaged, and nothing of it is used.
-    pub(crate) fn read_from<R: BufRead>(&mut self, r: &mut R) -> bool {
-        let ok = matches!(self.read_array(r), Ok(true));
-        if !ok {
+    /// Reads a saved file one row at a time: the text and the JSON tree of the whole file (10 MB) left 41 MB of free heap in
+    /// the process. Returns the rows and the bytes behind the array of dump_to(); None: the array is damaged, and nothing of
+    /// the file is used.
+    pub(crate) fn read_from<R: BufRead>(&mut self, r: &mut R) -> Option<(usize, u64)> {
+        if !matches!(self.read_array(r), Ok(true)) {
             *self = ArgvCache::new(self.limit, self.max_bytes);
+            return None;
         }
-        ok
+        let (mut rows, mut bytes) = (0, 0);
+        let mut row = Vec::new();
+        while r.read_until(b'\n', &mut row).is_ok_and(|n| n > 0) {
+            // a row that a crash cut short is no JSON: this one alone is left out
+            if let Ok(v) = serde_json::from_slice::<Value>(&row) {
+                self.load_saved(&v);
+                rows += 1;
+            }
+            bytes += row.len() as u64;
+            row.clear();
+        }
+        (self.saved, self.changes) = (self.seq, 0);
+        Some((rows, bytes))
     }
 
     fn read_array<R: BufRead>(&mut self, r: &mut R) -> std::io::Result<bool> {
@@ -216,14 +290,26 @@ impl ArgvCache {
         loop {
             let end = element(r, &mut row)?;
             match serde_json::from_slice::<Value>(&row) {
-                Ok(v) if end.is_some() => self.load_row(&v),
+                Ok(v) if end.is_some() => self.load_saved(&v),
                 Err(_) if first && end == Some(b']') && row.iter().all(blank) => {} // an empty array
                 _ => return Ok(false),
             }
             if end == Some(b']') {
-                return Ok(r.bytes().all(|b| b.as_ref().is_ok_and(blank)));
+                // the rows behind it begin on the next line; anything else there is damage
+                row.clear();
+                r.read_until(b'\n', &mut row)?;
+                return Ok(row.iter().all(blank));
             }
             first = false;
+        }
+    }
+
+    /// A row of the saved file, the next one.
+    fn load_saved(&mut self, r: &Value) {
+        self.load_row(r);
+        self.rows += 1;
+        if let Some(e) = r.get(0).and_then(|k| self.d.get_mut(k.as_str()?)) {
+            e.row = self.rows;
         }
     }
 }
@@ -332,7 +418,7 @@ mod tests {
             tree.iter().for_each(|v| old.load(v));
             for size in [1, 2, 7, 1 << 16] {
                 let mut new = ArgvCache::new(3, usize::MAX);
-                assert_eq!(new.read_from(&mut std::io::BufReader::with_capacity(size, b)), tree.is_some(), "{}", String::from_utf8_lossy(b));
+                assert_eq!(new.read_from(&mut std::io::BufReader::with_capacity(size, b)).is_some(), tree.is_some(), "{}", String::from_utf8_lossy(b));
                 assert_eq!(rows(&new), rows(&old), "{}", String::from_utf8_lossy(b));
             }
         };
