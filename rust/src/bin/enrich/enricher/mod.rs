@@ -18,7 +18,7 @@ use crate::file_drop::{DropReader, TARGET_FIELDS};
 use crate::json::memfind;
 use crate::procfs::{CommCheck, read_proc};
 use crate::tables::{load_tables, Tables};
-use fast::{Fast, Re};
+use fast::{Fast, Search};
 
 pub(crate) enum Res {
     /// a rule of the config file (its index) drops the line
@@ -29,7 +29,7 @@ pub(crate) enum Res {
 
 pub(crate) struct Enricher {
     t: Tables,
-    re: std::rc::Rc<Re>,
+    search: std::rc::Rc<Search>,
     pub(crate) cache: ArgvCache,
     /// (syscall, key, flags) -> EventID and EVENT fragment
     ev_frags: FastMap<Vec<u8>, (i64, std::rc::Rc<Vec<u8>>)>,
@@ -86,7 +86,7 @@ impl Enricher {
     pub(crate) fn new(cache_entries: usize, cache_mb: usize, proc_max_age: f64) -> Enricher {
         Enricher {
             t: load_tables(),
-            re: std::rc::Rc::new(Re::new()),
+            search: std::rc::Rc::new(Search::new()),
             cache: ArgvCache::new(cache_entries, cache_mb << 20),
             ev_frags: FastMap::default(),
             ck: Vec::new(),

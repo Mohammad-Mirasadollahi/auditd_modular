@@ -153,7 +153,7 @@ fn text(b: &[u8]) -> Option<String> {
 }
 
 /// The place after the string at b[i].
-fn text_end(b: &[u8], i: usize) -> Option<usize> {
+pub fn text_end(b: &[u8], i: usize) -> Option<usize> {
     let mut i = i + 1;
     loop {
         i += memchr2(b'"', b'\\', b.get(i..)?)?;

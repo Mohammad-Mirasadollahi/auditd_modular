@@ -2,9 +2,10 @@
 //! fields that are needed are decoded (pick.rs).
 
 use auditd_modular::now_s;
+use auditd_modular::pick::{fields, pick, text_end};
+use memchr::{memchr, memchr2, memmem::Finder};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
-use auditd_modular::pick::{fields, pick};
 use crate::file_drop::{dropped_executable, file_object, DROP_KEY, FILE_DROP_DET};
 use crate::history::HISTORY_KEY;
 use crate::inject::INJECT_KEY;
@@ -15,86 +16,90 @@ use crate::tables::{event_fragment, Kind};
 use crate::tamper::{EXE_BUSY_KEY, PROC_MEM_KEY};
 use super::{Enricher, Lazy};
 
-pub(super) struct Re {
-    id: Regex,
-    scfields: Regex,
-    ppid: Regex,
-    spawned: Regex,
-    pid: Regex,
-    scfields_lit: memchr::memmem::Finder<'static>,
-    ppid_lit: memchr::memmem::Finder<'static>,
-    spawned_lit: memchr::memmem::Finder<'static>,
-    pid_lit: memchr::memmem::Finder<'static>,
-    pidnum: Regex,
-    ppidnum: Regex,
-    comm: Regex,
+/// What fast() looks for in a line. Laurel's SYSCALL record has its fields in a fixed order (lab-observed in 83 855 of 83 855
+/// events): each is taken where its name is, if it has the form that the patterns in the tests give.
+pub(super) struct Search {
+    key: Finder<'static>,
+    ppid: Finder<'static>,
+    spawned: Finder<'static>,
+    pid: Finder<'static>,
     web: Regex,
 }
 
-impl Re {
-    /// The patterns; (?-u): bytes, like Python's bytes patterns. Laurel's SYSCALL record starts with these
-    /// fields in this order (lab-observed in 83 855 of 83 855 events).
-    pub(super) fn new() -> Re {
-        let r = |p: &str| Regex::new(&format!("(?-u){}", p)).unwrap();
-        Re {
-            id: r(r#"^\{"ID":"([^"\\]+)""#),
-            scfields: r(r#"^"key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)""#),
-            // anchored: tried only where the literal prefix is (find_anchored)
-            ppid: r(r#"^"PPID":\{"EVENT_ID":"([^"\\]+)"\}"#),
-            spawned: r(r#"^"SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"([^{}]*)\}"#),
-            // "PID" cannot match inside "PPID": the key must start right after a quote
-            pid: r(r#"^"PID":\{"EVENT_ID":"([^"\\]+)"\}"#),
-            scfields_lit: memchr::memmem::Finder::new(b"\"key\":").into_owned(),
-            ppid_lit: memchr::memmem::Finder::new(b"\"PPID\":{\"EVENT_ID\":\"").into_owned(),
-            spawned_lit: memchr::memmem::Finder::new(b"\"SPAWNED_BY\":{\"EVENT_ID\":\"").into_owned(),
-            pid_lit: memchr::memmem::Finder::new(b"\"PID\":{\"EVENT_ID\":\"").into_owned(),
-            pidnum: r(r#""pid":(\d+)"#),
-            ppidnum: r(r#""ppid":(\d+)"#),
-            comm: r(r#""comm":("(?:[^"\\]|\\.)*")"#),
-            web: r(crate::web_exec::HINT),
+impl Search {
+    pub(super) fn new() -> Search {
+        Search {
+            key: Finder::new("\"key\":"),
+            ppid: Finder::new("\"PPID\":{\"EVENT_ID\":\""),
+            spawned: Finder::new("\"SPAWNED_BY\":{\"EVENT_ID\":\""),
+            // not inside "PPID": the name starts right after a quote
+            pid: Finder::new("\"PID\":{\"EVENT_ID\":\""),
+            // (?-u): bytes
+            web: Regex::new(&format!("(?-u){}", crate::web_exec::HINT)).unwrap(),
         }
     }
 }
 
-struct Obj<'h> {
-    base: usize,
-    c: regex::bytes::Captures<'h>,
+/// The first place at or after `from` that starts with `name` and where `take`, given what follows the name, finds its form.
+fn find<'h, T>(name: &Finder, ln: &'h [u8], from: usize, take: impl Fn(&'h [u8], usize) -> Option<T>) -> Option<T> {
+    let mut at = from;
+    while let Some(p) = name.find(ln.get(at..)?) {
+        let end = at + p + name.needle().len();
+        if let Some(x) = take(&ln[end..], end) {
+            return Some(x);
+        }
+        at += p + 1;
+    }
+    None
 }
 
-#[derive(Clone, Copy)]
-struct Span<'h> {
-    s: &'h [u8],
+/// The text up to the quote that ends it; None when there is a backslash in it.
+fn plain(b: &[u8]) -> Option<&[u8]> {
+    memchr2(b'"', b'\\', b).filter(|n| b[*n] == b'"').map(|n| &b[..n])
+}
+
+/// The text that starts here, with its quotes.
+fn quoted(b: &[u8]) -> Option<&[u8]> {
+    b.first().filter(|c| **c == b'"').and_then(|_| text_end(b, 0)).map(|n| &b[..n])
+}
+
+/// The digits that start here, one at least.
+fn digits(b: &[u8]) -> Option<&[u8]> {
+    Some(b.iter().take_while(|c| c.is_ascii_digit()).count()).filter(|n| *n > 0).map(|n| &b[..n])
+}
+
+/// ID, and the place after it.
+fn line_id(ln: &[u8]) -> Option<(&[u8], usize)> {
+    const START: &[u8] = b"{\"ID\":\"";
+    let id = plain(ln.strip_prefix(START)?).filter(|id| !id.is_empty())?;
+    Some((id, START.len() + id.len() + 1))
+}
+
+/// The fields after "key": the key as it is written (a text with its quotes, or null), ARGV without its brackets, and SYSCALL.
+fn call(b: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let key = if b.starts_with(b"null") { &b[..4] } else { quoted(b)? };
+    let b = b[key.len()..].strip_prefix(b",\"ARGV\":[")?;
+    let args = &b[..memchr(b']', b)?];
+    let b = b[args.len()..].strip_prefix(b"],\"ARCH\":\"")?;
+    let b = b[plain(b)?.len()..].strip_prefix(b"\",\"SYSCALL\":\"")?;
+    Some((key, args, plain(b)?))
+}
+
+/// An object of SYSCALL that names a process: PPID, PID, or SPAWNED_BY, which has more fields than EVENT_ID.
+#[derive(Debug, PartialEq)]
+struct Process<'h> {
+    id: &'h [u8],
+    more: &'h [u8],
+    /// where its closing brace is
     end: usize,
 }
 
-impl<'h> Span<'h> {
-    fn as_bytes(&self) -> &'h [u8] {
-        self.s
-    }
-    fn end(&self) -> usize {
-        self.end
-    }
-}
-
-impl<'h> Obj<'h> {
-    fn span(&self, n: usize) -> Span<'h> {
-        let m = self.c.get(n).unwrap();
-        Span { s: m.as_bytes(), end: self.base + m.end() }
-    }
-}
-
-/// The leftmost match of an anchored pattern at or after `from`, trying only where its literal prefix occurs:
-/// the same match an unanchored search would find (every match starts with the literal).
-fn find_anchored<'h>(rx: &Regex, lit: &memchr::memmem::Finder, ln: &'h [u8], from: usize) -> Option<Obj<'h>> {
-    let mut at = from.min(ln.len());
-    while let Some(p) = lit.find(&ln[at..]) {
-        let base = at + p;
-        if let Some(c) = rx.captures(&ln[base..]) {
-            return Some(Obj { base, c });
-        }
-        at = base + 1;
-    }
-    None
+/// `b`: what follows `"EVENT_ID":"`, at `at` in the line.
+fn process(b: &[u8], at: usize, more: bool) -> Option<Process<'_>> {
+    let id = plain(b).filter(|id| !id.is_empty())?;
+    let rest = &b[id.len() + 1..];
+    let n = memchr2(b'{', b'}', rest).filter(|n| rest[*n] == b'}' && (more || *n == 0))?;
+    Some(Process { id, more: &rest[..n], end: at + id.len() + 1 + n })
 }
 
 const HIT: [&str; 3] = ["hit_PPID", "hit_SPAWNED_BY", "hit_PID"];
@@ -122,22 +127,15 @@ impl Enricher {
     /// Fast path on the raw line (see the module comment). None: the line is for the reference path; the cache, the counters
     /// and the file system are as before.
     pub(super) fn fast(&mut self, ln: &[u8], next: &[u8]) -> Option<Fast> {
-        let re = self.re.clone();
-        let m = match re.id.captures(ln) {
-            Some(m) => m,
-            // not Laurel's shape (ID first): an ID the pattern does not take, ID later in the line, a space before
-            // it, or no JSON at all: the reference path decides (a line it cannot parse is written unchanged)
-            None => return None,
-        };
-        let m_end = m.get(0).unwrap().end();
+        let search = self.search.clone();
+        // not Laurel's shape (ID first): an ID with a backslash or without text, ID later in the line, a space before
+        // it, or no JSON at all: the reference path decides (a line it cannot parse is written unchanged)
+        let (id, m_end) = line_id(ln)?;
         let i = m_end + 1;
         if !ln.get(i..).map_or(false, |r| r.starts_with(b"\"SYSCALL\":{")) {
             return None; // the first record is not SYSCALL
         }
-        let f = find_anchored(&re.scfields, &re.scfields_lit, ln, i)?;
-        let keyb = f.span(1).as_bytes();
-        let argsb = f.span(2).as_bytes();
-        let name = f.span(3).as_bytes();
+        let (keyb, argsb, name) = find(&search.key, ln, i, |b, _| call(b))?;
         // Decided on the parsed event, so told before the checks that read the whole line: connections (EVENT.Process and
         // EVENT.Network), openat2 (its flags are in another record, openhow.rs), module 27 (25), the ptrace write rules of
         // module 20 (8, EVENT.Injection), log writes and history files
@@ -216,7 +214,7 @@ impl Enricher {
             return None;
         }
         // a program started by a web user or by something a web server started (DET-091): decided on the parsed event
-        if eid == 1 && re.web.is_match(ln) {
+        if eid == 1 && search.web.is_match(ln) {
             return None;
         }
         // what the detections read of the event, decoded (a field that comes twice in the line counts with its last value)
@@ -237,16 +235,15 @@ impl Enricher {
         } else if eid == 100 && !self.learning {
             ev = Some(fields(ln, &self.created)?);
         }
-        let id = String::from_utf8_lossy(m.get(1).unwrap().as_bytes()).into_owned();
-        let mut objs = Vec::with_capacity(3);
-        for (rx, lit, key) in [(&re.ppid, &re.ppid_lit, &b"\"PPID\":{"[..]), (&re.spawned, &re.spawned_lit, &b"\"SPAWNED_BY\":{"[..]),
-                               (&re.pid, &re.pid_lit, &b"\"PID\":{"[..])] {
-            let mm = find_anchored(rx, lit, ln, i);
-            if mm.is_none() && memfind(&ln[i.min(ln.len())..], key).is_some() {
-                return None;
-            }
-            objs.push(mm);
-        }
+        let id = String::from_utf8_lossy(id).into_owned();
+        let object = |name: &Finder, more: bool, key: &[u8]| {
+            let p = find(name, ln, i, |b, at| process(b, at, more));
+            // such an object in another form: the reference path
+            if p.is_none() && memfind(&ln[i..], key).is_some() { None } else { Some(p) }
+        };
+        let pp = object(&search.ppid, false, b"\"PPID\":{")?;
+        let sb = object(&search.spawned, true, b"\"SPAWNED_BY\":{")?;
+        let pd = object(&search.pid, false, b"\"PID\":{")?;
         // from here on the line stays on this path
         if is_exec {
             if let Some(argv) = ev.as_ref().and_then(Self::own_argv) {
@@ -258,58 +255,43 @@ impl Enricher {
             o["File"] = Value::Object(file_object(f));
             (eid, ev_frag) = (29, std::rc::Rc::new(event_fragment(&o)));
         }
-        let (pp, sb, pd) = (&objs[0], &objs[1], &objs[2]);
-        fn g<'h>(c: &Option<Obj<'h>>, n: usize) -> Option<Span<'h>> {
-            c.as_ref().map(|c| c.span(n))
-        }
         let sb_obj = || -> Map<String, Value> {
             // decoded only when the cache misses; a bad shape gives {} (no /proc guard -> no /proc read)
-            let (Some(a), Some(b)) = (g(sb, 1), g(sb, 2)) else { return Map::new() };
-            let mut j = b"{\"EVENT_ID\":\"".to_vec();
-            j.extend_from_slice(a.as_bytes());
-            j.push(b'"');
-            j.extend_from_slice(b.as_bytes());
-            j.push(b'}');
-            match serde_json::from_slice::<Value>(&j) {
+            let Some(s) = &sb else { return Map::new() };
+            match serde_json::from_slice::<Value>(&[&b"{\"EVENT_ID\":\""[..], s.id, b"\"", s.more, b"}"].concat()) {
                 Ok(Value::Object(o)) => o,
                 _ => Map::new(),
             }
         };
         let sb_pid = || sb.as_ref().and_then(|_| sb_obj().get("pid").and_then(py_int));
         let sb_comm = || if sb.is_some() { comm_check(sb_obj().get("comm")) } else { None };
-        let same = matches!((g(pp, 1), g(sb, 1)), (Some(a), Some(b)) if a.as_bytes() == b.as_bytes());
+        let same = matches!((&pp, &sb), (Some(a), Some(b)) if a.id == b.id);
         let recent = is_recent(event_time(&id), now_s(), self.proc_max_age);
-        let num = |rx: &Regex| -> Option<i64> {
-            rx.captures_at(ln, i).and_then(|c| std::str::from_utf8(c.get(1).unwrap().as_bytes()).ok()?.parse().ok())
-        };
+        let num = |name: &str| find(&Finder::new(name), ln, i, |b, _| digits(b)).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
         let comm_of_syscall = || -> CommCheck {
-            match re.comm.captures_at(ln, i) {
-                None => None,
-                Some(c) => match serde_json::from_slice::<Value>(c.get(1).unwrap().as_bytes()) {
-                    Ok(v) => comm_check(Some(&v)),
-                    Err(_) => Some(Some(String::new())),
-                },
+            let v = find(&Finder::new("\"comm\":"), ln, i, |b, _| quoted(b))?;
+            match serde_json::from_slice::<Value>(v) {
+                Ok(v) => comm_check(Some(&v)),
+                Err(_) => Some(Some(String::new())),
             }
         };
         let mut inserts: Vec<(usize, std::rc::Rc<Vec<u8>>)> = vec![(m_end, ev_frag)];
         // one field at a time, lookup then fragment, like the Python version (same LRU order and trimming)
         let mut jobs: Vec<(&str, String, Lazy<Option<i64>>, Lazy<CommCheck>, usize)> = Vec::new();
-        if let Some(p) = g(pp, 0) {
-            let e = String::from_utf8_lossy(g(pp, 1).unwrap().as_bytes()).into_owned();
+        let text = |id: &[u8]| String::from_utf8_lossy(id).into_owned();
+        if let Some(p) = &pp {
             if same {
-                jobs.push(("PPID", e, Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), p.end() - 1));
+                jobs.push(("PPID", text(p.id), Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), p.end));
             } else {
-                jobs.push(("PPID", e, Lazy::F(Box::new(|| num(&re.ppidnum))), Lazy::Val(None), p.end() - 1));
+                jobs.push(("PPID", text(p.id), Lazy::F(Box::new(|| num("\"ppid\":"))), Lazy::Val(None), p.end));
             }
         }
-        if let (Some(s), false) = (g(sb, 0), same) {
-            let e = String::from_utf8_lossy(g(sb, 1).unwrap().as_bytes()).into_owned();
-            jobs.push(("SPAWNED_BY", e, Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), s.end() - 1));
+        if let Some(s) = sb.as_ref().filter(|_| !same) {
+            jobs.push(("SPAWNED_BY", text(s.id), Lazy::F(Box::new(sb_pid)), Lazy::F(Box::new(sb_comm)), s.end));
         }
-        if let (Some(p), false) = (g(pd, 0), is_exec) {
+        if let Some(p) = pd.as_ref().filter(|_| !is_exec) {
             // PID.EVENT_ID == ID: forked process, see enrich()
-            let e = String::from_utf8_lossy(g(pd, 1).unwrap().as_bytes()).into_owned();
-            jobs.push(("PID", e, Lazy::F(Box::new(|| num(&re.pidnum))), Lazy::F(Box::new(comm_of_syscall)), p.end() - 1));
+            jobs.push(("PID", text(p.id), Lazy::F(Box::new(|| num("\"pid\":"))), Lazy::F(Box::new(comm_of_syscall)), p.end));
         }
         for (field, e, pid, comm, at) in &jobs {
             let hit = self.lookup(e, pid, comm, recent);
@@ -335,5 +317,59 @@ impl Enricher {
         }
         out.extend_from_slice(&ln[last..]);
         Some(Fast { line: out, eid, ev })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_corpus::{corpus, mutations};
+
+    /// Each matcher finds what its pattern finds, at the same place: in the lines of the corpus, and in lines with random changes.
+    #[test]
+    fn the_matchers_are_the_patterns() {
+        let r = |p: &str| Regex::new(&format!("(?-u){}", p)).unwrap();
+        let id = r(r#"^\{"ID":"([^"\\]+)""#);
+        let key = r(r#""key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)""#);
+        let spawned = r(r#""SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"([^{}]*)\}"#);
+        let ppid = r(r#""PPID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
+        let pid = r(r#""PID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
+        let (ppidnum, pidnum) = (r(r#""ppid":(\d+)"#), r(r#""pid":(\d+)"#));
+        let comm = r(r#""comm":("(?:[^"\\]|\\.)*")"#);
+        let s = Search::new();
+        let mut found = [0; 8];
+        let mut same = |ln: &[u8]| {
+            let first = line_id(ln);
+            for from in [0, first.map_or(ln.len() / 2, |x| x.1)] {
+                let c = |p: &Regex| p.captures_at(ln, from);
+                let group = |p: &Regex| c(p).map(|c| c.get(1).unwrap().as_bytes());
+                let object = |p: &Regex| c(p).map(|c| Process { id: c.get(1).unwrap().as_bytes(), more: c.get(2).unwrap().as_bytes(), end: c.get(0).unwrap().end() - 1 });
+                let named = |name: &str, take: fn(&[u8]) -> Option<&[u8]>| find(&Finder::new(name), ln, from, |b, _| take(b));
+                let ok = [
+                    first == id.captures(ln).map(|c| (c.get(1).unwrap().as_bytes(), c.get(0).unwrap().end())),
+                    find(&s.key, ln, from, |b, _| call(b)) == c(&key).map(|c| (c.get(1).unwrap().as_bytes(), c.get(2).unwrap().as_bytes(), c.get(3).unwrap().as_bytes())),
+                    find(&s.spawned, ln, from, |b, at| process(b, at, true)) == object(&spawned),
+                    find(&s.ppid, ln, from, |b, at| process(b, at, false)) == object(&ppid),
+                    find(&s.pid, ln, from, |b, at| process(b, at, false)) == object(&pid),
+                    named("\"ppid\":", digits) == group(&ppidnum),
+                    named("\"pid\":", digits) == group(&pidnum),
+                    named("\"comm\":", quoted) == group(&comm),
+                ];
+                assert!(ok.iter().all(|x| *x), "{:?} {}", ok, String::from_utf8_lossy(ln));
+                for (n, p) in found.iter_mut().zip([&id, &key, &spawned, &ppid, &pid, &ppidnum, &pidnum, &comm]) {
+                    *n += p.is_match_at(ln, from) as u32;
+                }
+            }
+        };
+        let short = r#"{"ID":"1.0:1","SYSCALL":{"ppid":5,"pid":6,"comm":"a\"b","key":"k\\","ARGV":["0x1","a"],"ARCH":"x","SYSCALL":"dup","PID":{"EVENT_ID":"1.0:1"},"PPID":{"EVENT_ID":"1.0:0"},"SPAWNED_BY":{"EVENT_ID":"1.0:0","pid":5}}}"#;
+        let null = short.replace(r#""k\\""#, "null");
+        let mut lines = corpus();
+        lines.retain(|l| l.len() < 5000);
+        lines.iter().for_each(|l| same(l));
+        // a line has no line end inside
+        for l in mutations(&lines, 4000).chain(mutations(&[short.into(), null.into()], 40000)).filter(|l| !l.contains(&b'\n')) {
+            same(&l);
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{:?}", found);
     }
 }

@@ -158,3 +158,30 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
     out.push(vec![b'['; 10_000]); // deep nesting: serde_json's limit, no stack overflow
     out
 }
+
+/// `n` lines, each one of `seeds` with 1 to 3 random changes: a byte less, one more, another one, or the end cut off.
+pub(crate) fn mutations(seeds: &[Vec<u8>], n: usize) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let mut x: u64 = 0x2545F4914F6CDD1D;
+    let mut rnd = move |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    (0..n).map(move |_| {
+        let mut l = seeds[rnd(seeds.len())].clone();
+        for _ in 0..1 + rnd(3) {
+            if l.is_empty() {
+                break;
+            }
+            let at = rnd(l.len());
+            match rnd(4) {
+                0 => { l.remove(at); }
+                1 => l.insert(at, b",:{}[]\"\\ 0aeE-+.\n"[rnd(17)]),
+                2 => l[at] = rnd(256) as u8,
+                _ => l.truncate(at),
+            }
+        }
+        l
+    })
+}

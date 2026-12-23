@@ -334,7 +334,7 @@ pub(crate) fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_corpus::corpus;
+    use crate::test_corpus::{corpus, mutations};
 
     fn js(s: &str) -> String {
         let mut o = Vec::new();
@@ -419,28 +419,8 @@ mod tests {
         // differential: mutations of real-shaped lines; a "yes" must be a "yes" of serde_json too
         let mut seeds: Vec<Vec<u8>> = corpus().into_iter().filter(|l| l.len() > 20 && l.len() < 5000).collect();
         seeds.push(br#"{"a":[1,2,{"b":"c\"d"}],"e":-1.5E+3,"f":null}"#.to_vec());
-        let mut x: u64 = 0x2545F4914F6CDD1D;
-        let mut rnd = move || {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x
-        };
         let mut yes = 0;
-        for _ in 0..40000 {
-            let mut l = seeds[(rnd() % seeds.len() as u64) as usize].clone();
-            for _ in 0..(1 + rnd() % 3) {
-                if l.is_empty() {
-                    break;
-                }
-                let at = (rnd() % l.len() as u64) as usize;
-                match rnd() % 4 {
-                    0 => { l.remove(at); }
-                    1 => l.insert(at, b",:{}[]\"\\ 0aeE-+.\n"[(rnd() % 17) as usize]),
-                    2 => l[at] = (rnd() % 256) as u8,
-                    _ => l.truncate(at),
-                }
-            }
+        for l in mutations(&seeds, 40000) {
             if clearly_valid_json(&l) {
                 yes += 1;
                 assert!(serde_json::from_slice::<serde_json::Value>(&l).is_ok(), "yes for invalid: {}", String::from_utf8_lossy(&l));
