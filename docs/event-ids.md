@@ -884,7 +884,7 @@ auditd-modular-stealthwatch KNOCK raddr=192.0.2.7 ports=7000,8000,9000 opened=22
 | Record | EventID, DET | When |
 | :--- | :--- | :--- |
 | `PROGRAM signs=.. kind=file\|script file=..` | 166 | a program or script of no package starts and has one of the signs below |
-| `PROCESS signs=..` | 167 | a running process has one; looked for every five seconds, `delay` at once |
+| `PROCESS signs=..` | 167 | a running process has one; looked for every five seconds in its first 20 s, then every 15 s, `delay` at once |
 | `HIDDEN_MODULE name=.. seen=proc\|sysfs\|ftrace` | 168, DET-169 | a kernel module is in one of the lists only, at two looks ten seconds apart; `seen`: where it is |
 | `KERNEL_HOOK function=.. by=.. module=..` | 168, DET-169 | code of a module is called for a kernel function |
 | `PROCESS_COVERED target_pid=N fs=..` | 168, DET-170 | something is mounted at `/proc/N` |

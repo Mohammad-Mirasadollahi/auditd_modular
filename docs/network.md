@@ -38,7 +38,8 @@ Listening sockets are EventID 125 (`bind`, DET-030, now also 32-bit and `socketc
 ## Inbound connections
 Audit cannot see the peer of an accepted connection (below), so the process watcher (`auditd-modular-procwatch`,
 `deploy.sh --procwatch`) asks the kernel's socket diagnostics (`NETLINK_SOCK_DIAG`, [sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html))
-once a second for every TCP socket in LISTEN or ESTABLISHED, IPv4 and IPv6. An ESTABLISHED socket whose local port is
+for every TCP socket in LISTEN or ESTABLISHED, IPv4 and IPv6, once a second when the kernel accepted a connection since
+the last look (`PassiveOpens` in `/proc/net/snmp`). An ESTABLISHED socket whose local port is
 a listening port and that was not there at the previous look is an accepted connection (DET-082, EventID 3):
 
 ```

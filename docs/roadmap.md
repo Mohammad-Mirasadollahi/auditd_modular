@@ -10,7 +10,7 @@ the pipeline: [design.md](design.md#limitations). State of 1.5.0.
 | :--- | :--- | :--- |
 | 1 Process creation | 1 | command line, parent, `ProcessGuid` (Laurel's `SYSCALL.PID.EVENT_ID`), `Hashes` (SHA-256 of the executable, Laurel `exe-hash`, up to 10 MB) |
 | 2 File creation time changed | 2 | Linux cannot set a file's creation time: any change of its timestamps (timestomping) |
-| 3 Network connection | 3 | outbound (`connect`, `sendto`/`sendmsg`/`sendmmsg`; trusted system programs not recorded) and inbound TCP, read once a second from the kernel's socket diagnostics, with the peer address and the process that holds the socket (pid, comm, exe) ([network.md](network.md#inbound-connections)) |
+| 3 Network connection | 3 | outbound (`connect`, `sendto`/`sendmsg`/`sendmmsg`; trusted system programs not recorded) and inbound TCP, read from the kernel's socket diagnostics within a second of an accepted connection, with the peer address and the process that holds the socket (pid, comm, exe) ([network.md](network.md#inbound-connections)) |
 | 4 Sysmon service state changed | 4 | the audit pipeline's own services |
 | 5 Process terminated | 5 | normal exit (`exit_group`) and killed by a signal (process watcher) |
 | 6 Driver loaded | 6 | kernel module loaded, with `EVENT.Module` {Name, Path, Hashes}: the hash of the module file from IMA (`deploy.sh --ima`), also for a module loaded from a memfd, and `Signature` {Signed, Issuer, KeyId, HashAlgorithm} read from the module file ([event-ids.md](event-ids.md#how-the-eventid-is-chosen)) |

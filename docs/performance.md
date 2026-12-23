@@ -443,8 +443,19 @@ used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used abo
 ## Process watcher: host state every two seconds (EventIDs 150-152)
 Lab (2026-12-21, about 250 processes, rules loaded): the thread uses about 1.6 % of one core, the whole watcher about 2.2 %
 and 3.5 MB of memory. Most of it is the search for hidden processes: one `getpgid` for each possible pid (4 194 304)
-spread over 15 minutes; all at once (`--hidden-scan`) it takes 4 s. A shell whose standard input is a Unix socket is asked
-for a network connection only every 30 s: each question makes the kernel walk its whole connection table.
+spread over 15 minutes; all at once (`--hidden-scan`) it takes 4 s.
+
+**Less work at rest (lab, 2026-12-23, about 250 processes).** The whole watcher used 3.2 % of one core before and 1.2 to 1.5 % after:
+- The pids above the last one given (`/proc/loadavg`) are asked once in two hours, those below still in 15 minutes.
+- `/proc/PID/exe` is read again when the kernel tells of a new program in that process, and for all every 30 s, not every 2 s.
+- The table of TCP sockets is read when the kernel accepted a connection (`PassiveOpens`) and once more after that. A new connection on a
+  port without a listener is looked at a second time: a listener made while the table is read is missing in it (1 of 100 connections
+  that came at once after their listener was not told; after the change 0 of 300).
+- A socket on the standard input of a shell is asked for its protocol (`system.sockprotoname`) first; for a Unix socket the kernel no longer walks
+  its connection table. With 5 000 connections open the watcher used 10.9 % before that and 0.8 to 1.0 % after, and the discovery watcher, which
+  hears those walks, 3.1 % and less than 0.3 %.
+- An interpreter that has run for a minute is looked at every 6 s, not every 2 s. With 3 000 idle Python processes: 15 % before, 7.8 % after.
+- The end of a thread that is not the main one stays in the kernel (a socket filter).
 
 ## Correlated detections in the enricher
 Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two runs each): 1.17 s of CPU before (1.4.1), 1.64 s
@@ -455,6 +466,8 @@ created files are parsed once more; deletes are counted on the raw line.
 Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of one core), 7 MB of memory, most of it the hashes of
 148 330 package paths. In 40 s of ordinary work the probed functions were called by this project's own programs, git and the
 virtual machine's agent only; walks through directories are counted in the kernel. No record but those of the tests.
+A thread that passed 100 lookups is left out in the kernel until its ten seconds end (2026-12-23): a scan of 90 000 paths a second cost 36 % of
+one core and lost events before, and nothing measurable after; the program that scans runs at 6 instead of 12 us a path.
 Under a load of 600 program starts in 6.7 s, half of them Python (whose command line is read at each start), it used 0.15 s of CPU.
 
 ## Byte count watcher (EventIDs 158, 159)
@@ -592,7 +605,11 @@ close, median of 7 x 10 000, mean of two rounds with the service stopped and run
 | `/dev/null` | 10.4 us | 15.6 us |
 
 So 5 to 9 microseconds for each open: 1 000 opens a second cost less than 1 % of a core, a server that opens 100 000 files a second pays more than
-half a core and should do without this watcher. The watcher itself: about 0.2 % of one core and 5 MB of memory.
+half a core and should do without this watcher. The watcher itself: 0.3 to 0.8 % of one core and 5 to 19 MB of memory.
+
+Since 2026-12-23 the names of a written file are read only when 64 KB or more were written to it. Lab, all watchers running, median of five
+rounds, before and after: open and close of a public file 12.6 and 9.7 us (part of it from the stealth watcher), a file opened, written and closed
+20.5 and 17.3 us.
 
 ## Stealth watcher (EventIDs 166 to 170)
 Its probes run in the program that writes, sleeps, opens or starts something. Lab (2026-12-22, two virtual CPUs, kernel 7.0, all other watchers running), CPU time of
@@ -606,8 +623,17 @@ one call, median of 7 rounds, mean of two runs with the service stopped and runn
 | start and end of `/bin/true` | 2.11 ms | 2.14 ms |
 
 So half a microsecond for each write: 10 000 writes a second cost 0.5 % of a core, a server that makes 200 000 a second pays 10 % and should do without
-this watcher. The watcher itself: 0.5 to 0.9 % of one core at rest with 240 processes (every process is looked at each five seconds, so it grows with their number)
-and about 25 MB of memory; 52 MB was the most seen (limit 64 MB).
+this watcher. The watcher itself: 0.5 to 0.8 % of one core at rest with 240 processes, 4.7 to 6.9 % with 3 000 more (every process is looked at each five
+seconds, so it grows with their number) and 10 to 34 MB of memory; at the start, while it reads the lists of installed files, its control group reached 59 MB
+(limit 64 MB, not reached any more; before 2026-12-23 it was, 308 times).
+
+## Programs that start, and threads
+Four watchers (byte counts, collection, discovery, stealth) read the program that starts, each for itself: one service for all would be one place whose failure ends all
+four. Lab, 2026-12-23, 100 starts of `/bin/true` a second, microseconds of processor time per start, before and after: stealth 967 and 430 to 585,
+discovery 201 and 71 to 97, collection 355 and 330 to 373, byte counts 345 and 308 to 356; the last two did not change. The start itself took 3.6 ms before and 3.0 to 3.2 ms after (median).
+New threads are kept in a table of the kernel, read every five seconds or when a thread is not found in `/proc`; a line for each woke the three watchers
+each time. 300 threads a second cost the collection watcher 52 us each before and 2 to 29 after, the byte counts 49 and 3 to 12. A thread that starts
+and ends between the reading and the clearing of that table is not named; what it did is still told.
 
 ## Run it
 ```sh
