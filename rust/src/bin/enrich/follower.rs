@@ -131,7 +131,7 @@ impl Follower {
         false
     }
 
-    /// Calls `each` for the complete lines available now.
+    /// Calls `each` for the complete lines available now, until it returns false.
     pub(crate) fn lines(&mut self, mut each: impl FnMut(&[u8]) -> bool) {
         self.lines_and_next(|ln, _| each(ln))
     }
@@ -142,8 +142,11 @@ impl Follower {
             self.chunk = vec![0u8; 1 << 20];
         }
         loop {
-            let n = self.f.read(&mut self.chunk).unwrap_or(0);
-            if n > 0 {
+            // lines left from a call that ended early come first: they would wait for the next write, or for a rotation, which
+            // takes what is in the buffer for one line
+            let left = memchr::memchr(b'\n', &self.buf).is_some();
+            let n = if left { 0 } else { self.f.read(&mut self.chunk).unwrap_or(0) };
+            if left || n > 0 {
                 let mut buf = std::mem::take(&mut self.buf);
                 buf.extend_from_slice(&self.chunk[..n]);
                 let mut start = 0;
@@ -227,5 +230,32 @@ mod tests {
         let ram = Follower::new(&p, None, 0).unwrap().in_ram();
         let _ = std::fs::remove_file(&p);
         assert!(ram && !Follower::new("/proc/self/stat", None, 0).unwrap().in_ram());
+    }
+
+    /// A call that ends early (a stop or a reload) leaves lines in the buffer: the next one goes on with them, also when nothing
+    /// new was written or the file was rotated meanwhile.
+    #[test]
+    fn lines_left_in_the_buffer_come_next() {
+        let dir = std::env::temp_dir().join(format!("acc-enrich-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("audit.log");
+        std::fs::write(&p, "1\n2\n3\n4\n5").unwrap();
+        let mut f = Follower::new(p.to_str().unwrap(), None, 0).unwrap();
+        let some = |f: &mut Follower, n: usize| {
+            let mut got = Vec::new();
+            f.lines(|ln| {
+                got.push(String::from_utf8_lossy(ln).into_owned());
+                got.len() < n
+            });
+            (got.join(","), f.position().1)
+        };
+        assert_eq!(some(&mut f, 1), ("1".into(), 2));
+        assert_eq!(some(&mut f, 1), ("2".into(), 4));
+        std::fs::rename(&p, dir.join("audit.log.1")).unwrap();
+        std::fs::write(&p, "6\n").unwrap();
+        assert_eq!(some(&mut f, 9), ("3,4,5,6".into(), 2));
+        assert!(some(&mut f, 9).0.is_empty() && f.lost.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
