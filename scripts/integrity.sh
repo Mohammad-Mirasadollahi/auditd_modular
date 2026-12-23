@@ -137,8 +137,8 @@ fi
 if [ -f /etc/systemd/system/auditd-modular-stealthwatch.service ] && systemctl is-enabled --quiet auditd-modular-stealthwatch.service 2>/dev/null; then
   systemctl is-active --quiet auditd-modular-stealthwatch.service || add "stealthwatch not running"
 fi
-# The skip rule (02-skip-unwatched.rules) must not hold a syscall that another loaded rule names: that rule would
-# never fire (docs/performance.md, "Skip rule for unwatched syscalls")
+# The skip rule and the gates (02-skip-unwatched.rules) must not end a call that another loaded rule can match: that rule
+# would never fire (docs/performance.md, "Skip rule for unwatched syscalls")
 if [ -x /usr/local/sbin/auditd-modular-skip-rules ] && auditctl -l | grep -q -- "key=auditd_modular_skip"; then
   r=$(/usr/local/sbin/auditd-modular-skip-rules --check 2>&1) || add "$r (run: deploy.sh --rules none --apply)"
 fi

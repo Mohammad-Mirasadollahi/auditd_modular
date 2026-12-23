@@ -35,7 +35,7 @@ for f in scripts/*.sh scripts/deploy/*.sh tests/acceptance/run.sh tests/acceptan
   bash -n "$f" 2>"$T/err"; res $? "bash -n $f"
 done
 # constructs dash does not have (comments and awk/python text aside: only lines that start with code)
-bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *\(|\$\x27|<<<|echo -e |set -o pipefail)' scripts/*.sh scripts/deploy/*.sh \
+bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *(\(\)|\{)|\$\x27|<<<|echo -e |set -o pipefail)' scripts/*.sh scripts/deploy/*.sh \
       tests/acceptance/run.sh tests/acceptance/lib.sh tests/acceptance/cases/*.sh \
       | grep -v 'awk\|python' || true)
 [ -z "$bad" ]; res $? "no bash-only constructs in the scripts${bad:+: $bad}"
@@ -76,6 +76,11 @@ echo "== skip rule"
 for sc in chown32 fchown32 lchown32 truncate64 ftruncate64; do
   grep -E '^KEEP=' scripts/gen-skip-rules.sh | grep -qw "$sc"; res $? "gen-skip-rules.sh keeps $sc out of the skip rule"
 done
+# the first rule that matches is the same with and without the generated block: over rules.d/, and over what is loaded
+run 0 "same rule wins" "skip rule and gates hide no rule of rules.d/ (skip_rules.py)" python3 -I tests/scripts/skip_rules.py
+if [ "$(id -u)" -eq 0 ] && auditctl -l 2>/dev/null | grep -q -- "key=auditd_modular_skip"; then
+  run 0 "same rule wins" "skip rule and gates hide no loaded rule (skip_rules.py --live)" python3 -I tests/scripts/skip_rules.py --live
+else echo "SKIP  skip_rules.py --live: not root, or no skip rule loaded"; fi
 
 echo "== acceptance runner"
 n=$(cat tests/acceptance/cases/*.sh | grep -c '^t[0-9]*()')
