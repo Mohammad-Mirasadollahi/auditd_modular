@@ -111,6 +111,7 @@ fn input_lost_text(why: &str, n: u64, input: &str) -> String {
 fn main() {
     // Our process name starts with "auditd-modular-": a "pkill -HUP auditd" without -x must not kill us
     auditd_modular::version_flag("auditd-modular-enrich");
+    auditd_modular::small_heap();
     let a = parse_args();
     if a.classify {
         return classify_mode();
