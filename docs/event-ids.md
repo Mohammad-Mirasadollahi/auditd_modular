@@ -105,7 +105,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 116 | ExploitPrimitive | a kernel feature often used by exploits (`userfaultfd`, `AF_ALG` socket by a non-root user) | — |
 | 120 | KernelModuleUnload | a kernel module was unloaded | — |
 | 121 | KernelImageLoad | a new kernel was loaded (`kexec`) | — |
-| 122 | BpfProgram | an eBPF program or map was used (`bpf` syscall, kernel `BPF` record: load/unload) | — |
+| 122 | BpfProgram | an eBPF program or map was used (`bpf` syscall, kernel `BPF` record: load/unload). An `op=UNLOAD` comes without a process; the `LOAD` with the same `prog-id` names it ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
 | 123 | SocketFilterAttach | a BPF filter was attached to a socket | — |
 | 124 | IoUringSetup | an io_uring instance was created (its I/O bypasses syscall auditing) | — |
 | 125 | NetworkBind | a process bound a network port (`bind`), or listens on one that the kernel chose without a `bind` (discovery watcher, `auditd-modular-enumwatch LISTEN_UNBOUND`) | — |
@@ -119,7 +119,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 133 | FirewallConfigChange | the kernel firewall (netfilter) configuration changed | — |
 | 134 | TerminalInput | what was typed in an interactive session: the kernel's TTY audit records (`TTY`, `pam_tty_audit`, `deploy.sh --tty-audit`) and, as soon as Enter is pressed, each line of bash (shell watcher, `USER` record `auditd-modular-shellwatch LINE`), with the lines in `EVENT.Terminal` and the lines that hide or clear the shell history (section "Terminal input") | — |
 | 135 | ServiceStateChange | another systemd service started or stopped | — (Sysmon 4 covers only Sysmon itself) |
-| 136 | InterfacePromiscuous | a network interface entered (`prom` not 0) or left (`prom` 0) promiscuous mode | — |
+| 136 | InterfacePromiscuous | a network interface entered (`prom` not 0) or left (`prom` 0) promiscuous mode. When it is left because a packet socket is closed, the event has no process; the one that entered it names the process | — |
 | 140 | IntegrityCheck | result of the audit configuration integrity check (OK / ALERT / BASELINE) | — |
 | 141 | CapacityWarning | the capacity monitor's warning or alert (above the ceiling, queue filling, records lost) | — |
 | 142 | ProcessWatchStatus | the process watcher's own status (started, stopping, kernel events lost); `INFO started version=X` of the process, DNS, shell and discovery watchers gives the version that runs from then on | — |

@@ -356,45 +356,81 @@ denial), it marks the syscall to be recorded (`auditsc_get_stamp` sets `AUDIT_ST
 at the exit overrides that, and the record then comes alone. (Corrected in 1.0.1: 1.0.0 said such records came
 alone before too, from a seccomp test; seccomp logs before the syscall's audit context starts, so it proved
 nothing.) Lab: a `BPF` unload during a skipped `close` came without its `SYSCALL` record. So the syscalls during
-which the kernel writes the records the EventIDs use are never skipped: `sendto`, `sendmsg`, `sendmmsg`,
-`socketcall` (`USER`, `CONFIG_CHANGE`, account and service records), `setsockopt` (`NETFILTER_CFG` of legacy
-iptables), `bpf` and the syscalls that release a BPF fd (`close`, `close_range`, `dup2`, `dup3`), `init_module`,
-`finit_module`, `delete_module`, `execve`, `execveat` (`BPRM_FCAPS`). Other records written during a skipped syscall
-or a gated read-only open (below), such as AppArmor denials or IMA measurements, come without their `SYSCALL`
+which the kernel writes the records the EventIDs use are never skipped as a whole: `sendto`, `sendmsg`, `sendmmsg`,
+`socketcall` (`USER`, `CONFIG_CHANGE`, `NETFILTER_CFG`, account and service records), `setsockopt` and `ioctl`
+(`NETFILTER_CFG` of legacy iptables, `ANOM_PROMISCUOUS`), `bpf`, `init_module`, `finit_module`, `delete_module`, `execve`,
+`execveat` (`BPRM_FCAPS`). Other records written during a skipped syscall
+or a gated one (below), such as AppArmor denials or IMA measurements, come without their `SYSCALL`
 record; on the lab none occurred in 62 000 events. A host that needs them: create
 `/etc/auditd-modular/no-skip-rules` and run `deploy.sh --rules none --apply`; the generated file then holds no rule
-(and the integrity check says `skip rule: off`). The acceptance tests (1-66) run with the rules loaded.
+(and the integrity check says `skip rule: off`). The acceptance tests run with the rules loaded.
+
+`close`, `close_range`, `dup2` and `dup3` were kept as well until 2026-12-23, for the record of a `BPF` program that is unloaded
+when its last descriptor is closed. They are among the busiest syscalls of all, and each call passed every rule. Now they
+are skipped, and two records come without a process, about five seconds late (Laurel waits that long for the rest of an
+event): `BPF` `op=UNLOAD` (EventID 122; the `LOAD` event with the same `prog-id` names the process) and `prom=0`, the end of
+promiscuous mode, when a packet socket is closed (EventID 136; its beginning names the process). A program that just ends
+always gave both that way.
 
 **Keeping it right.** A rule added later for a skipped syscall would be dead: the skip rule comes first. So
 `deploy.sh` runs the generator after every load (and loads again when the list changed), and the integrity check
 (`auditd-modular-integrity`) reports `ALERT ... skip rule hides: <syscalls>` when a loaded rule names a syscall that
 the skip rule holds. After loading rules by hand, run `sh scripts/gen-skip-rules.sh --apply && augenrules --load`.
 
-**Gate for read-only opens.** `openat` cannot be skipped: writes to watched files go through it. But a watch with
-`-p wa` (≈ 165 of the 167 watches) can never match an open for reading: for `open`/`openat` the kernel matches a
-rule's permissions against the access mode of the flags only (`ACC_MODE(flags)`: read-only gives "read"), not
-against the syscall class (`audit_match_perm` in kernel/auditsc.c). Still, every read-only `openat` walked all of
-them. So `02-skip-unwatched.rules` also holds, after the skip rules, a gate for the read-only flag values that make
-up ≈ 96% of opens on the lab (bpftrace, 25 s: `O_RDONLY|O_CLOEXEC` 2 174, `opendir` 218, `O_RDONLY` 147,
-`O_DIRECTORY|O_CLOEXEC` 83): for each value V, a copy of every loaded rule that can match an `openat` with flags
-exactly V, in load order, restricted to it (`-S openat -F a2=V`), then `-a never,exit -S openat -F a2=V`. A rule can
-match such an open when it names `openat` and its permissions include `r` (or it has none) and its own flag tests
-hold for V; watches with `r` are copied as `-F path=` (`dir=` for a directory) with their permissions. On the lab
-that is 5 rules (`/etc/shadow`, `/etc/gshadow`, `/dev/mem`, `/dev/sda`; the disk watches are generated per host). Since every rule that could
-match comes first, in the same order, the first rule that matches such an open, and so its key and action, is the
-same as before; the gate only ends the walk (a record the kernel writes during such an open then comes without
-its `SYSCALL` record, as above). The copies carry no `perm=`: it holds for these opens when it has `r`, and with
-`perm=` auditctl adds the syscalls of its classes to the rule. Other syscalls only pass the gate's syscall mask. A b64 exit rule
-without a syscall list (it could match any open) turns the gate off. Only b64: 32-bit programs pass other flags.
+**Gates.** A syscall that a few rules name cannot be skipped, but nearly all of its calls match none of them and still passed
+the whole list. So `02-skip-unwatched.rules` also holds, after the skip rules, gates (b64 only: 32-bit programs are rare). A gate
+is a copy of every loaded rule that can match the call, in load order and restricted to it, then a `never` rule for it. Every
+rule that could match comes first, in the same order, so the rule that wins, its key and its action are the same as
+before; the gate only ends the walk.
 
-The integrity check also regenerates the gate from the loaded rules and reports `skip rule hides: open-gate-stale`
-when it differs from the loaded one (a rule added since that could match a read-only open would be hidden).
+- **Read-only opens**, for the four flag values that make up ≈ 96% of opens on the lab (bpftrace, 25 s: `O_RDONLY|O_CLOEXEC`
+  2 174, `opendir` 218, `O_RDONLY` 147, `O_DIRECTORY|O_CLOEXEC` 83): for each value V the rules that can match an `openat` with
+  flags exactly V (`-S openat -F a2=V`). For `open`/`openat` the kernel matches a rule's permissions against the access mode of
+  the flags only (`ACC_MODE(flags)`: read-only gives "read"), not against the syscall class (`audit_match_perm` in
+  kernel/auditsc.c), so a watch with `-p wa` can never match one. The copies carry no `perm=`: it holds for these opens when it
+  has `r`, and with `perm=` auditctl adds the syscalls of its classes to the rule.
+- **Syscalls of the class "read"**: `readlink`, `readlinkat`, `getxattr`, `listxattr` and their relatives.
+- **Syscalls of no permission class**: `socket`, `connect`, `prctl`, `kill` and its relatives, and `ioctl`, `setsockopt`, `sendto`,
+  `sendmsg`, `sendmmsg`. During the last five the kernel writes records of its own, so their `never` rules leave out the calls
+  that can cause one, and these still pass every rule: the ioctls of sockets (0x8900 to 0x89FF, linux/sockios.h) and
+  `TIOCSTI`; `setsockopt` of level `SOL_PACKET`, of the options from 64 on (netfilter) and of those that attach BPF programs; every
+  send of root, of a logged-in user or of a setuid program (a netlink message is a send too). What ends early is a send to a
+  Unix socket, and any send of a service that runs without root rights and without a login.
+
+Lab, 2026-12-23 (2 vCPU, kernel 7.0, 660 rules before, 716 with the gates), ns for each call, the least of seven rounds:
+
+| Call | Before | Now |
+| :--- | ---: | ---: |
+| `close` | 3 700 | 860 |
+| `dup` and `close` | 4 700 | 1 790 |
+| `ioctl` | 3 700 | 1 050 |
+| `setsockopt` | 4 000 | 1 220 |
+| `socket` and `close` | 13 000 | 6 000 |
+| `openat` read-only and `close` | 10 300 | 6 500 |
+| `openat` for writing and `close` | 11 600 | 9 400 |
+| `sendto` with UDP (audited) | 17 800 | 13 700 |
+| `send` of a service without a login | 7 800 | 4 200 |
+| `send` of root or a logged-in user | 7 600 | 7 600 |
+| `kill` with signal 0 | 6 000 | 3 000 |
+| `stat` (skipped before as well) | 1 700 | 1 700 |
+
+A rule that matches costs its key as well: the kernel copies the key for each call (40 to 80 ns), so only the last rule of the
+file carries one (`auditd_modular_skip`): it marks the end of the generated block. Each copy also names `afs_syscall`, a number that
+was never used: the kernel refuses a rule that is loaded already, and a copy of a rule for gated syscalls only would be one.
+
+A b64 exit rule without a syscall list (it could match any call) turns the gates off. `tests/scripts/skip_rules.py` checks the
+file: for some 12 000 calls, among them one for each rule, the same rule must win with and without the block, over `rules.d/`
+(no root needed) and with `--live` over the rules that are loaded.
+
+The integrity check regenerates the gates from the loaded rules. It reports `skip rule hides:` and `gate-stale` (a rule was added
+since that a gate could hide), `not-loaded:N-of-M` (part of the file is not loaded), `new-watch-permissions:P` (a watch with a
+permission set the file was not made for), `b64:NAME` or `b32:NAME` (a rule names a skipped syscall) or `b64:all-syscalls`.
 
 **32-bit twins.** Every syscall rule has an `arch=b32` twin next to it (docs/detection-registry.md, "32-bit
 programs"): 67 rules more, 414 in all on the lab (measured with 66). The kernel checks each rule of the list in turn
 (`audit_filter_syscall` in kernel/auditsc.c), so a 64-bit syscall that walks the whole list passes them too; a
-skipped syscall and a gated read-only open do not walk it. Lab, 2026-12-17 (2 vCPU, kernel 7.0), `close(-1)` (never
-skipped: see above), best of 8 runs of 300 000 calls, twice: 3 342 / 3 566 ns with the twins, 2 753 / 2 813 ns
+skipped syscall and a gated call do not walk it. Lab, 2026-12-17 (2 vCPU, kernel 7.0), `close(-1)` (which walked
+the whole list then), best of 8 runs of 300 000 calls, twice: 3 342 / 3 566 ns with the twins, 2 753 / 2 813 ns
 without, about 0.55 µs (≈ 8 ns a rule, ≈ 20%) more. Putting the twins together at the end of the list behind a
 `-a never,exit -F arch=b64 -S all` rule measured 2 845 / 2 961 ns, but every b64 rule loaded after it (a host rule
 file named later, `auditctl -a`) would then never match, so the twins stay next to their rules.
@@ -556,8 +592,8 @@ the challenge also counting events auditd dropped for Laurel):
 3. With `q_depth 8192` the SIGKILL storm lost a few events in 5 000 here, unseen by the kernel counter
    ([Plugin queue](#plugin-queue)).
 4. The skip rule removed most of it for `stat`, `read`, `getppid`, the gate for read-only opens most of it for
-   `open` (`openat` + `close` 8.8 -> 6.7 µs; [Skip rule](#skip-rule-for-unwatched-syscalls)). What remains: `close`
-   still walks every rule (≈ 2 µs; skipping it would drop the `SYSCALL` record of BPF unloads), and the audit
+   `open` (`openat` + `close` 8.8 -> 6.7 µs; [Skip rule](#skip-rule-for-unwatched-syscalls)). What remained then: `close`
+   walked every rule (≈ 2 µs; skipped since 2026-12-23), and the audit
    context itself, with no rule walked: +26% `getppid`, +23% `read`, +42% `stat`, +29% `openat` on the lab. So the
    25% budget cannot be met while rules are loaded.
 5. Laurel (v0.8.2, not part of this project): its process table and caches grow while thousands of processes

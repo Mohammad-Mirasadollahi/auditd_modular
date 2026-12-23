@@ -107,7 +107,7 @@ Loaded by `augenrules` in file-name order. Each module can be deployed and measu
 | File | Covers | Registry |
 | :--- | :--- | :--- |
 | `00-base.rules` | `-D`, buffer (`-b 32768`), failure mode (`-f 1`), `--backlog_wait_time 0` (never block), `-c` | — |
-| `02-skip-unwatched.rules` | **generated per host** by `scripts/gen-skip-rules.sh` after every load: one `never,exit` rule per arch for the syscalls no other rule can match, so the kernel stops at the first rule for them instead of walking the whole list ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
+| `02-skip-unwatched.rules` | **generated per host** by `scripts/gen-skip-rules.sh` after every load: one `never,exit` rule per arch for the syscalls no other rule can match, then gates (copies of the rules that can match a busy syscall, then `never` for it), so the kernel stops there instead of walking the whole list ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
 | `03-kernel-filters.rules` | only on a host **without** the enricher (`deploy.sh --no-enrich`): kernel `never` rules for thread creation (`CLONE_VM` in `a0`) and xattr changes on cgroupfs; with the enricher these are rules of the config file ([config.md](config.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)) | — |
 | `04-exec-privesc.rules` | execs that gain root through a setuid binary (`-C uid!=euid -F euid=0`; must sort before 05 and 10), `clone` with new namespaces (before 11) | DET-011, 068 |
 | `05-exec-tmpdir.rules` | execs from `/tmp`, `/var/tmp`, `/dev/shm` (key `tactic_execution_tmp`; must sort before 10) | DET-054 |

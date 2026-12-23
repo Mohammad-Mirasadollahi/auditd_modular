@@ -594,7 +594,7 @@ access = ["read", "write"]           # any of "read", "write", "attr"
 
 **How it is applied.** `deploy.sh --config --apply` checks the file, writes one line per watch,
 `-w PATH -p PERMS -k NAME` (`read` r, `write` w, `attr` a), to `/etc/audit/rules.d/98-config-watch.rules`, loads the
-rules and regenerates the skip rule and the read gate (`02-skip-unwatched.rules`: without that, the gate would end
+rules and regenerates the skip rule and the gates (`02-skip-unwatched.rules`: without that, a gate would end
 read-only opens before they reach a new read watch), then the integrity baseline. With no watch the file is removed.
 A reload of the enricher (`systemctl reload`) does not change kernel rules: run deploy. Watches work without the
 enricher too (`--no-enrich`): they are kernel rules.
