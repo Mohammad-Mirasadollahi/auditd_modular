@@ -12,7 +12,7 @@
 //! https://man7.org/linux/man-pages/man1/bash.1.html, T1070.003 https://attack.mitre.org/techniques/T1070/003/, T1690
 //! https://attack.mitre.org/techniques/T1690/.
 
-use auditd_modular::{laurel_decode, laurel_encode};
+use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use serde_json::{Map, Value};
 use crate::json::py_int;
 use crate::tty::user_fields;
@@ -79,7 +79,7 @@ pub(crate) fn file_event(ev: &Map<String, Value>, kind: impl Fn(i64) -> Option<&
     }
     let (path, created) = file(ev)?;
     let call = sc.get("SYSCALL").and_then(|s| s.as_str()).unwrap_or("");
-    let exe = String::from_utf8_lossy(&laurel_decode(sc.get("exe").and_then(|e| e.as_str()).unwrap_or(""))).into_owned();
+    let exe = laurel_text(sc.get("exe").and_then(|e| e.as_str()).unwrap_or(""));
     let arg = |n: usize| sc.get("ARGV").and_then(|a| a.get(n)).and_then(|a| match a {
         Value::String(s) => i64::from_str_radix(s.trim_start_matches("0x"), 16).ok(),
         v => v.as_i64(),

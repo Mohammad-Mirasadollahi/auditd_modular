@@ -17,7 +17,8 @@
 //! The URLs are in docs/detection-registry.md. The lists and limits are this project's choice.
 
 use std::sync::OnceLock;
-use auditd_modular::{laurel_decode, laurel_encode};
+use memchr::memchr2_iter;
+use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use regex::Regex;
 use serde_json::{Map, Value};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
@@ -58,7 +59,19 @@ pub(crate) const SECURITY_UNITS: &[&str] = &[
 ];
 const SECURITY_PREFIXES: &[&str] = &["auditd-modular-", "falco"];
 
-fn miner() -> &'static Regex {
+/// The arguments of a miner. The pattern has no text that all its forms start with, so a search goes through every byte: a long
+/// line without a "+", "-o" or "--" and one of these letters, of which each form has one, is not searched.
+fn miner(line: &str) -> Option<&str> {
+    let b = line.as_bytes();
+    let near = |i: usize| b[i] == b'+' || match (b.get(i + 1), b.get(i + 2)) {
+        (Some(b'o' | b'O'), _) => true,
+        (Some(b'-'), Some(c)) => b"dnac".contains(&c.to_ascii_lowercase()),
+        _ => false,
+    };
+    memchr2_iter(b'+', b'-', b).any(near).then(|| miner_pattern().find(line)).flatten().map(|m| m.as_str())
+}
+
+fn miner_pattern() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?i)stratum2?\+(?:tcp|udp|ssl|tls)://|--donate-level\b|--nicehash\b|--algo[= ]rx/|--coin[= ]monero\b|\s-o\s+pool\.").unwrap())
 }
@@ -72,9 +85,14 @@ fn piped() -> &'static Regex {
         r#"|(?:\b(?:ba|da|z|k|a)?sh\s+(?:-\S+\s+)*|\beval\s+|\bsource\s+|(?:^|[;&]\s*)\.\s+)["']?(?:\$\(|<\(|`)\s*(curl|wget|fetch|lynx)\s"#)).unwrap())
 }
 
-fn dump_path() -> &'static Regex {
+/// The number of the process whose memory an argument names.
+fn dump_path(arg: &str) -> Option<&str> {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?:^|=)/proc/([0-9]+)/(?:task/[0-9]+/)?mem$").unwrap())
+    if !arg.ends_with("/mem") {
+        return None;
+    }
+    let r = R.get_or_init(|| Regex::new(r"(?:^|=)/proc/([0-9]+)/(?:task/[0-9]+/)?mem$").unwrap());
+    r.captures(arg)?.get(1).map(|m| m.as_str())
 }
 
 /// One successful program start, decoded.
@@ -99,9 +117,9 @@ impl Exec {
         }
         let n = |k: &str| sc.get(k).and_then(py_int);
         let set = |v: Option<i64>| v.filter(|x| *x != u32::MAX as i64 && *x >= 0);
-        let exe = String::from_utf8_lossy(&laurel_decode(sc.get("exe")?.as_str()?)).into_owned();
+        let exe = laurel_text(sc.get("exe")?.as_str()?);
         let argv: Vec<String> = ev.get("EXECVE").and_then(|e| e.get("ARGV")).and_then(|a| a.as_array()).map(|a| {
-            a.iter().filter_map(|x| x.as_str()).map(|s| String::from_utf8_lossy(&laurel_decode(s)).into_owned()).collect()
+            a.iter().filter_map(|x| x.as_str()).map(laurel_text).collect()
         }).unwrap_or_default();
         let name = program(&exe, argv.first().map_or("", |s| s.as_str())).to_string();
         let parent = sc.get("SPAWNED_BY").and_then(|s| s.get("exe")).and_then(|e| e.as_str()).map(|e| stem(base(e)).to_string())
@@ -353,10 +371,10 @@ impl Execs {
         let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
         self.ran.put(x.pid, t, ran(&x.exe, &x.argv, cwd.as_deref(), id));
 
-        if let Some(m) = miner().find(&line) {
+        if let Some(m) = miner(&line) {
             // the search words of a grep are not a miner
             if !matches!(name, "grep" | "rg" | "sed" | "awk" | "gawk" | "mawk") {
-                out.push(Finding::new(MINING_DET).with("Mining", obj(&[("Indicator", "Arguments".into()), ("Value", m.as_str().trim().into())])));
+                out.push(Finding::new(MINING_DET).with("Mining", obj(&[("Indicator", "Arguments".into()), ("Value", m.trim().into())])));
             }
         }
         out.extend(self.service_shell(ev, &x));
@@ -377,7 +395,7 @@ impl Execs {
         let gcore = x.argv.iter().take(2).any(|a| base(a) == "gcore");
         // these name the file without reading it
         let looks = matches!(name, "ls" | "stat" | "grep" | "rg" | "readlink" | "test" | "chmod" | "chown");
-        let dumped = x.argv.iter().filter(|_| !looks).find_map(|a| dump_path().captures(a)).and_then(|c| c[1].parse::<i64>().ok());
+        let dumped = x.argv.iter().filter(|_| !looks).find_map(|a| dump_path(a)).and_then(|p| p.parse::<i64>().ok());
         if gcore || dumped.is_some() {
             let pid = dumped.or_else(|| x.argv.iter().rev().find_map(|a| a.parse::<i64>().ok()));
             out.push(Finding::new("DET-114").with("Memory", obj(&[("Tool", if gcore { "gcore" } else { name }.into()),

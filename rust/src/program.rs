@@ -32,10 +32,14 @@ pub struct Ran {
 /// `argv` decoded, `cwd` the directory a relative script name starts from (if known).
 pub fn ran(exe: &str, argv: &[String], cwd: Option<&[u8]>, id: &str) -> Ran {
     let (path, kind) = runs(exe, argv.iter().map(|a| a.as_str()), cwd);
-    let mut cmd = argv.join(" ");
-    if cmd.len() > 512 {
-        let cut = (0..=512).rev().find(|i| cmd.is_char_boundary(*i)).unwrap_or(0);
-        cmd.truncate(cut);
+    // argv.join(" "), at most 512 bytes of it: nothing of a longer command line is copied or kept
+    let mut cmd = String::new();
+    for part in argv.iter().enumerate().flat_map(|(i, a)| [if i > 0 { " " } else { "" }, a.as_str()]) {
+        let cut = (0..=part.len().min(512 - cmd.len())).rev().find(|n| part.is_char_boundary(*n)).unwrap_or(0);
+        cmd.push_str(&part[..cut]);
+        if cut < part.len() {
+            break;
+        }
     }
     Ran { exe: exe.to_string(), path, kind, cmd, id: id.to_string() }
 }
@@ -153,4 +157,24 @@ pub fn normalize_path(p: &[u8]) -> Vec<u8> {
         out.push(b'/');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_of_the_command_line() {
+        let cmd = |argv: &[String]| ran("/usr/bin/x", argv, None, "").cmd;
+        for n in [0, 1, 500, 508, 509, 510, 511, 512, 513, 9000] {
+            for argv in [vec!["x".repeat(n)], vec!["é".repeat(n)], vec!["a".into(), "x".repeat(n), "é".into(), "é".repeat(n)], vec![String::new(); n],
+                         vec!["x".repeat(n), String::new(), "y".into()]] {
+                let all = argv.join(" ");
+                let cut = (0..=all.len().min(512)).rev().find(|i| all.is_char_boundary(*i)).unwrap();
+                assert_eq!(cmd(&argv), all[..cut]);
+            }
+        }
+        assert_eq!(cmd(&["a".into(), "b c".into()]), "a b c");
+        assert!(ran("/usr/bin/x", &["x".repeat(100_000)], None, "").cmd.capacity() < 1100);
+    }
 }

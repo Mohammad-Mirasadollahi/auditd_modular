@@ -23,7 +23,7 @@ use crate::file_drop::DROP_KEY;
 use crate::history::{watcher_event, HISTORY_ID};
 use auditd_modular::package::Packages;
 use auditd_modular::program::{ran, Ran};
-use auditd_modular::{laurel_decode, laurel_encode};
+use auditd_modular::{laurel_encode, laurel_text};
 use crate::json::{js_val, py_int};
 use crate::procfs::event_time;
 
@@ -156,13 +156,13 @@ impl Detector {
     /// What the process of an event runs: from its exec event, else from the event itself.
     fn runs(&self, ev: &Map<String, Value>, t: f64) -> Option<Ran> {
         let sc = ev.get("SYSCALL")?;
-        let exe = String::from_utf8_lossy(&laurel_decode(sc.get("exe")?.as_str()?)).into_owned();
+        let exe = laurel_text(sc.get("exe")?.as_str()?);
         // the same pid may run another program since (an exec before the enricher started)
         if let Some(r) = sc.get("pid").and_then(py_int).and_then(|p| self.execs.ran(p, t)).filter(|r| r.exe == exe) {
             return Some(r.clone());
         }
         let argv: Vec<String> = sc.get("PID").and_then(|p| p.get("ARGV")).and_then(|a| a.as_array()).map(|a| {
-            a.iter().filter_map(|x| x.as_str()).map(|s| String::from_utf8_lossy(&laurel_decode(s)).into_owned()).collect()
+            a.iter().filter_map(|x| x.as_str()).map(laurel_text).collect()
         }).unwrap_or_default();
         // without a command line an interpreter says nothing about its script
         Some(if argv.is_empty() { Ran { path: exe.clone(), exe, kind: "file", cmd: String::new(), id: String::new() } } else { ran(&exe, &argv, None, "") })
@@ -363,7 +363,7 @@ impl Detector {
                 } else {
                     self.execs.file_created(ev, id, t);
                 }
-                let exe = sc("exe").and_then(|e| e.as_str()).map(|e| String::from_utf8_lossy(&laurel_decode(e)).into_owned()).unwrap_or_default();
+                let exe = sc("exe").and_then(|e| e.as_str()).map(laurel_text).unwrap_or_default();
                 let packages = &mut self.packages;
                 if files::created(ev).map_or(false, |p| files::hidden(&p, &exe, |e| packages.has(e) == Some(true))) {
                     out.push(Finding::new(files::HIDDEN_DET));

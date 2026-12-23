@@ -1,5 +1,6 @@
 //! Laurel's text encoding and the kernel audit's hex encoding of untrusted text.
 
+use memchr::memchr;
 
 /// Text as Laurel v0.8.2 writes the strings it decodes (exe, comm, cwd, path names, ARGV, PROCTITLE): `%` as
 /// `%25`, `+` as `%2b`, control characters (below 0x20, and 0x7f) and bytes that are not valid UTF-8 as `%xx`
@@ -57,22 +58,31 @@ pub fn audit_text(raw: &[u8]) -> String {
 /// The bytes behind a string Laurel encoded (inverse of `laurel_encode`; a `%` not followed by two hex digits
 /// stays as it is).
 pub fn laurel_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    // what lies between two "%" is copied in one piece
+    while let Some(n) = memchr(b'%', rest) {
+        out.extend_from_slice(&rest[..n]);
+        rest = &rest[n..];
+        match rest.get(1..3).and_then(|d| hex(d[0]).zip(hex(d[1]))) {
+            Some((h, l)) => {
                 out.push(h << 4 | l);
-                i += 3;
-                continue;
+                rest = &rest[3..];
+            }
+            None => {
+                out.push(b'%');
+                rest = &rest[1..];
             }
         }
-        out.push(b[i]);
-        i += 1;
     }
+    out.extend_from_slice(rest);
     out
+}
+
+/// The text behind a string Laurel encoded; what is not UTF-8 is replaced (String::from_utf8_lossy).
+pub fn laurel_text(s: &str) -> String {
+    String::from_utf8(laurel_decode(s)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 #[cfg(test)]
@@ -98,5 +108,10 @@ mod tests {
         }
         assert_eq!(laurel_decode("50%"), b"50%");
         assert_eq!(laurel_decode("%zz"), b"%zz");
+        for (s, want) in [("", &b""[..]), ("%", b"%"), ("%4", b"%4"), ("%41", b"A"), ("%%41%", b"%A%"), ("%4%41", b"%4A"), ("%2B%2b%c3%A9x", b"++\xc3\xa9x"), ("a%\u{e9}1", b"a%\xc3\xa91")] {
+            assert_eq!(laurel_decode(s), want, "{}", s);
+            assert_eq!(laurel_text(s), String::from_utf8_lossy(want));
+        }
+        assert_eq!(laurel_text("a%ffb%c3"), "a\u{fffd}b\u{fffd}");
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use super::super::{picked, CONNECT_FIELDS, EXEC_FIELDS, FILE_FIELDS};
+use crate::test_corpus::mutations;
 use serde_json::json;
 
 fn run(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, parent: &str, argv: &[&str]) -> Vec<Finding> {
@@ -45,6 +46,17 @@ fn miners() {
     assert_eq!(one("/tmp/x", &["x", "--donate-level", "1"]), ["DET-098"]);
     assert!(one("/usr/bin/grep", &["grep", "stratum+tcp://", "f"]).is_empty());
     assert!(one("/usr/bin/gcc", &["gcc", "-o", "pooling", "a.c"]).is_empty());
+    // the short look before the pattern leaves out no line in which the pattern finds something
+    let lines = ["x -o stratum+tcp://192.0.2.1:3333 -u w", "x -O  pool.example.org:4444", "x --donate-level 1", "x --COIN monero --nicehash", "x --algo=rx/0 -\u{a0}-o\u{a0}pool.x",
+                 "x STRATUM2+TL\u{17f}://h --Donate-Level=0"].map(|l| l.as_bytes().to_vec());
+    let mut found = 0;
+    for l in lines.iter().cloned().chain(mutations(&lines, 20000)) {
+        let l = String::from_utf8_lossy(&l);
+        let want = miner_pattern().find(&l).map(|m| m.as_str());
+        assert_eq!(miner(&l), want, "{}", l);
+        found += want.is_some() as u32;
+    }
+    assert!(found > 5000, "{}", found);
 }
 
 #[test]
@@ -174,6 +186,9 @@ fn backups_services_memory() {
     assert!(one("/usr/bin/systemctl", &["systemctl", "restart", "rsyslog"]).is_empty() && one("/usr/bin/systemctl", &["systemctl", "stop", "cups"]).is_empty());
     assert_eq!(one("/usr/bin/bash", &["/bin/sh", "/usr/bin/gcore", "812"]), ["DET-114"]);
     assert_eq!(one("/usr/bin/dd", &["dd", "if=/proc/812/mem", "of=x"]), ["DET-114"]);
+    for (a, pid) in [("/proc/812/mem", Some("812")), ("if=/proc/812/task/813/mem", Some("812")), ("x/proc/812/mem", None), ("/proc/812/mem ", None), ("/proc/812/smem", None), ("/proc/self/mem", None)] {
+        assert_eq!(dump_path(a), pid, "{}", a);
+    }
     assert!(one("/usr/bin/cat", &["cat", "/proc/meminfo"]).is_empty() && one("/usr/bin/ls", &["ls", "-l", "/proc/812/mem"]).is_empty());
 }
 
