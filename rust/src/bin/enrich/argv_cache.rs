@@ -35,6 +35,9 @@ pub(crate) struct ArgvCache {
 }
 
 const OVERHEAD: usize = 250;
+/// More arguments than that are kept as the fragment from the start. A list takes 65 bytes for each on top of its text, so 150
+/// program starts with thousands of one-letter arguments would push every other command line out of the cache.
+const LONG: usize = 100;
 
 fn esize(e: &Entry) -> usize {
     match (&e.frag, &e.argv) {
@@ -103,7 +106,8 @@ impl ArgvCache {
             self.order.remove(&old.seq);
         }
         self.seq += 1;
-        let e = Entry { argv: Some(argv), source: source.into(), frag: None, seq: self.seq, row: 0 };
+        let frag = (argv.len() > LONG).then(|| std::rc::Rc::new(build_fragment(&argv, source)));
+        let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag, seq: self.seq, row: 0 };
         self.bytes += esize(&e);
         let key: std::rc::Rc<str> = k.into();
         self.order.insert(self.seq, key.clone());
@@ -382,6 +386,36 @@ mod tests {
         let mut c = ArgvCache::new(0, usize::MAX);
         c.put("k", vec!["a".into()], "exec");
         assert!(c.fragment("k").is_none());
+    }
+
+    /// Whatever the command lines look like (Laurel passes on 10 000 bytes of each, laurel/config.toml), it takes as many of them
+    /// to push an entry out as with the limits of 100 000 entries and 128 MB before: 406 lists of 5 000 arguments did it.
+    #[test]
+    fn a_few_long_command_lines_do_not_empty_the_cache() {
+        let shapes = [vec!["x".to_string(); 5000], vec!["\u{1}".to_string(); 5000], vec!["\u{1}".repeat(10_000)], vec!["x".repeat(100); 100]];
+        for (argv, used) in shapes.iter().flat_map(|a| [(a, false), (a, true)]) {
+            let mut c = ArgvCache::new(20_000, 48 << 20);
+            c.put("first", vec!["sh".into()], "exec");
+            for i in 0..406 {
+                c.put(&i.to_string(), argv.clone(), "exec");
+                if used {
+                    c.fragment(&i.to_string());
+                }
+            }
+            assert!(c.contains("first"), "{} arguments, referred to: {}, {} bytes", argv.len(), used, c.bytes);
+        }
+        // as a list or as the fragment: the same fields, the same row in the saved file
+        let mut c = ArgvCache::new(9, 1 << 20);
+        for n in [LONG, LONG + 1] {
+            let argv: Vec<String> = (0..n).map(|i| format!("\"{}\\", i)).collect();
+            c.put("k", argv.clone(), "proc");
+            assert_eq!(c.d["k"].argv.is_some(), n == LONG);
+            let f = c.fields("k").unwrap();
+            assert_eq!((&f["ARGV"], &f["ARGV_STR"], &f["ARGV_SOURCE"]), (&Value::from(argv.clone()), &Value::from(argv.join(" ")), &Value::from("proc")));
+            let mut row = Vec::new();
+            assert!(c.row("k", &mut row));
+            assert_eq!(serde_json::from_slice::<Value>(&row).unwrap(), serde_json::json!(["k", argv, "proc"]));
+        }
     }
 
     #[test]
