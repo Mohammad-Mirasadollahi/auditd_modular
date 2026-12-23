@@ -11,12 +11,12 @@ use serde_json::{Map, Value};
 use crate::argv_cache::ArgvCache;
 use crate::detect::{self, Detector};
 use crate::fastmap::FastMap;
-use crate::file_drop::DropReader;
-use crate::filter::line_eventid;
+use auditd_modular::pick::Pick;
+use crate::file_drop::{DropReader, TARGET_FIELDS};
 use crate::json::memfind;
 use crate::procfs::{CommCheck, read_proc};
 use crate::tables::{load_tables, Tables};
-use fast::Re;
+use fast::{Fast, Re};
 
 pub(crate) enum Res {
     New(Vec<u8>),
@@ -27,11 +27,14 @@ pub(crate) struct Enricher {
     t: Tables,
     re: std::rc::Rc<Re>,
     pub(crate) cache: ArgvCache,
-    ev_frags: FastMap<Vec<u8>, std::rc::Rc<Vec<u8>>>,
+    /// (syscall, key, flags) -> EventID and EVENT fragment
+    ev_frags: FastMap<Vec<u8>, (i64, std::rc::Rc<Vec<u8>>)>,
     ck: Vec<u8>,
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
+    /// What is read of a created file's event on the fast path
+    created: Pick,
     /// Detections over several events (detect/)
     det: Detector,
     /// set by the reference path for a line the enricher itself drops (a 32-bit socketcall that is none of the cases)
@@ -83,6 +86,7 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            created: Pick::new(&[TARGET_FIELDS, detect::FILE_FIELDS, &["SYSCALL.SYSCALL", "SYSCALL.ARGV"]].concat()),
             det: Detector::new(),
             drop_line: false,
             learning: false,
@@ -91,14 +95,10 @@ impl Enricher {
 
     /// Fast path on the raw line (fast.rs), then the detections over several events. Slow: the line goes to enrich().
     pub(crate) fn enrich_line(&mut self, ln: &[u8]) -> Res {
-        let v = match self.fast(ln) {
-            Res::New(v) => v,
-            Res::Slow => return Res::Slow,
-        };
+        let Some(Fast { line: v, eid, ev }) = self.fast(ln) else { return Res::Slow };
         if self.learning {
             return Res::New(v);
         }
-        let Some(eid) = line_eventid(&v) else { return Res::New(v) };
         if eid == 26 {
             // counted on the line itself; parsed only when this delete crosses the limit
             let found = delete_of(&v).and_then(|(id, pid, ses)| self.det.delete(pid, ses, id));
@@ -107,11 +107,14 @@ impl Enricher {
                 None => v,
             });
         }
-        // a read of a watched file is parsed only for the keys the detections look at
-        if !Detector::wants(eid) || (eid == 106 && memfind(&v, DISCOVERY_KEY).is_none()) {
+        // a file of a watched directory, read or written: parsed only for the keys the detections look at
+        if !Detector::wants(eid) || (ev.is_none() && matches!(eid, 11 | 106) && memfind(&v, DISCOVERY_KEY).is_none()) {
             return Res::New(v);
         }
-        let Ok(Value::Object(ev)) = serde_json::from_slice::<Value>(&v) else { return Res::New(v) };
+        let Some(ev) = ev.or_else(|| match serde_json::from_slice(&v) {
+            Ok(Value::Object(e)) => Some(e),
+            _ => None,
+        }) else { return Res::New(v) };
         let id = ev.get("ID").and_then(|i| i.as_str()).unwrap_or("").to_string();
         let found = self.det.event(eid, &ev, &id);
         Res::New(if found.is_empty() { v } else { self.add_to_line(v, found) })

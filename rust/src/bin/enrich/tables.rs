@@ -230,13 +230,13 @@ impl Tables {
         }
         Value::Object(o)
     }
+}
 
-    /// ',"EVENT":{...}' as bytes
-    pub(crate) fn event_fragment(&self, c: (i64, Vec<String>, Vec<String>)) -> Vec<u8> {
-        let mut f = b",\"EVENT\":".to_vec();
-        js_val(&mut f, &self.event_object(c.0, &c.1, &c.2));
-        f
-    }
+/// ',"EVENT":{...}' as bytes
+pub(crate) fn event_fragment(event: &Value) -> Vec<u8> {
+    let mut f = b",\"EVENT\":".to_vec();
+    js_val(&mut f, event);
+    f
 }
 
 /// The EventIDs of docs/event-ids.md (rust/tables.json).

@@ -10,6 +10,7 @@ use crate::procfs::event_time;
 /// The key of rules.d/36-file-drop.rules: the kernel rules decide which created files are read (docs/event-ids.md,
 /// EventID 29), so a path reached through a symlink or a relative name counts as well.
 pub(crate) const DROP_KEY: &str = "tactic_exec_file_drop";
+pub(crate) const FILE_DROP_DET: &str = "DET-083";
 /// How long one file read may take before the check is paused (a FUSE or network file system that does not answer).
 const DROP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 /// A file that is still empty (or shorter than an ELF header) when it is read is read again once its event is this
@@ -96,9 +97,20 @@ fn executable_look(path: &[u8], ino: u64, dev: u64) -> Option<Look> {
     })
 }
 
+/// The fields of an event that drop_target reads.
+pub(crate) const TARGET_FIELDS: &[&str] = &["ID", "SYSCALL.key", "PATH.nametype", "PATH.name", "PATH.inode", "PATH.dev", "PATH.mode", "CWD.cwd"];
+
+/// The type in an item's "mode" says that it is no regular file (mkdir(2), a FIFO, a socket). Laurel writes the mode as
+/// "0o40700" (lab); the bits: inode(7) https://man7.org/linux/man-pages/man7/inode.7.html.
+fn other_type(mode: Option<&Value>) -> bool {
+    let m = mode.and_then(|m| m.as_str()).and_then(|m| u32::from_str_radix(m.strip_prefix("0o")?, 8).ok()).unwrap_or(0) & libc::S_IFMT;
+    m != 0 && m != libc::S_IFREG
+}
+
 /// The file an EventID 11 event of module 36 created: (path, inode, dev). The target is the last PATH item that is a
 /// created or existing file, not a parent directory; a relative name is joined with CWD (a name relative to another
-/// directory descriptor then names another file, which the inode check refuses).
+/// directory descriptor then names another file, which the inode check refuses). None for a directory and everything else
+/// that is no regular file: there is nothing to read.
 fn drop_target(ev: &Map<String, Value>) -> Option<(Vec<u8>, u64, u64)> {
     let sc = ev.get("SYSCALL")?.as_object()?;
     if sc.get("key").and_then(|k| k.as_str()) != Some(DROP_KEY) {
@@ -107,7 +119,7 @@ fn drop_target(ev: &Map<String, Value>) -> Option<(Vec<u8>, u64, u64)> {
     let items = ev.get("PATH")?.as_array()?;
     let item = items.iter().rev().filter_map(|i| i.as_object()).find(|o| {
         matches!(o.get("nametype").and_then(|v| v.as_str()), Some("CREATE") | Some("NORMAL"))
-    })?;
+    }).filter(|o| !other_type(o.get("mode")))?;
     let name = laurel_decode(item.get("name")?.as_str()?);
     let ino = item.get("inode")?.as_u64()?;
     let dev = parse_dev(item.get("dev")?.as_str()?)?;
@@ -219,6 +231,11 @@ impl DropReader {
     }
 }
 
+/// EVENT.File of EventID 29.
+pub(crate) fn file_object((path, kind): (String, &str)) -> Map<String, Value> {
+    [("Path", Value::from(path)), ("Type", Value::from(kind))].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
 /// (path as Laurel writes it, kind) of an executable file the event created (EventID 29), or None.
 pub(crate) fn dropped_executable(ev: &Map<String, Value>, rd: &mut DropReader) -> Option<(String, &'static str)> {
     let (p, ino, dev) = drop_target(ev)?;
@@ -299,6 +316,10 @@ mod tests {
         // an executable reached through a directory symlink is read through its O_PATH descriptor
         std::os::unix::fs::symlink(&dir, p("s")).unwrap();
         assert_eq!(de(&ev(&format!("{}/exec.bin", p("s")), "/")).map(|x| x.1), Some("ELF"));
+        // the kernel says it is no regular file: nothing to read; a mode without a type, or none, decides nothing
+        let mode = |m: Value| { let mut e = ev(&p("exec.bin"), "/"); e["PATH"][1]["mode"] = m; drop_target(&e).is_some() };
+        assert!(!mode("0o40700".into()) && !mode("0o10644".into()) && !mode("0o140755".into()));
+        assert!(mode("0o100755".into()) && mode("0o755".into()) && mode("40700".into()) && mode("0oz".into()) && mode(Value::from(16832)) && mode(Value::Null));
         // the same name with another inode (a file of another mount namespace): nothing
         let mut other = ev(&p("exec.bin"), "/");
         other["PATH"][1]["inode"] = Value::from(1u64);

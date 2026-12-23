@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use crate::json::{js_val, memfind};
-use crate::test_corpus::corpus;
+use crate::test_corpus::{corpus, CREATED};
 use super::{Enricher, Res};
 
 fn slow_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
@@ -91,4 +91,54 @@ fn web_service_exec_gets_det_091() {
     assert!(got.iter().any(|g| g.0 && g.1));
     assert!(got.iter().any(|g| !g.0 && !g.1));
     assert!(got.iter().all(|g| g.0 == g.1));
+}
+
+/// Files that exist while the lines are read: the fast path keeps them all and says what the reference path says.
+#[test]
+fn created_files_stay_on_the_fast_path() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::path::PathBuf::from(format!("/tmp/.amod-created-{}", std::process::id())); // a hidden name: DET-117 for each
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("d")).unwrap();
+    let mut elf = vec![0u8; 64];
+    elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    elf[16] = 2;
+    let odd = dir.join(std::ffi::OsString::from_vec(b"o+\xff%.bin".to_vec()));
+    for (f, b) in [("elf", &elf[..]), ("script", b"#!/bin/sh\n"), ("text", b"hello, a text"), ("empty", b""), ("gone", b"#!"), ("other", b"#!")] {
+        std::fs::write(dir.join(f), b).unwrap();
+    }
+    std::fs::write(&odd, &elf).unwrap();
+    std::os::unix::fs::symlink(dir.join("elf"), dir.join("link")).unwrap();
+    let line = |path: &std::path::Path, name: &[u8], call: &str| {
+        let m = std::fs::symlink_metadata(path).unwrap();
+        let dev = m.dev() as libc::dev_t;
+        CREATED.replace("\"SYSCALL\":\"openat\"", &format!("\"SYSCALL\":\"{}\"", call)).replace("\"cwd\":\"/tmp\"", &format!("\"cwd\":\"{}\"", dir.display()))
+            .replace("\"inode\":77,\"dev\":\"00:2a\",\"mode\":\"0o100644\"",
+                     &format!("\"inode\":{},\"dev\":\"{:02x}:{:02x}\",\"mode\":\"0o{:o}\"", m.ino(), libc::major(dev), libc::minor(dev), m.mode()))
+            .replace("\"name\":\"/tmp/amod-none\"", &format!("\"name\":\"{}\"", auditd_modular::laurel_encode(name)))
+    };
+    let full = |f: &str| { let p = dir.join(f); line(&p, p.as_os_str().as_bytes(), "openat") };
+    let gone = full("gone");
+    std::fs::remove_file(dir.join("gone")).unwrap();
+    let lines = [
+        (full("elf"), 29, "ELF"), (full("script"), 29, "script"), (full("text"), 11, ""), (full("empty"), 11, ""), (gone, 11, ""),
+        (line(&dir.join("elf"), b"./d/../elf", "openat"), 29, "ELF"), (line(&odd, b"o+\xff%.bin", "creat"), 29, "ELF"), (full("link"), 11, ""),
+        (line(&dir.join("d"), dir.join("d").as_os_str().as_bytes(), "mkdir"), 11, ""),
+        // the name is another file by now
+        (full("other").replace(&dir.join("other").display().to_string(), &dir.join("elf").display().to_string()), 11, ""),
+    ];
+    let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
+    for (ln, eid, kind) in &lines {
+        let Res::New(a) = fast.enrich_line(ln.as_bytes()) else { panic!("not on the fast path: {}", ln) };
+        assert_eq!(String::from_utf8_lossy(&a), String::from_utf8_lossy(&slow_line(&mut slow, ln.as_bytes())));
+        let v: Value = serde_json::from_slice(&a).unwrap();
+        assert_eq!((v["EVENT"]["EventID"].as_i64(), v["EVENT"]["File"]["Type"].as_str().unwrap_or("")), (Some(*eid), *kind), "{}", ln);
+        assert!(v["EVENT"]["DET"].to_string().contains("DET-117"));
+    }
+    // a first start learns the command lines of old events and opens no file
+    fast.learning = true;
+    let Res::New(a) = fast.enrich_line(lines[0].0.as_bytes()) else { panic!() };
+    assert!(memfind(&a, b"\"EventID\":11,").is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

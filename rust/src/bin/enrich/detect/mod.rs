@@ -77,6 +77,10 @@ pub(crate) struct Detector {
 /// The watcher tells a change of a history file some seconds after it
 const HISTORY_SECONDS: f64 = 10.0;
 
+/// The fields that event() reads of a file created in a temporary directory (EventIDs 11 and 29, DROP_KEY): the fast path
+/// decodes no others, so a detection that needs one more adds it here.
+pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
+
 /// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
 pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
 const UNPACKAGED_DET: &str = "DET-129";

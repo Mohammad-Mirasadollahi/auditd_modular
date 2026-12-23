@@ -22,6 +22,7 @@ pub mod cmdline;
 pub mod config;
 pub mod identity;
 pub mod package;
+pub mod pick;
 pub mod process;
 pub mod procs;
 pub mod program;

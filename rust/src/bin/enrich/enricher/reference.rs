@@ -2,7 +2,7 @@
 
 use auditd_modular::now_s;
 use serde_json::{Map, Value};
-use crate::file_drop::dropped_executable;
+use crate::file_drop::{dropped_executable, file_object, FILE_DROP_DET};
 use crate::history::{file_event, FILE_DET};
 use crate::host_tamper::{clock_event, helper_event, proc_write, HELPER_DET};
 use crate::inject::inject_event;
@@ -92,12 +92,9 @@ impl Enricher {
                     extra = Some(("Module", o));
                 }
             } else if c.0 == 11 && !self.learning {
-                if let Some((path, kind)) = dropped_executable(ev, &mut self.drop) {
-                    c = (29, vec!["DET-083".to_string()], Vec::new());
-                    let mut f = Map::new();
-                    f.insert("Path".into(), Value::from(path));
-                    f.insert("Type".into(), Value::from(kind));
-                    extra = Some(("File", f));
+                if let Some(f) = dropped_executable(ev, &mut self.drop) {
+                    c = (29, vec![FILE_DROP_DET.to_string()], Vec::new());
+                    extra = Some(("File", file_object(f)));
                 }
             }
             // a program started by a web service: one more DET on the ProcessCreate event (any key)
