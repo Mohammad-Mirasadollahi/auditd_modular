@@ -165,9 +165,8 @@ fn main() {
     }
     let have_argv_file = std::path::Path::new(&argv_file).exists();
     if have_argv_file {
-        match std::fs::read_to_string(&argv_file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-            Some(rows) => en.cache.load(&rows),
-            None => eprintln!("enrich: ignoring unreadable state {}", argv_file),
+        if !File::open(&argv_file).is_ok_and(|f| en.cache.read_from(&mut BufReader::with_capacity(1 << 16, f))) {
+            eprintln!("enrich: ignoring unreadable state {}", argv_file);
         }
     }
     // an old-format state: move its command lines to their own file at the first save

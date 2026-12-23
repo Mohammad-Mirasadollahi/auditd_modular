@@ -1,7 +1,7 @@
 //! Cache of command lines by event ID, with the JSON fragments spliced into events.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use serde_json::{Map, Value};
 use crate::fastmap::FastMap;
 use crate::json::js_str;
@@ -180,14 +180,85 @@ impl ArgvCache {
         w.write_all(b"]")
     }
 
+    /// The rows inside an old state.json.
     pub(crate) fn load(&mut self, rows: &Value) {
         for r in rows.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if let (Some(k), Some(argv), Some(src)) = (r.get(0).and_then(|v| v.as_str()), r.get(1).and_then(|v| v.as_array()),
-                                                      r.get(2).and_then(|v| v.as_str())) {
-                if argv.iter().all(|a| a.is_string()) {
-                    self.put(k, argv.iter().map(|a| a.as_str().unwrap().to_string()).collect(), src);
-                }
+            self.load_row(r);
+        }
+    }
+
+    fn load_row(&mut self, r: &Value) {
+        if let (Some(k), Some(argv), Some(src)) = (r.get(0).and_then(|v| v.as_str()), r.get(1).and_then(|v| v.as_array()),
+                                                  r.get(2).and_then(|v| v.as_str())) {
+            if argv.iter().all(|a| a.is_string()) {
+                self.put(k, argv.iter().map(|a| a.as_str().unwrap().to_string()).collect(), src);
             }
+        }
+    }
+
+    /// Reads what dump_to() wrote, one row at a time: the text and the JSON tree of the whole file (10 MB) left 41 MB of
+    /// free heap in the process. False: the file is damaged, and nothing of it is used.
+    pub(crate) fn read_from<R: BufRead>(&mut self, r: &mut R) -> bool {
+        let ok = matches!(self.read_array(r), Ok(true));
+        if !ok {
+            *self = ArgvCache::new(self.limit, self.max_bytes);
+        }
+        ok
+    }
+
+    fn read_array<R: BufRead>(&mut self, r: &mut R) -> std::io::Result<bool> {
+        let blank = |b: &u8| b.is_ascii_whitespace();
+        if r.by_ref().bytes().find(|b| !b.as_ref().is_ok_and(blank)).transpose()? != Some(b'[') {
+            return Ok(false);
+        }
+        let mut row = Vec::new();
+        let mut first = true;
+        loop {
+            let end = element(r, &mut row)?;
+            match serde_json::from_slice::<Value>(&row) {
+                Ok(v) if end.is_some() => self.load_row(&v),
+                Err(_) if first && end == Some(b']') && row.iter().all(blank) => {} // an empty array
+                _ => return Ok(false),
+            }
+            if end == Some(b']') {
+                return Ok(r.bytes().all(|b| b.as_ref().is_ok_and(blank)));
+            }
+            first = false;
+        }
+    }
+}
+
+/// The bytes of the next element of a JSON array, up to the "," or "]" behind it, which is taken out of `r` and returned.
+/// None: the file ends before that.
+fn element<R: BufRead>(r: &mut R, out: &mut Vec<u8>) -> std::io::Result<Option<u8>> {
+    out.clear();
+    let (mut depth, mut text, mut escaped) = (0i64, false, false);
+    loop {
+        let b = r.fill_buf()?;
+        if b.is_empty() {
+            return Ok(None);
+        }
+        let at = b.iter().position(|&c| {
+            if text {
+                text = escaped || c != b'"';
+                escaped = c == b'\\' && !escaped;
+                return false;
+            }
+            match c {
+                b'"' => text = true,
+                b'[' | b'{' => depth += 1,
+                b',' | b']' if depth == 0 => return true,
+                b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            false
+        });
+        out.extend_from_slice(&b[..at.unwrap_or(b.len())]);
+        let end = at.map(|n| b[n]);
+        let n = at.map_or(b.len(), |n| n + 1);
+        r.consume(n);
+        if end.is_some() {
+            return Ok(end);
         }
     }
 }
@@ -249,5 +320,48 @@ mod tests {
         d.load(&serde_json::from_str(r#"[1, ["a"], ["b", [1], "exec"], ["c", ["x"], 5], null, ["d", ["x"], "exec"]]"#).unwrap());
         assert!(d.fields("b").is_none() && d.fields("c").is_none() && d.fields("d").is_some());
         d.load(&Value::Null);
+    }
+
+    /// A saved file read row by row gives what one JSON tree of it gave: the same entries in the same order, or nothing.
+    #[test]
+    fn rows_are_read_as_before() {
+        let rows = |c: &ArgvCache| -> Vec<(String, Option<Map<String, Value>>)> { c.order.values().map(|k| (k.to_string(), c.fields(k))).collect() };
+        let check = |b: &[u8]| {
+            let mut old = ArgvCache::new(3, usize::MAX);
+            let tree = serde_json::from_slice::<Value>(b).ok().filter(|v| v.is_array());
+            tree.iter().for_each(|v| old.load(v));
+            for size in [1, 2, 7, 1 << 16] {
+                let mut new = ArgvCache::new(3, usize::MAX);
+                assert_eq!(new.read_from(&mut std::io::BufReader::with_capacity(size, b)), tree.is_some(), "{}", String::from_utf8_lossy(b));
+                assert_eq!(rows(&new), rows(&old), "{}", String::from_utf8_lossy(b));
+            }
+        };
+        let mut c = ArgvCache::new(100, usize::MAX);
+        c.put("1.0:1", vec!["sh".into(), "-c".into(), "echo \"],[\\\"ARGV_STR\\\":\\\\\" ok}".into()], "exec");
+        c.put("1.0:2", vec!["خ".into(), "\n{".into(), "\\".into()], "proc");
+        c.put("1.0:3", vec![], "exec");
+        c.fragment("1.0:1");
+        let mut b = Vec::new();
+        c.dump_to(100, &mut b).unwrap();
+        (0..=b.len()).for_each(|n| check(&b[..n])); // cut anywhere
+        for i in 0..b.len() {
+            for x in [b'"', b'\\', b'[', b']', b',', b' ', b'\n', 0, 0xff] {
+                let mut d = b.clone();
+                d[i] = x; // one byte wrong
+                check(&d);
+            }
+        }
+        for t in [
+            // as json.dump() of the Python version wrote it, and by hand
+            r#"[["1.0:1", ["sh", "-c", "a \u062e \" ]"], "exec"], ["1.0:2", ["x"], "proc"]]"#, "[\n [\"a\",\n  [\"x\"], \"exec\"]\n]\n", "[]", " [ ] ", "",
+            // more rows than the cache takes: the last ones stay
+            r#"[["a",["1"],"exec"],["b",["2"],"exec"],["a",["3"],"exec"],["c",["4"],"exec"],["d",["5"],"exec"]]"#,
+            // rows of the wrong shape are left out
+            r#"[1, ["a"], ["b", [1], "exec"], ["c", ["x"], 5], null, {"a":[1,2]}, ["d", ["x"], "exec"], ["e",["y"],"exec",1], "f"]"#,
+            // no array of rows, or not alone
+            "{}", "null", "[1,]", "[,1]", "[1 2]", "[[1]", "[1]]", "[1]x", "[[\"a\",[\"x\"],\"exec\"]] [1]", "}[1]", "[}]", "[{]",
+        ] {
+            check(t.as_bytes());
+        }
     }
 }
