@@ -237,6 +237,8 @@ impl Shells {
                 later.insert(*p);
             }
         }
+        // what was told of one that is not looked at now stays told
+        now.extend(self.seen.iter().filter(|k| later.contains(&k.0)));
         other.extend(self.other.iter().filter(|o| later.contains(&o.0.0)).map(|(k, o)| (*k, (o.0.clone(), o.1.saturating_sub(1)))));
         pids.sort_unstable();
         // shells whose input has another end: (pid, end)
@@ -362,6 +364,23 @@ mod tests {
         let is = |fd: i32| of_a_network(me, &fd.to_string());
         assert!(!is(u.as_raw_fd()) && is(t.as_raw_fd()) && is(d.as_raw_fd()) && is(9999));
         assert!(connections(me).iter().any(|c| c.listening && c.local == t.local_addr().unwrap().to_string()));
+    }
+
+    #[test]
+    fn a_program_on_a_connection_is_told_once() {
+        use std::os::fd::OwnedFd;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep").arg("60").stdin(OwnedFd::from(c)).spawn().unwrap();
+        let pid = child.id() as i32;
+        for name in ["sleep", "python3"] {
+            let (names, exes) = ([(pid, name.to_string())].into(), [(pid, "/tmp/own".to_string())].into());
+            let (mut s, mut p) = (Shells::default(), Packages::new());
+            let told: Vec<String> = (0..70).flat_map(|_| s.look(&names, &exes, &mut p, read_process)).collect();
+            assert!(told.len() == 1 && told[0].contains("via=socket fd=0"), "{:?}", told);
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

@@ -125,6 +125,17 @@ fn accepted<'a>(before: &HashSet<u64>, now: &'a [Sock]) -> Vec<&'a Sock> {
     v
 }
 
+/// The established sockets that the next look need not tell. The kernel lists the listening sockets first: a listener that was made while the
+/// table was read is missing, though its connection is there. So a new socket on no listening port is `unsure` for one look.
+fn remember(known: Option<&HashSet<u64>>, unsure: &mut HashSet<u64>, now: &[Sock]) -> HashSet<u64> {
+    let all = now.iter().filter(|s| s.state == 1).map(|s| s.cookie);
+    let Some(known) = known else { return all.collect() };
+    let told: HashSet<u64> = accepted(known, now).iter().map(|s| s.cookie).collect();
+    let (old, new): (HashSet<u64>, HashSet<u64>) = all.partition(|c| known.contains(c) || told.contains(c) || unsure.contains(c));
+    *unsure = new;
+    old
+}
+
 /// " pid=N comm=.. exe=.." of the process that holds the socket, " pid=unknown" when none was found (the connection
 /// closed before the look, the process ended, or the time budget was spent).
 fn owner_text(o: Option<&Owner>) -> String {
@@ -137,6 +148,7 @@ fn owner_text(o: Option<&Owner>) -> String {
 pub(crate) fn conn_watch() {
     let mut before: Option<HashSet<u64>> = None;
     let mut count = None;
+    let mut unsure = HashSet::new();
     // one look more after the last change: a connection is counted a moment before the table shows it as established
     let mut again = true;
     let mut warned = false;
@@ -178,7 +190,7 @@ pub(crate) fn conn_watch() {
                     }
                 }
                 // the first look only records what is there: connections from before the start are not "new"
-                before = Some(now.iter().filter(|s| s.state == 1).map(|s| s.cookie).collect());
+                before = Some(remember(known.as_ref(), &mut unsure, &now));
                 warned = false;
             }
             Err(e) => {
@@ -208,6 +220,24 @@ mod tests {
         m[64..68].copy_from_slice(&uid.to_ne_bytes());
         m[68..72].copy_from_slice(&inode.to_ne_bytes());
         nlmsg(SOCK_DIAG_BY_FAMILY, 2, 1, &m)
+    }
+
+    #[test]
+    fn a_listener_made_during_the_look() {
+        let sock = |m: Vec<u8>| { let mut v = Vec::new(); parse_diag(&m, &mut v).unwrap(); v.remove(0) };
+        let conn = || sock(diag_msg(1, 80, 4000, [127, 0, 0, 1], [127, 0, 0, 1], 0, 7));
+        let client = || sock(diag_msg(1, 4000, 80, [127, 0, 0, 1], [127, 0, 0, 1], 0, 8));
+        let listener = || sock(diag_msg(10, 80, 0, [127, 0, 0, 1], [0; 4], 0, 6));
+        let mut unsure = HashSet::new();
+        let k = remember(Some(&HashSet::new()), &mut unsure, &[conn(), client()]);
+        assert!(k.is_empty() && unsure.len() == 2);
+        let now = [listener(), conn(), client()];
+        assert_eq!(accepted(&k, &now).iter().map(|s| s.inode).collect::<Vec<_>>(), [7]);
+        // told once; the client's side is known from now on
+        let k = remember(Some(&k), &mut unsure, &now);
+        assert!(k.len() == 2 && unsure.is_empty() && accepted(&k, &now).is_empty());
+        // what is there at the start is not told
+        assert!(accepted(&remember(None, &mut unsure, &now), &now).is_empty());
     }
 
     #[test]
