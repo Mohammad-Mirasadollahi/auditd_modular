@@ -25,9 +25,9 @@
 //!      /proc/<pid>/comm must match the logged comm (guards against pid reuse).
 //!   3. Otherwise no ARGV is added.
 //!
-//! Two paths give the same bytes: the fast path splices cached JSON fragments into Laurel's line and parses only
-//! exec events; the reference path (--slow, and any line the fast path does not cover) parses every event and
-//! writes it again. Both reproduce the output of the earlier Python version byte for byte (docs/design.md,
+//! Two paths give the same bytes: the fast path splices cached JSON fragments into Laurel's line and decodes only the
+//! few fields that the detections read; the reference path (--slow, and any line the fast path does not cover) parses
+//! every event and writes it again. Both reproduce the output of the earlier Python version byte for byte (docs/design.md,
 //! "Implementation (Rust)").
 //!
 //! Input:  Laurel's log (default /var/log/laurel/audit.log), followed across Laurel's renaming rotation.

@@ -1,4 +1,5 @@
 use super::*;
+use super::super::{picked, EXEC_FIELDS, FILE_FIELDS};
 use serde_json::json;
 
 fn run(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, parent: &str, argv: &[&str]) -> Vec<Finding> {
@@ -12,7 +13,11 @@ fn run_as(e: &mut Execs, t: f64, pid: i64, ppid: i64, exe: &str, parent: &str, a
     }
     let argv: Vec<String> = argv.iter().map(|a| laurel_encode(a.as_bytes())).collect();
     let ev = json!({"SYSCALL": sc, "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/tmp/w"}});
-    e.event(ev.as_object().unwrap(), &format!("{}:1", t), t)
+    start(e, ev, &format!("{}:1", t), t)
+}
+
+fn start(e: &mut Execs, ev: Value, id: &str, t: f64) -> Vec<Finding> {
+    e.event(&picked(&ev, EXEC_FIELDS), id, t)
 }
 
 fn dets(f: Vec<Finding>) -> Vec<&'static str> {
@@ -90,9 +95,9 @@ fn download_and_run() {
 #[test]
 fn downloaded_file() {
     let mut e = Execs::new();
-    let f = |exe: &str, p: &str| json!({"SYSCALL": {"exe": exe}, "CWD": {"cwd": "/tmp/w"}, "PATH": [{"name": p, "nametype": "CREATE"}]});
-    e.file_created(f("/usr/bin/curl", "a").as_object().unwrap(), "1.0:9", 1.0);
-    e.file_created(f("/usr/bin/cp", "/tmp/w/b").as_object().unwrap(), "1.0:9", 1.0);
+    let f = |exe: &str, p: &str| picked(&json!({"SYSCALL": {"exe": exe}, "CWD": {"cwd": "/tmp/w"}, "PATH": [{"name": p, "nametype": "CREATE"}]}), FILE_FIELDS);
+    e.file_created(&f("/usr/bin/curl", "a"), "1.0:9", 1.0);
+    e.file_created(&f("/usr/bin/cp", "/tmp/w/b"), "1.0:9", 1.0);
     let r = run(&mut e, 60.0, 5, 4, "/tmp/w/a", "/usr/bin/bash", &["./a"]);
     assert_eq!(r[0].det, "DET-107");
     assert_eq!(Value::Object(r[0].objects[0].1.clone()), json!({"Type": "File", "Tool": "curl", "Path": "/tmp/w/a", "DownloadEvent": "1.0:9"}));
@@ -123,10 +128,10 @@ fn a_tool_of_ones_own_downloads() {
     run(&mut e, 30.0, 41, 40, "/usr/bin/python3.14", "/usr/bin/bash", &["python3", "-"]);
     assert!(conn(&mut e, 30.1, 41, 40, "/usr/bin/python3.14", 443).is_empty());
     // a file it wrote, renamed, then run
-    let f = |pid: i64, p: &str| json!({"SYSCALL": {"exe": "/tmp/getit", "pid": pid}, "PATH": [{"name": p, "nametype": "CREATE"}]});
-    e.file_created(f(11, "/tmp/w/a").as_object().unwrap(), "15.0:9", 15.0);
-    e.file_created(f(99, "/tmp/w/b").as_object().unwrap(), "15.0:9", 15.0);
-    e.file_renamed(json!({"PATH": [{"name": "/tmp/w/a", "nametype": "DELETE"}, {"name": "/tmp/w/c", "nametype": "CREATE"}]}).as_object().unwrap(), 16.0);
+    let f = |pid: i64, p: &str| picked(&json!({"SYSCALL": {"exe": "/tmp/getit", "pid": pid}, "PATH": [{"name": p, "nametype": "CREATE"}]}), FILE_FIELDS);
+    e.file_created(&f(11, "/tmp/w/a"), "15.0:9", 15.0);
+    e.file_created(&f(99, "/tmp/w/b"), "15.0:9", 15.0);
+    e.file_renamed(&picked(&json!({"PATH": [{"name": "/tmp/w/a", "nametype": "DELETE"}, {"name": "/tmp/w/c", "nametype": "CREATE"}]}), FILE_FIELDS), 16.0);
     assert_eq!(dets(run(&mut e, 40.0, 51, 50, "/tmp/w/c", "/usr/bin/bash", &["./c"])), ["DET-107"]);
     assert!(dets(run(&mut e, 40.0, 52, 50, "/tmp/w/b", "/usr/bin/bash", &["./b"])).is_empty());
 }
@@ -184,8 +189,8 @@ fn ssh() {
     let ev = |sock: &str| json!({"SYSCALL": {"success": "yes", "pid": 5, "ppid": 4, "uid": 0, "auid": 1000, "exe": "/usr/bin/ssh-add"},
                                  "EXECVE": {"ARGV": ["ssh-add", "-l"], "ENV": {"SSH_AUTH_SOCK": sock}}});
     let mut e = Execs::new();
-    assert_eq!(dets(e.event(ev("/run/user/1001/ssh").as_object().unwrap(), "1.0:1", 1.0)), ["DET-113"]);
-    assert!(e.event(ev("/run/user/1000/ssh").as_object().unwrap(), "1.0:1", 1.0).is_empty()); // sudo -E: their own
+    assert_eq!(dets(start(&mut e, ev("/run/user/1001/ssh"), "1.0:1", 1.0)), ["DET-113"]);
+    assert!(start(&mut e, ev("/run/user/1000/ssh"), "1.0:1", 1.0).is_empty()); // sudo -E: their own
 }
 
 #[test]
@@ -260,6 +265,6 @@ fn other_shapes() {
     for v in [json!({}), json!({"SYSCALL": 1}), json!({"SYSCALL": {"success": "no", "exe": "/x"}}), json!({"SYSCALL": {"success": "yes", "exe": 5}}),
               json!({"SYSCALL": {"success": "yes", "exe": "/usr/bin/ssh", "pid": 1, "ppid": 1, "uid": 0}, "EXECVE": {"ARGV": [1, null]}}),
               json!({"SYSCALL": {"success": "yes", "exe": "/usr/bin/systemctl", "pid": 1, "ppid": 1, "uid": 0}, "EXECVE": {"ARGV": ["systemctl"]}})] {
-        assert!(dets(e.event(v.as_object().unwrap(), "x", 0.0)).is_empty());
+        assert!(dets(start(&mut e, v, "x", 0.0)).is_empty());
     }
 }

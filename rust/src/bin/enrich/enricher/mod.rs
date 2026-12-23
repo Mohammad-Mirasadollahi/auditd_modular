@@ -33,7 +33,8 @@ pub(crate) struct Enricher {
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
-    /// What is read of a created file's event on the fast path
+    /// What the fast path reads of a program start, and of a created or renamed file
+    start: Pick,
     created: Pick,
     /// Detections over several events (detect/)
     det: Detector,
@@ -86,6 +87,7 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            start: Pick::new(&[detect::EXEC_FIELDS, &["PROCTITLE.ARGV"]].concat()),
             created: Pick::new(&[TARGET_FIELDS, detect::FILE_FIELDS, &["SYSCALL.SYSCALL", "SYSCALL.ARGV"]].concat()),
             det: Detector::new(),
             drop_line: false,

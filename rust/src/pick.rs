@@ -3,7 +3,7 @@
 //!
 //! The values are those of a full parse, for a text that was checked before (clearly_valid_json, or serde_json itself): a
 //! field that comes twice counts with its last value, a name with an escape is decoded. A text with spaces between its parts,
-//! which Laurel does not write, gives None: the caller then parses it as a whole.
+//! which Laurel does not write, gives None: it is parsed as a whole then (`fields`).
 //! JSON: RFC 8259 https://www.rfc-editor.org/rfc/rfc8259.
 
 use memchr::memchr2;
@@ -58,6 +58,11 @@ pub fn pick(line: &[u8], p: &Pick, other: impl Fn(&[u8]) -> bool) -> Option<Map<
     let mut m = Map::new();
     object(line, 0, p, LEVELS, &other, &mut m)?;
     Some(m)
+}
+
+/// The same for all records, and the whole event when `line` is not written as Laurel does it. None: no JSON object.
+pub fn fields(line: &[u8], p: &Pick) -> Option<Map<String, Value>> {
+    pick(line, p, |_| true).or_else(|| serde_json::from_slice(line).ok())
 }
 
 /// The fields of the object at b[i], and the place after it.
@@ -236,7 +241,9 @@ mod tests {
         for l in ["", " {}", "[]", "\"a\"", "{", "{\"a", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,", "{\"a\":[1", "{\"a\":\"x", "{\"a\":\"x\\", "{ \"a\":1}", "{\"a\" :1}",
                   "{\"a\": 1}", "{\"x\": 1}", "{\"a\":\"1\" }", "{\"a\":1, \"b\":2}", "{\"x\":[1", "{\"x\":{\"y\":", "{\"x\":}", "{\"x\":]}", "{\"a\":[1,]}", "{\"a\":[ 1]}"] {
             assert!(pick(l.as_bytes(), &p, |_| true).is_none(), "{}", l);
+            assert_eq!(fields(l.as_bytes(), &p), serde_json::from_str(l).ok(), "{}", l);
         }
+        assert_eq!(fields(b"{\"x\":1,\"a\":2}", &p), serde_json::from_str("{\"a\":2}").ok());
         // cut anywhere: never a panic
         for n in 0..LINE.len() {
             assert!(pick(&LINE.as_bytes()[..n], &p, |_| true).is_none());

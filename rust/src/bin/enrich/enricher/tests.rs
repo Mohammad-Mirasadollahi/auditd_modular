@@ -30,8 +30,12 @@ fn fast_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
 #[test]
 fn fast_path_equals_reference_path() {
     let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
+    let mut found = std::collections::BTreeSet::new();
     for ln in corpus() {
         let (a, b) = (fast_line(&mut fast, &ln), slow_line(&mut slow, &ln));
+        if let Ok(v) = serde_json::from_slice::<Value>(&a) {
+            found.extend(v["EVENT"]["DET"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)));
+        }
         if a != b {
             // equal once parsed is accepted only where the input has a key twice (as in tests/enrich/compare.sh)
             // or a \u escape (the fast path keeps the input's bytes, the reference path writes the character)
@@ -41,6 +45,11 @@ fn fast_path_equals_reference_path() {
                     "fast and reference path differ on\n{}\nfast: {}\nslow: {}",
                     String::from_utf8_lossy(&ln), String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
         }
+    }
+    // the fast path gives the detections only the fields of EXEC_FIELDS and FILE_FIELDS, the reference path the whole event:
+    // each detection that reads them is among those compared
+    for d in ["DET-077", "DET-098", "DET-100", "DET-106", "DET-107", "DET-109", "DET-111", "DET-112", "DET-113", "DET-114", "DET-115", "DET-117", "DET-118"] {
+        assert!(found.contains(d), "{} not in {:?}", d, found);
     }
 }
 
@@ -93,6 +102,21 @@ fn web_service_exec_gets_det_091() {
     assert!(got.iter().all(|g| g.0 == g.1));
 }
 
+/// Program starts that are not written as Laurel does it: parsed as a whole, and the line keeps its bytes.
+#[test]
+fn program_starts_with_spaces() {
+    let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
+    let mut kept = 0;
+    for ln in corpus().into_iter().filter(|l| memfind(l, b"\"EXECVE\":{").is_some()) {
+        let ln = String::from_utf8_lossy(&ln).replace(",\"exe\":", " ,\"exe\" : ").into_bytes();
+        let (a, b) = (fast_line(&mut fast, &ln), slow_line(&mut slow, &ln));
+        let v = |l: &[u8]| serde_json::from_slice::<Value>(l).ok();
+        assert!(a == b || v(&a).is_some() && v(&a) == v(&b), "{}\n{}", String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+        kept += usize::from(a != ln && memfind(&a, b" ,\"exe\" : ").is_some());
+    }
+    assert!(kept > 2, "{} on the fast path", kept);
+}
+
 /// Files that exist while the lines are read: the fast path keeps them all and says what the reference path says.
 #[test]
 fn created_files_stay_on_the_fast_path() {
@@ -143,6 +167,11 @@ fn created_files_stay_on_the_fast_path() {
         at += ln.len() + 1;
         let (Res::New(a), Res::New(b)) = (one.enrich_line(ln.as_bytes(), &[]), all.enrich_line(ln.as_bytes(), &text.as_bytes()[at..])) else { panic!() };
         assert_eq!(a, b);
+    }
+    // with a record that such an event does not have the reference path decides
+    for record in ["\"EXECVE\":{\"ARGV\":[\"a\"]}", "\"KERN_MODULE\":{\"name\":\"x\"}"] {
+        let ln = lines[0].0.replace("\"PROCTITLE\":", &format!("{},\"PROCTITLE\":", record));
+        assert!(matches!(fast.enrich_line(ln.as_bytes(), &[]), Res::Slow), "{}", ln);
     }
     // a first start learns the command lines of old events and opens no file
     fast.learning = true;

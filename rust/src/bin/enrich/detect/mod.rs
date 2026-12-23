@@ -77,9 +77,13 @@ pub(crate) struct Detector {
 /// The watcher tells a change of a history file some seconds after it
 const HISTORY_SECONDS: f64 = 10.0;
 
-/// The fields that event() reads of a file created in a temporary directory (EventIDs 11 and 29, DROP_KEY): the fast path
-/// decodes no others, so a detection that needs one more adds it here.
-pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
+/// The fields that event() reads of a program start (EventID 1), and of a file that was created in a temporary directory or
+/// renamed (EventIDs 11, 29 and 100): the fast path decodes no others, so a detection that needs one more adds it here.
+pub(crate) const EXEC_FIELDS: &[&str] = &[
+    "ID", "SYSCALL.success", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.auid", "SYSCALL.ses", "SYSCALL.exe", "SYSCALL.LABELS",
+    "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
+];
+pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
 
 /// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
 pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
@@ -369,6 +373,14 @@ impl Detector {
     }
 }
 
+/// The event as the fast path gives it to event(): every test of a detection takes this way, so one that reads a field that is
+/// not in the list fails.
+#[cfg(test)]
+pub(crate) fn picked(ev: &Value, fields: &[&str]) -> Map<String, Value> {
+    use auditd_modular::pick::{pick, Pick};
+    pick(ev.to_string().as_bytes(), &Pick::new(fields), |_| true).unwrap()
+}
+
 /// A login session number; services have none (4294967295).
 pub(crate) fn session(n: i64) -> Option<i64> {
     Some(n).filter(|n| *n >= 0 && *n != u32::MAX as i64)
@@ -478,8 +490,8 @@ mod tests {
     #[test]
     fn unpackaged_programs() {
         let mut d = Detector::new();
-        let exec = |exe: &str, argv: Value| json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe},
-                                                   "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/root"}}).as_object().unwrap().clone();
+        let exec = |exe: &str, argv: Value| picked(&json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe},
+                                                           "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/root"}}), EXEC_FIELDS);
         d.event(1, &exec("/usr/bin/python3.14", json!(["python3", "scan.py"])), "10.0:1");
         let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/python3.14", "key": "tactic_discovery_policy"}});
         let r = d.runs(ev.as_object().unwrap(), 11.0).unwrap();

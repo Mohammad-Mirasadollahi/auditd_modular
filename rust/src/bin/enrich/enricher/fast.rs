@@ -1,11 +1,10 @@
-//! Fast path: cached JSON fragments spliced into Laurel's line. Of exec events and created files only the fields that are
-//! needed are decoded (pick.rs).
+//! Fast path: cached JSON fragments spliced into Laurel's line. Of program starts and of created and renamed files only the
+//! fields that are needed are decoded (pick.rs).
 
-use std::collections::HashMap;
 use auditd_modular::now_s;
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
-use auditd_modular::pick::pick;
+use auditd_modular::pick::{fields, pick};
 use crate::file_drop::{dropped_executable, file_object, DROP_KEY, FILE_DROP_DET};
 use crate::history::HISTORY_KEY;
 use crate::inject::INJECT_KEY;
@@ -226,42 +225,25 @@ impl Enricher {
         if eid == 1 && re.web.is_match(ln) {
             return None;
         }
-        // module 36 (EventID 11, or 29 by the file's first bytes)
+        // what the detections read of the event, decoded (a field that comes twice in the line counts with its last value)
+        let is_exec = memfind(ln, b"\"EXECVE\":{").is_some();
         let mut ev = None;
         if eid == 11 && key_is(DROP_KEY) && !self.learning {
+            // module 36 (EventID 11, or 29 by the file's first bytes)
             let e = pick(ln, &self.created, |record| record == b"PROCTITLE")?;
-            // what the EventID was made from is what a full parse finds (it takes the last of a field that comes twice)
+            // what the EventID was made from is what a full parse finds
             let sc = |k: &str| e.get("SYSCALL").and_then(|s| s.get(k));
             let flag = pos.and_then(|p| sc("ARGV")?.get(p)?.as_str()).map(|s| s.as_bytes());
             if sc("key").and_then(|k| k.as_str()) != Some(DROP_KEY) || sc("SYSCALL").and_then(|n| n.as_str()) != Some(name_s) || flag != part.map(trim_quotes) {
                 return None;
             }
             ev = Some(e);
+        } else if is_exec {
+            ev = Some(fields(ln, &self.start)?);
+        } else if eid == 100 && !self.learning {
+            ev = Some(fields(ln, &self.created)?);
         }
         let id = String::from_utf8_lossy(m.get(1).unwrap().as_bytes()).into_owned();
-        let is_exec = memfind(ln, b"\"EXECVE\":{").is_some();
-        if is_exec {
-            // the whole line must be valid JSON (as for the Python version's json.loads), but only EXECVE and
-            // PROCTITLE are decoded; a key repeated in the line counts with its last value, as in json.loads
-            let recs: HashMap<String, &serde_json::value::RawValue> = match serde_json::from_slice(ln) {
-                Ok(r) => r,
-                Err(_) => return None,
-            };
-            let mut ev = Map::new();
-            for k in ["EXECVE", "PROCTITLE"] {
-                if let Some(raw) = recs.get(k) {
-                    match serde_json::from_str::<Value>(raw.get()) {
-                        Ok(v) => {
-                            ev.insert(k.into(), v);
-                        }
-                        Err(_) => return None,
-                    }
-                }
-            }
-            if let Some(argv) = Self::own_argv(&ev) {
-                self.cache.put(&id, argv, "exec");
-            }
-        }
         let mut objs = Vec::with_capacity(3);
         for (rx, lit, key) in [(&re.ppid, &re.ppid_lit, &b"\"PPID\":{"[..]), (&re.spawned, &re.spawned_lit, &b"\"SPAWNED_BY\":{"[..]),
                                (&re.pid, &re.pid_lit, &b"\"PID\":{"[..])] {
@@ -272,7 +254,12 @@ impl Enricher {
             objs.push(mm);
         }
         // from here on the line stays on this path
-        if let Some(f) = ev.as_ref().and_then(|e| dropped_executable(e, &mut self.drop, next)) {
+        if is_exec {
+            if let Some(argv) = ev.as_ref().and_then(Self::own_argv) {
+                self.cache.put(&id, argv, "exec");
+            }
+            ev = ev.filter(|_| eid == 1);
+        } else if let Some(f) = ev.as_ref().filter(|_| eid == 11).and_then(|e| dropped_executable(e, &mut self.drop, next)) {
             let mut o = self.t.event_object(29, &[FILE_DROP_DET.to_string()], &[]);
             o["File"] = Value::Object(file_object(f));
             (eid, ev_frag) = (29, std::rc::Rc::new(event_fragment(&o)));

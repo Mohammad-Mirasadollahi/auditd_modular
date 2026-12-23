@@ -156,11 +156,12 @@ fn over(w: &mut Window, kind: &str, what: &str, limit: usize, pid: i64, ses: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{picked, FILE_FIELDS};
     use serde_json::json;
 
     fn mv(a: &str, b: &str) -> Map<String, Value> {
-        json!({"CWD": {"cwd": "/home/u"}, "PATH": [{"name": "/home/u/", "nametype": "PARENT"}, {"name": a, "nametype": "DELETE"},
-               {"name": b, "nametype": "CREATE"}]}).as_object().unwrap().clone()
+        picked(&json!({"CWD": {"cwd": "/home/u"}, "PATH": [{"name": "/home/u/", "nametype": "PARENT"}, {"name": a, "nametype": "DELETE"},
+                       {"name": b, "nametype": "CREATE"}]}), FILE_FIELDS)
     }
 
     #[test]
