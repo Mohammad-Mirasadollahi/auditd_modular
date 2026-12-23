@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use auditd_modular::audit_user;
 use serde_json::Value;
@@ -46,6 +47,9 @@ impl RotatingWriter {
                 std::fs::rename(&src, format!("{}.{}", self.path, i))?;
             }
         }
+        for i in 2..self.gens {
+            forget_pages(&format!("{}.{}", self.path, i));
+        }
         // generations 0 or 1: no older file is kept; the file starts again (it was renamed away otherwise)
         let f = if self.gens <= 1 {
             std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&self.path)?
@@ -68,6 +72,16 @@ impl RotatingWriter {
             self.f.get_ref().sync_all()?;
         }
         Ok(())
+    }
+}
+
+/// Takes a file out of the page cache: ten generations of 50 MB, which nobody reads again, stayed there. The file that was
+/// finished last is left in memory for a log forwarder that is a little behind. Pages that are not on the disk yet stay as well,
+/// so all older files are asked for at each rotation: under load .2 is seconds old.
+/// https://man7.org/linux/man-pages/man2/posix_fadvise.2.html
+fn forget_pages(path: &str) {
+    if let Ok(f) = File::open(path) {
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     }
 }
 
@@ -144,6 +158,39 @@ mod tests {
         assert!(!std::path::Path::new(&format!("{}.new", p)).exists());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// After a rotation the finished files are no longer in memory, except the last one; all are complete.
+    #[test]
+    fn finished_files_leave_the_page_cache() {
+        // pages of a file that are in memory: mincore(2) https://man7.org/linux/man-pages/man2/mincore.2.html
+        let cached = |p: &str| unsafe {
+            let f = File::open(p).unwrap();
+            let len = f.metadata().unwrap().len() as usize;
+            let m = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0);
+            assert_ne!(m, libc::MAP_FAILED);
+            let mut v = vec![0u8; len.div_ceil(4096)];
+            assert_eq!(libc::mincore(m, len, v.as_mut_ptr()), 0);
+            libc::munmap(m, len);
+            v.iter().filter(|b| **b & 1 == 1).count()
+        };
+        // not in /tmp: the pages of a tmpfs stay in memory whatever is asked for
+        let dir = std::path::Path::new("/var/tmp").join(format!("acc-enrich-pages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("out.log").to_str().unwrap().to_string();
+        let mut w = RotatingWriter::new(&p, 1 << 20, 5).unwrap();
+        let mut rotate = || {
+            w.write(&[b'x'; 1 << 20]).unwrap();
+            [1, 2, 3, 4].map(|i| format!("{}.{}", p, i)).map(|f| if std::path::Path::new(&f).exists() { cached(&f) } else { 0 })
+        };
+        // fast: the pages may not be on the disk when the file becomes .2
+        (0..3).for_each(|_| assert_eq!(rotate()[0], 256));
+        // on the disk (the kernel writes them within half a minute): gone at the next rotation, whichever file they are of
+        (1..4).for_each(|i| File::open(format!("{}.{}", p, i)).unwrap().sync_all().unwrap());
+        assert_eq!(rotate(), [256, 0, 0, 0]);
+        assert_eq!(std::fs::read(format!("{}.2", p)).unwrap(), [b'x'; 1 << 20]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
