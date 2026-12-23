@@ -8,7 +8,7 @@
 //! https://www.kernel.org/doc/Documentation/admin-guide/devices.txt
 
 use std::collections::HashMap;
-use auditd_modular::tracefs::Tracefs;
+use auditd_modular::tracefs::{Births, Tracefs};
 use regex::bytes::Regex;
 
 const GROUP: &str = "auditd_modular_collectwatch";
@@ -30,6 +30,32 @@ pub(crate) const DATABASES: &[(u16, &str)] = &[
     (3306, "mysql"), (33060, "mysql"), (5432, "postgresql"), (6432, "postgresql"), (27017, "mongodb"), (6379, "redis"), (1433, "mssql"), (1521, "oracle"),
     (9200, "elasticsearch"), (9042, "cassandra"), (5984, "couchdb"), (8086, "influxdb"), (50000, "db2"), (11211, "memcached"),
 ];
+
+/// The files closed, and of those that a program wrote and that are big the last names. The names are the expensive part (3 us for each
+/// close on the host, lab), so an event probe on the first one reads them, after its condition (from Linux 6.6; a kernel that does not
+/// have it gets the two probes of definitions()).
+fn closed(big: u64) -> [String; 2] {
+    let fields = [("mode", "file->f_mode", "x32"), ("gen", "file->f_inode->i_generation", "u32"), ("im", "file->f_inode->i_mode", "x16"), ("sz", "file->f_inode->i_size", "s64"),
+                  ("dev", "file->f_inode->i_sb->s_dev", "u32"), ("ino", "file->f_inode->i_ino", "u64"), ("magic", "file->f_inode->i_sb->s_magic", "x64")];
+    let all = |v: Vec<String>| v.join(" ");
+    [format!("f:{}/c_write __fput {} de=file->f_path.dentry:x64\n", GROUP, all(fields.iter().map(|(n, from, t)| format!("{}={}:{}", n, from, t)).collect())),
+     format!("e:{}/c_out {}.c_write {} {} if {}\n", GROUP, GROUP, all(fields.iter().map(|(n, _, t)| format!("{}=${}:{}", n, n, t)).collect()), names("$de"), written(big))]
+}
+
+fn written(big: u64) -> String {
+    format!("mode & 2 && im & 0x8000 && !(im & 0x4000) && sz >= {}", big)
+}
+
+/// The names of a file and of the five directories above it.
+fn names(dentry: &str) -> String {
+    let mut path = dentry.to_string();
+    let mut names = format!("n0=+0(+40({})):string", path);
+    for i in 1..6 {
+        path = format!("+24({})", path);
+        names += &format!(" n{}=+0(+40({})):string", i, path);
+    }
+    names
+}
 
 /// A 16-bit number as the kernel holds it in network byte order.
 fn net16(n: u16) -> u16 {
@@ -110,16 +136,11 @@ pub(crate) struct Kernel {
     read: Option<String>,
     write: Option<String>,
     share: Option<String>,
+    pub(crate) births: Option<Births>,
     pub(crate) lost: u64,
 }
 
 fn definitions() -> Vec<(&'static str, Vec<String>)> {
-    let mut path = String::from("file->f_path.dentry");
-    let mut names = format!("n0=+0(+40({})):string", path);
-    for i in 1..6 {
-        path = format!("+24({})", path);
-        names += &format!(" n{}=+0(+40({})):string", i, path);
-    }
     let packet = "mac=+12(skb->data):x16 op=+20(skb->data):x16 spa=+28(skb->data):x32 ipp=+23(skb->data):x8 sport=+34(skb->data):x16";
     let inode = "im=file->f_inode->i_mode:x16 sz=file->f_inode->i_size:s64 dev=file->f_inode->i_sb->s_dev:u32 ino=file->f_inode->i_ino:u64 magic=file->f_inode->i_sb->s_magic:x64";
     // before 6.12 uprobe_register() was a wrapper with other arguments (kernel/events/uprobes.c)
@@ -135,7 +156,7 @@ fn definitions() -> Vec<(&'static str, Vec<String>)> {
         ("c_read", vec![format!("security_file_open mode=file->f_mode:x32 uid=file->f_inode->i_uid.val:u32 pm={} {}", PARENT_MODE, inode)]),
         ("c_share", vec![format!("security_file_open mode=file->f_mode:x32 {}", inode)]),
         ("c_write", vec![format!("__fput mode=file->f_mode:x32 {}", inode)]),
-        ("c_out", vec![format!("__fput mode=file->f_mode:x32 gen=file->f_inode->i_generation:u32 {} {}", inode, names)]),
+        ("c_out", vec![format!("__fput mode=file->f_mode:x32 gen=file->f_inode->i_generation:u32 {} {}", inode, names("file->f_path.dentry"))]),
     ]
 }
 
@@ -144,8 +165,16 @@ impl Kernel {
     pub(crate) fn open(big: u64) -> std::io::Result<Kernel> {
         let t = Tracefs::open("dynamic_events", GROUP, INSTANCE)?;
         t.wake_at_once();
-        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), now: HashMap::new(), read: None, write: None, share: None, lost: 0 };
+        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), now: HashMap::new(), read: None, write: None, share: None, births: None, lost: 0 };
+        let [first, second] = closed(big);
+        let one = k.t.define(&first).is_ok() && k.t.define(&second).is_ok();
+        if !one {
+            let _ = k.t.define(&format!("-:{}/c_write\n", GROUP));
+        }
         for (event, forms) in definitions() {
+            if one && matches!(event, "c_write" | "c_out") {
+                continue;
+            }
             if !forms.iter().any(|f| k.t.define(&format!("p:{}/{} {}\n", GROUP, event, f)).is_ok()) {
                 k.missing.push(event);
             }
@@ -164,7 +193,8 @@ impl Kernel {
             ("c_packet", format!("(mac == {:#x} && spa != 0) || (mac == {:#x} && ipp == 17 && sport == {:#x})", arp, net16(0x0800), net16(67))),
             ("c_dhcp", "num == 67".into()),
             ("c_tcp", ports.join(" || ")),
-            ("c_out", format!("mode & 2 && im & 0x8000 && !(im & 0x4000) && sz >= {}", big)),
+            // the event probe has its condition already
+            ("c_out", if one { String::new() } else { written(big) }),
         ];
         for (event, filter) in fixed {
             if !k.missing.contains(&event) && k.on(event, &filter).is_err() {
@@ -175,10 +205,9 @@ impl Kernel {
         k.write = k.table("c_write", format!("{} if mode & 2 && {}", WRITE_TABLE, DATA));
         // names a process that ends at once, and the maker of each thread
         let _ = k.t.enable_system("sched/sched_process_exec");
-        if k.t.define(&format!("t:{}/task task_newtask pid=task->pid:s32 flags=clone_flags:x64\n", GROUP)).is_err() {
-            k.missing.push("task");
-        } else {
-            k.t.enable_one("task")?;
+        match k.t.births() {
+            Ok(b) => k.births = Some(b),
+            Err(_) => k.missing.push("task"),
         }
         match k.t.pipe() {
             Ok(fd) => k.pipe = fd,
@@ -270,6 +299,18 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probes_on_a_close() {
+        let [f, e] = closed(65536);
+        assert!(f.starts_with("f:auditd_modular_collectwatch/c_write __fput mode=file->f_mode:x32 ") && f.ends_with(" de=file->f_path.dentry:x64\n"));
+        assert!(e.contains(" n0=+0(+40($de)):string n1=+0(+40(+24($de))):string ") && e.ends_with(" if mode & 2 && im & 0x8000 && !(im & 0x4000) && sz >= 65536\n"));
+        // both forms have the same fields
+        let d = definitions();
+        let old = &d.iter().find(|d| d.0 == "c_out").unwrap().1[0];
+        let names = |s: &str| { let mut v: Vec<String> = s.split(" if ").next().unwrap().split(' ').filter_map(|w| Some(w.split_once('=')?.0.to_string())).collect(); v.sort(); v };
+        assert_eq!(names(&e), names(old));
+    }
 
     #[test]
     fn lines() {

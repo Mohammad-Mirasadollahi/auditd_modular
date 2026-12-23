@@ -400,6 +400,7 @@ fn main() {
     if !k.missing.is_empty() {
         emit(&format!("WARN probes missing={} (arguments by name need kernel 6.6 with BTF)", k.missing.join(",")));
     }
+    k.births.take().into_iter().for_each(|b| w.procs.listen(b));
     let mut buf = vec![0u8; 262144];
     // the end of the last read that had no newline yet
     let mut rest: Vec<u8> = Vec::new();
@@ -431,6 +432,7 @@ fn main() {
             }
         }
         next = Instant::now() + LOOK;
+        w.procs.tick();
         let (r, s, o) = k.sample();
         let me = std::process::id() as i32;
         let not_me = |f: Vec<File>| f.into_iter().filter(|f| f.tid != me).collect();
