@@ -22,10 +22,10 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
-use auditd_modular::process::{id_of, read_process, text, Proc};
+use auditd_modular::process::{id_of, read_process, small, text, Proc};
 use auditd_modular::program::{base, program, ran, stem, INTERPRETERS};
 use auditd_modular::stop_signal;
-use auditd_modular::whose::{whose, Whose};
+use auditd_modular::whose::{listed, whose, Whose};
 use crate::installed::Installed;
 use crate::names::kernel_thread;
 use crate::output::{by, report, Told};
@@ -35,7 +35,9 @@ use crate::OWN;
 const EVERY: Duration = Duration::from_secs(5);
 /// A process of a package is read again after this long: it can take another name at any time, but few do
 const AGAIN: Duration = Duration::from_secs(60);
-/// ... and at every look while it is this young, in seconds
+/// ... and one of no package after this long
+const AGAIN_FOREIGN: Duration = Duration::from_secs(15);
+/// ... and both at every look while they are this young, in seconds
 const YOUNG: f64 = 20.0;
 /// The memory map is read when a process is this old, and again after that
 const MAPS: Duration = Duration::from_secs(300);
@@ -49,10 +51,14 @@ const JIT: &[&str] = &["libffi", "libpcre", "libjavascriptcoregtk", "libmozjs", 
 /// The command lines of new processes as they were started: pid -> text
 pub(crate) type Started = Arc<Mutex<HashMap<i32, Vec<u8>>>>;
 
+/// The threads of Laurel and of this project's programs (kernel.rs, open_filter)
+pub(crate) type Own = Arc<Mutex<Vec<i32>>>;
+
 struct Seen {
     start: u64,
     file: Option<(u64, u64)>,
     whose: Whose,
+    own: bool,
     read: Instant,
     maps: Option<Instant>,
     first: Vec<u8>,
@@ -61,21 +67,32 @@ struct Seen {
 
 /// Parent and start time (in clock ticks after boot) of /proc/PID/stat.
 fn stat(pid: i32) -> Option<(i32, u64)> {
-    let s = std::fs::read(format!("/proc/{}/stat", pid)).ok()?;
+    let s = small(&format!("/proc/{}/stat", pid))?;
     let at = s.iter().rposition(|b| *b == b')')?;
     let f: Vec<&str> = std::str::from_utf8(&s[at + 1..]).ok()?.split_ascii_whitespace().collect();
     Some((f.get(1)?.parse().ok()?, f.get(19)?.parse().ok()?))
 }
 
+/// Seconds since boot.
+fn uptime() -> Option<f64> {
+    std::str::from_utf8(&small("/proc/uptime")?).ok()?.split(' ').next()?.parse().ok()
+}
+
+fn since(start: u64, up: f64) -> f64 {
+    up - start as f64 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64
+}
+
 /// Seconds that a process has lived.
 pub(crate) fn age(pid: i32) -> Option<f64> {
-    let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split(' ').next()?.parse().ok()?;
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-    Some(up - stat(pid)?.1 as f64 / hz)
+    Some(since(stat(pid)?.1, uptime()?))
+}
+
+fn threads(pid: i32) -> Vec<i32> {
+    std::fs::read_dir(format!("/proc/{}/task", pid)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
 }
 
 fn ignored(pid: i32) -> u64 {
-    std::fs::read_to_string(format!("/proc/{}/status", pid)).ok()
+    small(&format!("/proc/{}/status", pid)).map(|s| String::from_utf8_lossy(&s).into_owned())
         .and_then(|s| u64::from_str_radix(s.lines().find_map(|l| l.strip_prefix("SigIgn:"))?.trim(), 16).ok()).unwrap_or(0)
 }
 
@@ -129,6 +146,7 @@ pub(crate) struct Processes {
     installed: Installed,
     ignore: Vec<String>,
     started: Started,
+    own: Own,
     seen: HashMap<i32, Seen>,
     /// threads of the kernel: pid -> start time
     kernel: HashMap<i32, u64>,
@@ -136,8 +154,8 @@ pub(crate) struct Processes {
 }
 
 impl Processes {
-    pub(crate) fn new(ignore: Vec<String>, started: Started) -> Processes {
-        Processes { packages: Packages::new(), installed: Installed::new(), ignore, started, seen: HashMap::new(), kernel: HashMap::new(), told: Told::default() }
+    pub(crate) fn new(ignore: Vec<String>, started: Started, own: Own) -> Processes {
+        Processes { packages: Packages::new(), installed: Installed::new(), ignore, started, own, seen: HashMap::new(), kernel: HashMap::new(), told: Told::default() }
     }
 
     pub(crate) fn run(mut self) {
@@ -158,16 +176,21 @@ impl Processes {
         self.started.lock().unwrap().retain(|p, _| pids.contains(p));
         let locks = locks(&std::fs::read_to_string("/proc/locks").unwrap_or_default());
         let me = std::process::id() as i32;
+        let up = uptime().unwrap_or(0.0);
         let mut out = Vec::new();
         for pid in pids {
             if pid != me && pid != 1 {
-                out.extend(self.process(pid, &locks));
+                out.extend(self.process(pid, up, &locks));
             }
         }
+        let mut own: Vec<i32> = self.seen.iter().filter(|s| s.1.own).flat_map(|s| threads(*s.0)).chain(threads(me)).collect();
+        own.sort_unstable();
+        own.truncate(64);
+        *self.own.lock().unwrap() = own;
         out
     }
 
-    fn process(&mut self, pid: i32, locks: &[(i32, (u64, u64))]) -> Option<String> {
+    fn process(&mut self, pid: i32, up: f64, locks: &[(i32, (u64, u64))]) -> Option<String> {
         let (ppid, start) = stat(pid)?;
         let file = id_of(&format!("/proc/{}/exe", pid));
         // a thread of the kernel, as long as it has no program: a helper that the kernel starts is one until its execve
@@ -175,8 +198,9 @@ impl Processes {
             return None;
         }
         // one that was looked at already and still runs the same file: nothing but these two reads
-        if let Some(s) = self.seen.get(&pid).filter(|s| s.start == start && s.file == file && s.whose != Whose::Foreign) {
-            if s.whose == Whose::Known || s.read.elapsed() < AGAIN && age(pid)? > YOUNG {
+        if let Some(s) = self.seen.get(&pid).filter(|s| s.start == start && s.file == file) {
+            let again = if s.whose == Whose::Foreign { AGAIN_FOREIGN } else { AGAIN };
+            if s.whose == Whose::Known || s.read.elapsed() < again && since(start, up) > YOUNG {
                 return None;
             }
         }
@@ -191,10 +215,11 @@ impl Processes {
                 return None;
             }
             let w = whose(&p, &mut self.packages, &[OWN], &self.ignore);
+            let own = w == Whose::Known && std::str::from_utf8(&p.exe).map_or(false, |e| listed(e, &[OWN], &[]));
             let first = self.started.lock().unwrap().remove(&pid).unwrap_or_else(|| p.cmd.clone());
-            self.seen.insert(pid, Seen { start, file: p.file, whose: w, read: Instant::now(), maps: None, first, told: HashSet::new() });
+            self.seen.insert(pid, Seen { start, file: p.file, whose: w, own, read: Instant::now(), maps: None, first, told: HashSet::new() });
         }
-        let old = age(pid)?;
+        let old = since(start, up);
         let s = self.seen.get_mut(&pid)?;
         s.read = Instant::now();
         let (w, was) = (s.whose, s.first.clone());
@@ -311,7 +336,7 @@ mod tests {
     fn a_program_of_our_own() {
         let me = std::process::id() as i32;
         assert!(age(me).unwrap() >= 0.0 && stat(me).unwrap().1 > 0);
-        let mut w = Processes::new(vec![], Default::default());
+        let mut w = Processes::new(vec![], Default::default(), Default::default());
         w.installed.refresh(&mut w.packages);
         // a shell called like a thread of the kernel, and like another program
         use std::os::unix::process::CommandExt;

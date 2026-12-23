@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use auditd_modular::identity::{build_id, open};
 use auditd_modular::package::Packages;
@@ -14,15 +15,25 @@ const DIRS: &[&str] = &["/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/lib/open
 const LOOK: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(crate) struct Installed {
-    dirs: Vec<String>,
+struct Table {
     /// name -> the file behind it (symbolic links followed)
     names: HashMap<String, PathBuf>,
     /// build ID, or size, -> the files
     ids: HashMap<Vec<u8>, Vec<PathBuf>>,
     sizes: HashMap<u64, Vec<PathBuf>>,
     times: HashSet<(i64, i64)>,
-    state: Vec<Option<SystemTime>>,
+}
+
+/// When the directories were changed last
+type State = Vec<Option<SystemTime>>;
+/// The table of that time, one for all threads
+static LAST: Mutex<Option<(State, Arc<Table>)>> = Mutex::new(None);
+
+#[derive(Default)]
+pub(crate) struct Installed {
+    dirs: Vec<String>,
+    table: Arc<Table>,
+    state: State,
     looked: Option<Instant>,
 }
 
@@ -55,8 +66,12 @@ impl Installed {
         if state == self.state {
             return;
         }
-        self.state = state;
-        (self.names, self.ids, self.sizes, self.times) = Default::default();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, table)) = last.as_ref().filter(|l| l.0 == state) {
+            (self.table, self.state) = (table.clone(), state);
+            return;
+        }
+        let mut new = Table::default();
         let mut done = HashSet::new();
         for e in self.dirs.iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
             let Ok(target) = std::fs::canonicalize(e.path()) else { continue };
@@ -64,39 +79,42 @@ impl Installed {
             if packages.has(t) != Some(true) {
                 continue;
             }
-            self.names.insert(e.file_name().to_string_lossy().into_owned(), target.clone());
+            new.names.insert(e.file_name().to_string_lossy().into_owned(), target.clone());
             if !done.insert(target.clone()) {
                 continue;
             }
             let Some(f) = open(t) else { continue };
             let Ok(m) = f.metadata() else { continue };
-            self.times.insert((m.mtime(), m.mtime_nsec()));
-            self.sizes.entry(m.len()).or_default().push(target.clone());
+            new.times.insert((m.mtime(), m.mtime_nsec()));
+            new.sizes.entry(m.len()).or_default().push(target.clone());
             if let Some(id) = build_id(&f) {
-                self.ids.entry(id).or_default().push(target);
+                new.ids.entry(id).or_default().push(target);
             }
         }
+        self.table = Arc::new(new);
+        *last = Some((state.clone(), self.table.clone()));
+        self.state = state;
     }
 
     /// The installed file of that name.
     pub(crate) fn named(&self, name: &str) -> Option<&PathBuf> {
-        self.names.get(name)
+        self.table.names.get(name)
     }
 
     /// The installed program that this file is a copy of; of several with one content (links), the one of its name.
     pub(crate) fn original(&self, f: &File, name: &str) -> Option<PathBuf> {
         let pick = |v: &[PathBuf]| v.iter().find(|p| self.named(name) == Some(p)).or(v.first()).cloned();
-        if let Some(v) = build_id(f).and_then(|id| self.ids.get(&id)) {
+        if let Some(v) = build_id(f).and_then(|id| self.table.ids.get(&id)) {
             return pick(v);
         }
-        let v: Vec<PathBuf> = self.sizes.get(&f.metadata().ok()?.len())?.iter()
+        let v: Vec<PathBuf> = self.table.sizes.get(&f.metadata().ok()?.len())?.iter()
             .filter(|p| p.to_str().and_then(open).map_or(false, |g| same(f, &g))).cloned().collect();
         pick(&v)
     }
 
     /// The modification time, to the nanosecond, of an installed program.
     pub(crate) fn time(&self, sec: i64, nsec: i64) -> bool {
-        self.times.contains(&(sec, nsec))
+        self.table.times.contains(&(sec, nsec))
     }
 }
 

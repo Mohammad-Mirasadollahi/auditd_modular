@@ -18,7 +18,7 @@
 //! https://github.com/torvalds/linux).
 
 use std::net::IpAddr;
-use auditd_modular::tracefs::Tracefs;
+use auditd_modular::tracefs::{Births, Tracefs};
 use regex::bytes::Regex;
 
 const GROUP: &str = "auditd_modular_stealthwatch";
@@ -31,6 +31,15 @@ const MTD: u32 = 90;
 const REL: u64 = 1;
 
 const REGULAR: &str = "im & 0x8000 && !(im & 0x4000)";
+
+/// `own`: the threads of Laurel and of this project's programs. Laurel opens the program of each audit event, which would wake this
+/// watcher for every event of the host. None of them writes programs. Leaving an open out never hides anything: a program made by a
+/// process whose opens are not known is told as decoded or dropped, not as copied.
+fn open_filter(own: &[i32]) -> String {
+    let mut f = format!("mode & 1 && !(mode & 0x20) && im & 0x49 && {} && !(name ~ \"*.so*\")", REGULAR);
+    own.iter().for_each(|t| f += &format!(" && common_pid != {}", t));
+    f
+}
 
 /// One line of the trace: thread, event, its fields.
 #[derive(Debug, PartialEq)]
@@ -52,11 +61,15 @@ impl Line {
 
 /// The lines of this watcher's probes. A comm can hold any character but a newline breaks a line: such a line is skipped.
 pub(crate) fn parse(data: &[u8]) -> Vec<Line> {
-    static R: std::sync::OnceLock<(Regex, Regex)> = std::sync::OnceLock::new();
-    let (line, field) = R.get_or_init(|| {
-        (Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (?:(s_\w+): \([^)]*\)|(tcp_send_reset|inet_sock_set_state):) (.*)$").unwrap(),
+    static R: std::sync::OnceLock<(Regex, Regex, Regex)> = std::sync::OnceLock::new();
+    let (any, line, field) = R.get_or_init(|| {
+        (Regex::new(r"(?-u): (?:s_\w+: \(|tcp_send_reset: |inet_sock_set_state: )").unwrap(),
+         Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (?:(s_\w+): \([^)]*\)|(tcp_send_reset|inet_sock_set_state):) (.*)$").unwrap(),
          Regex::new(r"(?-u)(\w+)=(\S*)").unwrap())
     });
+    if !any.is_match(data) {
+        return Vec::new();
+    }
     line.captures_iter(data).filter_map(|c| {
         let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         Some(Line { tid: std::str::from_utf8(&c[1]).ok()?.parse().ok()?, event: s(c.get(2).or(c.get(3))?.as_bytes()),
@@ -98,19 +111,21 @@ pub(crate) struct Kernel {
     pub(crate) pipe: i32,
     pub(crate) missing: Vec<&'static str>,
     delay_ns: u64,
+    own: Vec<i32>,
+    pub(crate) births: Option<Births>,
 }
 
 impl Kernel {
     pub(crate) fn open(delay: u64) -> std::io::Result<Kernel> {
         let t = Tracefs::open("dynamic_events", GROUP, INSTANCE)?;
         t.wake_at_once();
-        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), delay_ns: delay * 1_000_000_000 };
+        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), delay_ns: delay * 1_000_000_000, own: Vec::new(), births: None };
         let file = "ino=file->f_inode->i_ino:u64 dev=file->f_inode->i_sb->s_dev:u32 im=file->f_inode->i_mode:x16";
         // "\x7fELF" as the first bytes of what is written; the loader and other readers of libraries are left out by the name of the file
         let list: [(&'static str, String, String); 6] = [
             ("s_write", format!("vfs_write magic=+u0(buf):x32 n=count:u64 {}", file), format!("magic == {:#x} && n >= 52 && {}", u32::from_ne_bytes(*b"\x7fELF"), REGULAR)),
             ("s_open", format!("security_file_open mode=file->f_mode:x32 {} name=+0(+40(file->f_path.dentry)):string", file),
-             format!("mode & 1 && !(mode & 0x20) && im & 0x49 && {} && !(name ~ \"*.so*\")", REGULAR)),
+             open_filter(&[])),
             ("s_conn", "tcp_connect sk=$arg1:x64".into(), String::new()),
             ("s_sleep", "hrtimer_nanosleep ns=rqtp:s64 mode=mode:u32".into(), k.sleep_filter()),
             ("s_dev", "chrdev_open rdev=inode->i_rdev:u32".into(), format!("rdev == {} || (rdev >= {} && rdev < {})", KVM, MTD << 20, (MTD + 1) << 20)),
@@ -129,8 +144,9 @@ impl Kernel {
             return Err(std::io::Error::other("no probe: arguments by name need kernel 6.6 with BTF"));
         }
         let _ = k.t.enable_system("sched/sched_process_exec");
-        if k.t.define(&format!("t:{}/task task_newtask pid=task->pid:s32 flags=clone_flags:x64\n", GROUP)).and_then(|_| k.t.enable_one("task")).is_err() {
-            k.missing.push("task");
+        match k.t.births() {
+            Ok(b) => k.births = Some(b),
+            Err(_) => k.missing.push("task"),
         }
         // TCP_SYN_RECV (3) to TCP_ESTABLISHED (1): a connection that came in (include/net/tcp_states.h)
         let sock = "sock/inet_sock_set_state";
@@ -153,7 +169,10 @@ impl Kernel {
         format!("(mode & 1 && ns >= {}) || (!(mode & 1) && ns >= {})", self.delay_ns, monotonic_ns() + self.delay_ns)
     }
 
-    pub(crate) fn follow(&mut self) {
+    pub(crate) fn follow(&mut self, own: &[i32]) {
+        if self.own != own && !self.missing.contains(&"s_open") && self.t.filter("s_open", &open_filter(own)).is_ok() {
+            self.own = own.to_vec();
+        }
         if !self.missing.contains(&"s_sleep") {
             let _ = self.t.filter("s_sleep", &self.sleep_filter());
         }
@@ -172,6 +191,11 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whose_opens_are_left_out() {
+        assert!(open_filter(&[]).ends_with("!(name ~ \"*.so*\")") && open_filter(&[7, 8]).ends_with(" && common_pid != 7 && common_pid != 8"));
+    }
 
     #[test]
     fn lines() {

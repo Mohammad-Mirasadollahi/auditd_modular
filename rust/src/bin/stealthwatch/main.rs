@@ -97,7 +97,7 @@ impl Watch {
                 return self.knocks.hit(from, port, refused, t);
             }
             "s_open" | "s_conn" => {
-                let pid = self.procs.look(l.tid).pid;
+                let pid = self.procs.pid_of(l.tid);
                 let mut m = self.made.lock().unwrap();
                 if l.event == "s_open" { m.reads(pid) } else { m.connects(pid) }
                 return None;
@@ -194,8 +194,9 @@ fn main() {
     let (starts, rx) = sync_channel(WAITING);
     let (ig, md) = (ignore.clone(), made.clone());
     std::thread::spawn(move || Programs::new(ig, md).run(rx));
-    let (ig, st) = (ignore.clone(), started.clone());
-    std::thread::spawn(move || Processes::new(ig, st).run());
+    let own: processes::Own = Default::default();
+    let (ig, st, ow) = (ignore.clone(), started.clone(), own.clone());
+    std::thread::spawn(move || Processes::new(ig, st, ow).run());
     let ig = ignore.clone();
     std::thread::spawn(move || {
         let (mut host, mut impostors, mut packages) = (host::Host::default(), impostors::Impostors::default(), Packages::new());
@@ -208,6 +209,7 @@ fn main() {
         }
     });
     let mut w = Watch { procs: Procs::new(), packages: Packages::new(), ignore, made, started, starts, knocks: Default::default(), delay, told: Told::default() };
+    k.births.take().into_iter().for_each(|b| w.procs.listen(b));
     let mut buf = vec![0u8; 262144];
     // the end of the last read that had no newline yet
     let mut rest: Vec<u8> = Vec::new();
@@ -224,9 +226,10 @@ fn main() {
         if rest.len() > 65536 {
             rest.clear();
         }
+        w.procs.tick();
         if followed.elapsed() >= Duration::from_secs(5) {
             followed = Instant::now();
-            k.follow();
+            k.follow(&own.lock().unwrap());
         }
         if checked.elapsed() >= Duration::from_secs(30) {
             checked = Instant::now();
