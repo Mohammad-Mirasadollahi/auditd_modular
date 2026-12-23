@@ -38,7 +38,7 @@
 //! Config: events the config file (/etc/auditd-modular/config.toml, docs/config.md) excludes are dropped (or, in
 //!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
-//! Modules: cli (options), follower (input), line (what becomes of a line), enricher (fast and reference path), tables (EventID classification),
+//! Modules: cli (options), follower (input), wait (for new input), line (what becomes of a line), enricher (fast and reference path), tables (EventID classification),
 //!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), tty (EventID 134, DET-094..096), json (writing and checking JSON),
 //!          filter (config file at run time), modes (one-shot modes), output (rotated log, alerts), state (state files),
 //!          fastmap (hasher).
@@ -72,6 +72,7 @@ mod state;
 mod tables;
 mod tamper;
 mod tty;
+mod wait;
 mod web_exec;
 #[cfg(test)]
 mod test_corpus;
@@ -79,7 +80,7 @@ mod test_corpus;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
-use auditd_modular::{install_reload_signal, install_signals, reload_pending, sleep_s, stop_signal, take_reload};
+use auditd_modular::{install_reload_signal, install_signals, reload_pending, stop_signal, take_reload};
 use serde_json::Value;
 use crate::cli::parse_args;
 use crate::enricher::{Enricher, Res};
@@ -90,9 +91,9 @@ use crate::modes::{classify_mode, config_check_mode, dry_run_mode, explain_mode,
 use crate::output::{alert, RotatingWriter};
 use crate::state::State;
 use crate::tables::known_eventids;
+use crate::wait::Waiter;
 
 const SAVE_EVERY: f64 = 30.0; // new command lines and the read position (state.rs)
-const POLL: f64 = 0.2;
 const CONFIG_REPORT_EVERY: f64 = 3600.0; // config counters (docs/config.md section 9)
 
 /// The text of an ALERT input_lost record.
@@ -196,6 +197,7 @@ fn main() {
     let mut line_out = Vec::with_capacity(1 << 16);
     // config: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
     let mut tstat = [0u64; 4];
+    let mut wait = Waiter::new();
     loop {
         let mut n = 0u64;
         let mut werr = None;
@@ -253,8 +255,13 @@ fn main() {
         if a.once || stop_signal() != 0 {
             break;
         }
-        if n == 0 {
-            sleep_s(POLL);
+        if n > 0 {
+            wait.found();
+        } else {
+            // in time for the next save, the next report and a loss that the rate limit holds back
+            let held = lost_t.filter(|_| lost_n > 0).map_or(SAVE_EVERY, |t| 10.0 - t.elapsed().as_secs_f64());
+            let save = SAVE_EVERY - last_save.elapsed().as_secs_f64();
+            wait.idle(&a.input, held.min(save).min(CONFIG_REPORT_EVERY - last_report.elapsed().as_secs_f64()));
         }
     }
     save(&mut en, &mut out, &src, true);
