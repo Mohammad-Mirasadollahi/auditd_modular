@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use auditd_modular::audit_user;
 
 /// Size-based rotation like Laurel's: file, file.1 ... file.(generations-1). Only a regular file is rotated
@@ -25,8 +25,14 @@ impl RotatingWriter {
         if regular {
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640));
         }
-        Ok(RotatingWriter { path: path.into(), size: if regular { size } else { u64::MAX }, gens,
-                            f: std::io::BufWriter::with_capacity(1 << 16, f), pos: if regular { m.len() } else { 0 }, regular })
+        let mut w = RotatingWriter { path: path.into(), size: if regular { size } else { u64::MAX }, gens,
+                                     f: std::io::BufWriter::with_capacity(1 << 16, f), pos: if regular { m.len() } else { 0 }, regular };
+        // A crash can cut the last line short. Its event comes again (the position was saved before it), on a line of its own
+        let mut last = [b'\n'];
+        if w.pos > 0 && File::open(path).and_then(|f| f.read_at(&mut last, w.pos - 1)).is_ok() && last != *b"\n" {
+            w.write(b"\n")?;
+        }
+        Ok(w)
     }
 
     pub(crate) fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
@@ -136,6 +142,21 @@ mod tests {
         w.flush().unwrap();
         assert_eq!(read("out.log"), "0123456789\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A crash cut the last line of the log short: the next line is one of its own.
+    #[test]
+    fn a_cut_line_does_not_take_the_next_one() {
+        let p = std::env::temp_dir().join(format!("acc-enrich-cut-{}", std::process::id())).to_str().unwrap().to_string();
+        for (old, new) in [("", "next\n"), ("whole\n", "whole\nnext\n"), ("whole\ncu", "whole\ncu\nnext\n")] {
+            std::fs::write(&p, old).unwrap();
+            let mut w = RotatingWriter::new(&p, 100, 3).unwrap();
+            w.write(b"next\n").unwrap();
+            w.flush().unwrap();
+            assert_eq!((std::fs::read_to_string(&p).unwrap().as_str(), w.pos), (new, new.len() as u64));
+        }
+        let _ = std::fs::remove_file(&p);
+        assert!(RotatingWriter::new("/dev/null", 100, 3).unwrap().f.buffer().is_empty());
     }
 
     #[test]
