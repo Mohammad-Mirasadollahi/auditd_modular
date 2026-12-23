@@ -55,6 +55,9 @@ pub(crate) fn parse(data: &[u8]) -> Vec<(i32, Act)> {
     let r = R.get_or_init(|| {
         Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (act_\w+): \([^)]*\)(?: \w+=(\w+))?(?: \w+=(\w+))?").unwrap()
     });
+    if !data.windows(6).any(|w| w == b": act_") {
+        return Vec::new();
+    }
     r.captures_iter(data).filter_map(|c| {
         let s = |i: usize| c.get(i).and_then(|m| std::str::from_utf8(m.as_bytes()).ok());
         let n = |i: usize| s(i).and_then(|v| v.strip_prefix("0x").map_or_else(|| v.parse().ok(), |h| u64::from_str_radix(h, 16).ok()));

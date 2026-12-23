@@ -59,6 +59,9 @@ const TREE: &str = "iterate_dir";
 const TREE_CALLS: u64 = 600;
 const LOOKUPS: u32 = 100;
 const LOOKUP_WINDOW: Duration = Duration::from_secs(10);
+const MAX_MUTE: usize = 64;
+/// The filter is not written more often
+const LISTEN: Duration = Duration::from_millis(100);
 const SURVEY_KINDS: usize = 5;
 const SURVEY_WINDOW: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_secs(600);
@@ -122,6 +125,8 @@ struct State {
     procs: Processes,
     /// thread -> first lookup, how many
     lookups: HashMap<i32, (Instant, u32)>,
+    /// threads whose lookups the kernel leaves out, and until when
+    mute: HashMap<i32, Instant>,
     /// thread -> first directory of this minute, how many calls
     trees: HashMap<i32, (Instant, u64)>,
     /// (program, command line, uid, kind) -> when it was reported
@@ -151,7 +156,7 @@ fn passed<N: Copy + Default + PartialOrd + std::ops::AddAssign>(m: &mut HashMap<
 
 impl State {
     fn new(ignore: Vec<String>) -> State {
-        State { procs: Processes::new(ignore), lookups: HashMap::new(), trees: HashMap::new(), told: HashMap::new(), learned: HashMap::new(), acts: HashMap::new() }
+        State { procs: Processes::new(ignore), lookups: HashMap::new(), mute: HashMap::new(), trees: HashMap::new(), told: HashMap::new(), learned: HashMap::new(), acts: HashMap::new() }
     }
 
     fn first(&mut self, p: &Proc, k: &'static str) -> bool {
@@ -178,11 +183,21 @@ impl State {
         let (how, count) = match h.did {
             Did::Exec(path) => {
                 self.procs.exec(h.tid, path);
+                // another program: it is counted anew
+                if self.mute.remove(&h.tid).is_some() {
+                    self.lookups.remove(&h.tid);
+                }
                 return Vec::new();
             }
             Did::Learned(k) => return self.learn(h.tid, &h.comm, k),
             Did::List => ("list", 1),
-            Did::Lookup if passed(&mut self.lookups, h.tid, 1, LOOKUPS, LOOKUP_WINDOW) => ("lookup", LOOKUPS),
+            Did::Lookup if passed(&mut self.lookups, h.tid, 1, LOOKUPS, LOOKUP_WINDOW) => {
+                // nothing more to learn from it in this window: a scan of all pids is a line for each, 90 000 a second (lab)
+                if self.mute.len() < MAX_MUTE {
+                    self.mute.insert(h.tid, Instant::now() + LOOKUP_WINDOW);
+                }
+                ("lookup", LOOKUPS)
+            }
             Did::Lookup => return Vec::new(),
         };
         let (p, whose) = self.procs.look(h.tid, &h.comm);
@@ -192,6 +207,23 @@ impl State {
         }
         out.extend(self.survey(&p, whose, kind("processes")));
         out
+    }
+
+    /// The condition under which the kernel tells a lookup ("0": always).
+    fn listen(&mut self) -> String {
+        let now = Instant::now();
+        let lookups = &mut self.lookups;
+        self.mute.retain(|tid, until| {
+            // counted from zero again, so that it is told again if it goes on
+            let keep = *until > now;
+            if !keep {
+                lookups.remove(tid);
+            }
+            keep
+        });
+        let mut t: Vec<i32> = self.mute.keys().copied().collect();
+        t.sort_unstable();
+        if t.is_empty() { "0".into() } else { t.iter().map(|t| format!("common_pid != {}", t)).collect::<Vec<_>>().join(" && ") }
     }
 
     fn act(&mut self, tid: i32, act: acts::Act) -> Option<String> {
@@ -346,6 +378,7 @@ fn main() {
     let (mut sec, mut n_sec, mut dropped) = (Instant::now(), 0usize, 0u64);
     let (mut last_check, mut last_look) = (Instant::now(), Instant::now());
     let mut last_overrun = tr.overruns();
+    let (mut listen, mut set) = ("0".to_string(), Instant::now());
     let mut buf = vec![0u8; 1 << 16];
     let mut fds = [libc::pollfd { fd: pipe, events: libc::POLLIN, revents: 0 },
                    libc::pollfd { fd: files.as_ref().map_or(-1, |f| f.fd), events: libc::POLLIN, revents: 0 }];
@@ -371,6 +404,12 @@ fn main() {
         }
         out.extend(hits.into_iter().flat_map(|h| st.hit(h)));
         out.extend(acts::parse(&buf[..n]).into_iter().filter(|a| a.0 != std::process::id() as i32).filter_map(|(tid, a)| st.act(tid, a)));
+        if set.elapsed() >= LISTEN {
+            let l = st.listen();
+            if l != listen && tr.filter("lookup", &l).is_ok() {
+                (listen, set) = (l, Instant::now());
+            }
+        }
         if last_look.elapsed() >= Duration::from_secs(3) {
             last_look = Instant::now();
             out.extend(tr.take_counts(TREE).into_iter().flat_map(|(tid, n)| st.tree(tid, n)));
@@ -433,6 +472,24 @@ mod tests {
         s.procs.exec(i32::MAX, b"/tmp/ps".to_vec());
         let r = s.hit(Hit { tid: i32::MAX, comm: b"ps".to_vec(), did: Did::List });
         assert!(r[0].contains("state=gone comm=\"ps\" exe=\"/tmp/ps\""), "{:?}", r);
+    }
+
+    #[test]
+    fn a_scan_is_not_heard_twice() {
+        let mut s = State::new(vec![]);
+        let t = std::process::id() as i32;
+        assert_eq!(s.listen(), "0");
+        (0..LOOKUPS - 1).for_each(|_| assert!(s.hit(me(Did::Lookup)).is_empty()));
+        assert_eq!(s.listen(), "0");
+        assert_eq!(s.hit(me(Did::Lookup)).len(), 1);
+        assert_eq!(s.listen(), format!("common_pid != {}", t));
+        // another program in the same process is heard at once
+        s.hit(me(Did::Exec(b"/tmp/x".to_vec())));
+        assert_eq!((s.listen(), s.lookups.len()), ("0".into(), 0));
+        // and the same one when its time is over, counted from zero
+        (0..LOOKUPS).for_each(|_| { s.hit(me(Did::Lookup)); });
+        s.mute.insert(t, Instant::now());
+        assert_eq!((s.listen(), s.lookups.len()), ("0".into(), 0));
     }
 
     #[test]
