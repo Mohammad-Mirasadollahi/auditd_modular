@@ -1,6 +1,7 @@
 //! Reading a config file and checking it (section 11).
 
 use std::collections::{HashMap, HashSet};
+use crate::pick::Pick;
 use super::{Config, MAX_FILE, MAX_RULES, MAX_WARNINGS, Mode};
 use super::problems::{did_you_mean, keys, Problems, syntax_problem};
 use super::rule::{mode_of, parse_rule};
@@ -41,7 +42,7 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
     let root: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         Problems::render(vec![syntax_problem(text, &e)])
     })?;
-    let mut t = Config { rules: Vec::new(), watches: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), records: HashMap::new(), warnings: Vec::new(), counts: Vec::new(), revision: None, sha256: String::new() };
+    let mut t = Config { rules: Vec::new(), watches: Vec::new(), mode: Mode::Drop, by_eid: HashMap::new(), fields: HashMap::new(), warnings: Vec::new(), counts: Vec::new(), revision: None, sha256: String::new() };
     if root.is_empty() {
         return Ok(t); // nothing but comments: no rules
     }
@@ -105,12 +106,11 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
             }
         }
         for &e in &rule.eventids {
-            let v = t.records.entry(e).or_insert_with(|| vec!["SYSCALL".to_string()]);
-            let first = rule.keep_first.then(|| "ID".to_string());
-            for r in rule.conds.iter().map(|c| c.path[0].clone()).chain(first) {
-                if !v.contains(&r) {
-                    v.push(r);
-                }
+            let f = t.fields.entry(e).or_insert_with(|| Pick::new(&["SYSCALL.key"]));
+            rule.conds.iter().for_each(|c| f.add(&c.path));
+            if rule.keep_first {
+                f.add(&["ID"]);
+                f.add(&["SYSCALL", "PID", "EVENT_ID"]);
             }
         }
         warn_rule(&rule, &mut t.warnings);

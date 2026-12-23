@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use serde_json::{Map, Value};
+use crate::pick::{pick, Pick};
 use super::{Config, Decision, generic_tool, MAX_VALUE, Mode, OPS};
 use super::explain::rule_from;
 use super::load::parse;
@@ -13,6 +14,19 @@ fn known() -> HashSet<i64> {
 
 fn ev(s: &str) -> Map<String, Value> {
     serde_json::from_str(s).unwrap()
+}
+
+impl Config {
+    /// The decision on an event, which must be the same on the fields that `fields` names: the enricher decodes no others.
+    fn both(&self, eid: i64, ev: &Map<String, Value>) -> Decision {
+        let d = self.decide(eid, ev);
+        if let Some(f) = self.fields(eid) {
+            assert_eq!(self.decide(eid, &pick(&serde_json::to_vec(ev).unwrap(), f, |_| true).unwrap()), d);
+        }
+        let early = self.drops(eid, ev, |_| true).map(Decision::Drop);
+        assert_eq!(early.as_ref(), Some(&d).filter(|d| matches!(d, Decision::Drop(_))));
+        d
+    }
 }
 
 fn watch(body: &str) -> Result<Config, String> {
@@ -136,7 +150,7 @@ const NET: &str = r#"{"ID":"1.0:2","EVENT":{"EventID":3,"Process":{"Image":"/opt
 #[test]
 fn operators() {
     let e = ev(EXEC);
-    let m = |r: &str| one(r).decide(1, &e);
+    let m = |r: &str| one(r).both(1, &e);
     assert_eq!(m(r#""SYSCALL.exe" = { is = "/usr/bin/python3.14" }"#), Decision::Drop(0));
     assert_eq!(m(r#""SYSCALL.exe" = { is = "/usr/bin/python3" }"#), Decision::Keep);
     assert_eq!(m(r#""SYSCALL.uid" = { is = 0 }"#), Decision::Drop(0));
@@ -159,7 +173,7 @@ fn operators() {
 #[test]
 fn paths_arrays_missing() {
     let e = ev(EXEC);
-    let m = |r: &str| one(r).decide(1, &e);
+    let m = |r: &str| one(r).both(1, &e);
     assert_eq!(m(r#""PATH.name" = { is = "/lib/ld.so" }"#), Decision::Drop(0));
     assert_eq!(m(r#""EVENT.DET" = { is = "DET-002" }"#), Decision::Drop(0));
     assert_eq!(m(r#""EXECVE.ARGV" = { is = "%2b5" }"#), Decision::Drop(0));
@@ -173,29 +187,29 @@ fn paths_arrays_missing() {
     assert_eq!(m("\"SYSCALL.UID\" = { is = \"root\" }\n\"SYSCALL.comm\" = { is = \"bash\" }"), Decision::Keep);
     // a key written twice in one object: the last one counts (serde_json, as json.loads)
     let d = ev(r#"{"EVENT":{"EventID":1},"SYSCALL":{"pid":1,"pid":2}}"#);
-    assert_eq!(one(r#""SYSCALL.pid" = { is = 2 }"#).decide(1, &d), Decision::Drop(0));
-    assert_eq!(one(r#""SYSCALL.pid" = { is = 1 }"#).decide(1, &d), Decision::Keep);
+    assert_eq!(one(r#""SYSCALL.pid" = { is = 2 }"#).both(1, &d), Decision::Drop(0));
+    assert_eq!(one(r#""SYSCALL.pid" = { is = 1 }"#).both(1, &d), Decision::Keep);
 }
 
 #[test]
 fn cidr_both_forms() {
     let e = ev(NET);
-    let m = |r: &str| one(r).decide(3, &e);
+    let m = |r: &str| one(r).both(3, &e);
     assert_eq!(m(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#), Decision::Drop(0));
     assert_eq!(m(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.3.0/24" }"#), Decision::Keep);
     assert_eq!(m(r#""EVENT.Network.DestinationIp" = { cidr = "::ffff:192.0.2.0/120" }"#), Decision::Drop(0));
     assert_eq!(m(r#""EVENT.Network.DestinationIp" = { cidr = ["10.0.0.0/8", "192.0.2.77"] }"#), Decision::Drop(0));
     assert_eq!(m(r#""EVENT.Network.DestinationIp" = { cidr = "0.0.0.0/0" }"#), Decision::Drop(0));
     let v4 = ev(r#"{"EVENT":{"EventID":3,"Network":{"DestinationIp":"192.0.2.9"}}}"#);
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#).decide(3, &v4), Decision::Drop(0));
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "::ffff:192.0.2.0/120" }"#).decide(3, &v4), Decision::Drop(0));
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "2001:db8::/32" }"#).decide(3, &v4), Decision::Keep);
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#).both(3, &v4), Decision::Drop(0));
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "::ffff:192.0.2.0/120" }"#).both(3, &v4), Decision::Drop(0));
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "2001:db8::/32" }"#).both(3, &v4), Decision::Keep);
     let v6 = ev(r#"{"EVENT":{"EventID":3,"Network":{"DestinationIp":"2001:db8::5"}}}"#);
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "2001:db8::/32" }"#).decide(3, &v6), Decision::Drop(0));
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#).decide(3, &v6), Decision::Keep);
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "2001:db8::/32" }"#).both(3, &v6), Decision::Drop(0));
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "192.0.2.0/24" }"#).both(3, &v6), Decision::Keep);
     // not an address
     let s = ev(r#"{"EVENT":{"EventID":3,"Network":{"DestinationIp":"/run/x.sock"}}}"#);
-    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "0.0.0.0/0" }"#).decide(3, &s), Decision::Keep);
+    assert_eq!(one(r#""EVENT.Network.DestinationIp" = { cidr = "0.0.0.0/0" }"#).both(3, &s), Decision::Keep);
 }
 
 #[test]
@@ -221,12 +235,12 @@ eventid = [5]
 "SYSCALL.UID" = { is = "root" }
 "#, &known()).unwrap();
     // a drop rule wins over an earlier test rule
-    assert_eq!(t.decide(1, &e), Decision::Drop(1));
+    assert_eq!(t.both(1, &e), Decision::Drop(1));
     // only rules naming the EventID apply
-    assert_eq!(t.decide(11, &e), Decision::Keep);
+    assert_eq!(t.both(11, &e), Decision::Keep);
     assert!(t.covers(1) && t.covers(5) && !t.covers(3));
     let only_test = ev(r#"{"EVENT":{"EventID":1},"SYSCALL":{"UID":"root","comm":"sh"}}"#);
-    assert_eq!(t.decide(1, &only_test), Decision::Mark(0));
+    assert_eq!(t.both(1, &only_test), Decision::Mark(0));
 }
 
 #[test]
@@ -235,7 +249,7 @@ fn protected() {
         .contains("protected"));
     let t = one(r#""SYSCALL.exe" = { is = "/usr/bin/vi" }"#);
     let e = ev(r#"{"EVENT":{"EventID":1},"SYSCALL":{"exe":"/usr/bin/vi","key":"tactic_evasion_tamper"}}"#);
-    assert_eq!(t.decide(1, &e), Decision::Protected(0));
+    assert_eq!(t.both(1, &e), Decision::Protected(0));
 }
 
 /// A connection is dropped before its command lines are there: only by a rule that `decide` comes to with what is known.
@@ -345,7 +359,7 @@ fn empty_bom_crlf() {
     assert_eq!(parse("# only a comment\n", &known()).unwrap().rules.len(), 0);
     let t = parse("\u{feff}version = 1\r\n[[exclude]]\r\nname = \"a\"\r\neventid = [1]\r\n[exclude.match]\r\n\
                    \"SYSCALL.UID\" = { is = \"root\" }\r\n", &known()).unwrap();
-    assert_eq!(t.decide(1, &ev(EXEC)), Decision::Drop(0));
+    assert_eq!(t.both(1, &ev(EXEC)), Decision::Drop(0));
 }
 
 #[test]
@@ -377,17 +391,17 @@ fn literal_precheck() {
 }
 
 #[test]
-fn records_needed() {
+fn fields_needed() {
     let t = one("\"EVENT.Network.DestinationIp\" = { cidr = \"10.0.0.0/8\" }\n\"PATH.name\" = { is = \"/x\" }");
-    assert_eq!(t.records(1), &["SYSCALL", "EVENT", "PATH"]);
-    assert!(t.records(5).is_empty());
+    assert_eq!(t.fields(1), Some(&Pick::new(&["SYSCALL.key", "EVENT.Network.DestinationIp", "PATH.name"])));
+    assert!(t.fields(5).is_none());
 }
 
 #[test]
 fn report_and_rule_from() {
     let mut t = one(r#""SYSCALL.UID" = { is = "root" }"#);
     assert_eq!(t.take_report(), None);
-    let d = t.decide(1, &ev(EXEC));
+    let d = t.both(1, &ev(EXEC));
     t.count(&d);
     t.count(&d);
     assert_eq!(t.take_report().unwrap(), "total=2 rules=r:2");
@@ -395,10 +409,10 @@ fn report_and_rule_from() {
     let r = rule_from(&ev(EXEC)).unwrap();
     let t2 = parse(&format!("version = 1\n{}", r), &known()).unwrap();
     assert_eq!(t2.rules[0].mode, Mode::Test);
-    assert_eq!(t2.decide(1, &ev(EXEC)), Decision::Mark(0));
+    assert_eq!(t2.both(1, &ev(EXEC)), Decision::Mark(0));
     let r3 = rule_from(&ev(NET)).unwrap();
     let t3 = parse(&format!("version = 1\n{}", r3), &known()).unwrap();
-    assert_eq!(t3.decide(3, &ev(NET)), Decision::Mark(0));
+    assert_eq!(t3.both(3, &ev(NET)), Decision::Mark(0));
 }
 
 #[test]

@@ -31,10 +31,11 @@ impl Pick {
         p
     }
 
-    fn add(&mut self, path: &[&str]) {
-        match (path.split_first(), &mut *self) {
+    /// One more field, its name in parts: ["SYSCALL", "PID", "EVENT_ID"].
+    pub fn add<S: AsRef<str>>(&mut self, path: &[S]) {
+        match (path.split_first().map(|(k, rest)| (k.as_ref(), rest)), &mut *self) {
             (Some((k, rest)), Pick::Of(l)) if !k.bytes().all(|b| b.is_ascii_digit()) => {
-                let at = l.iter().position(|x| x.0 == *k).unwrap_or_else(|| {
+                let at = l.iter().position(|x| x.0 == k).unwrap_or_else(|| {
                     l.push((k.to_string(), Pick::Of(Vec::new())));
                     l.len() - 1
                 });
@@ -195,7 +196,7 @@ fn value_end(b: &[u8], mut i: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    const LINE: &str = r#"{"ID":"1.0:1","SYSCALL":{"a":-1.50,"exe":"/x\u0041\"{","PID":{"EVENT_ID":"1.0:1","n":[1,{"n":2}]},"b":[],"c":{},"b\u0062":true,"exe":"/y"},"PATH":[{"name":"p","mode":"0o1"},"x",{"mode":null,"name":"q"}],"E":{"ARGV":["a","b\\"]}}"#;
+    const LINE: &str = r#"{"ID":"1.0:1","SYSCALL":{"a":-1.50,"exe":"/x\u0041\"{","PID":{"EVENT_ID":"1.0:1","n":[1,{"n":2}]},"b":[],"c":{},"b\u0062":true,"exe":"/y"},"PATH":[{"name":"p","mode":"0o1"},"x",{"mode":null,"name":"q"}],"E":{"ARGV":["z"],"x":1},"E":{"ARGV":["a","b\\"]}}"#;
 
     /// The fields that `p` names of a full parse.
     fn cut(v: &Value, p: &Pick) -> Value {

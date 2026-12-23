@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 use serde_json::{Map, Value};
+use crate::pick::Pick;
 use super::{Cmp, Config, Decision, Mode, Net, NET_EVENTIDS, Op, PROTECTED_EVENTIDS, PROTECTED_KEY, Rule};
 
 pub(crate) fn text(v: &Value) -> Option<std::borrow::Cow<'_, str>> {
@@ -107,9 +108,9 @@ impl Config {
         self.by_eid.get(&eid).is_some_and(|ix| ix.iter().any(|&i| self.rules[i].may_match(line)))
     }
 
-    /// The top-level records the rules of this EventID read: a partial parse of these is enough for `decide`.
-    pub fn records(&self, eid: i64) -> &[String] {
-        self.records.get(&eid).map_or(&[], |v| v.as_slice())
+    /// The fields that `decide` needs of an event with this EventID.
+    pub fn fields(&self, eid: i64) -> Option<&Pick> {
+        self.fields.get(&eid)
     }
 
     /// Programs whose network events a drop rule drops, named with is/in (docs/config.md section 15): the list

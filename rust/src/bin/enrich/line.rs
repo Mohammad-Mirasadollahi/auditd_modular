@@ -1,11 +1,11 @@
 //! What becomes of a line of Laurel's log: enriched, and then written, marked or dropped as the config file says
 //! (docs/config.md section 2).
 
-use std::collections::HashMap;
 use auditd_modular::config::{self, Config, Decision};
-use serde_json::{Map, Value};
+use auditd_modular::pick::fields;
+use serde_json::Value;
 use crate::enricher::{Enricher, Res};
-use crate::filter::{head_records, line_eventid};
+use crate::filter::line_eventid;
 use crate::json::js_val;
 
 /// Puts the finished line into `out`; false: the line is dropped. `next`: the lines that were read together with this one;
@@ -22,19 +22,8 @@ pub(crate) fn finish(en: &mut Enricher, config: Option<&mut Config>, ln: &[u8], 
                 // EventID from the fragment, then the literal pre-check, then a parse
                 if let Some(eid) = line_eventid(&v).filter(|&e| t.covers(e) && t.may_match(e, &v)) {
                     counts[0] += 1;
-                    // only the records the rules read are decoded (exec lines are long); a key repeated in the line
-                    // counts with its last value, as in a full parse
-                    let part = head_records(&v, t.records(eid)).or_else(|| {
-                        let recs = serde_json::from_slice::<HashMap<String, &serde_json::value::RawValue>>(&v).ok()?;
-                        let mut ev = Map::new();
-                        for r in t.records(eid) {
-                            if let Some(raw) = recs.get(r.as_str()) {
-                                ev.insert(r.clone(), serde_json::from_str::<Value>(raw.get()).ok()?);
-                            }
-                        }
-                        Some(ev)
-                    });
-                    if let Some(ev) = part {
+                    // only the fields that the rules read are decoded (exec lines are long)
+                    if let Some(ev) = t.fields(eid).and_then(|f| fields(&v, f)) {
                         decision = t.decide(eid, &ev);
                     }
                     if let Decision::Mark(i) = decision {

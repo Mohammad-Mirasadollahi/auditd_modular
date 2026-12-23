@@ -22,6 +22,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use serde_json::Value;
+use crate::pick::Pick;
 pub use explain::{explain, rule_from};
 pub use load::{load, parse};
 pub use matching::{event_id, mark};
@@ -192,8 +193,9 @@ pub struct Config {
     pub watches: Vec<Watch>,
     pub mode: Mode,
     by_eid: HashMap<i64, Vec<usize>>,
-    /// Per EventID: the top-level records its rules read, plus SYSCALL (protected key) - all a decision needs.
-    records: HashMap<i64, Vec<String>>,
+    /// Per EventID: the fields its rules read, and those that `decide` reads itself (the protected key, the first event of a
+    /// process) - all a decision needs.
+    fields: HashMap<i64, Pick>,
     pub warnings: Vec<String>,
     /// Events dropped or marked per rule since the last report.
     pub counts: Vec<u64>,
