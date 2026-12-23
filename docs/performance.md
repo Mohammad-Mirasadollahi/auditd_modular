@@ -106,7 +106,7 @@ All scenarios below ran at the same time (one worker each). Busy mix per second:
 | Busy mix, 300 s soak | 305 | 457 | 7.9 / 9.2 / 3.7 | 41 | 0 | 0.1 s | 191.5 MB | 299.1 MB |
 
 Memory during the soak: auditd 2.6 → 2.6 MB, Laurel 18.4 → 18.4 MB (flat), enricher 76 → 84 MB (its command-line
-cache filling up; bounded at 100 000 entries, systemd `MemoryMax=512M`).
+cache filling up; bounded at 100 000 entries then, 20 000 since 2026-12-23; systemd `MemoryMax=512M`).
 
 ## Findings
 1. **Thread creation was audited (module 11).** The thread filter `-F a2&0x100` (from laurel-audit-rules(7) v0.8.2)
@@ -557,6 +557,29 @@ Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two run
 with the detections (1.5.0), about 30 and 41 microseconds a line. Connections and DNS queries are parsed for them; of program
 starts, renames and created files only the fields that they read are decoded (since 2026-12-23); deletes are counted on the raw line.
 
+## The enricher on a quiet host
+Lab, 2026-12-23, 2 vCPU, before and after the changes of that day. The first line is an old and a new enricher side by side for 11 minutes: 20 000
+saved command lines, one event a second, every third a program start, Laurel's log in RAM.
+
+| | Before | After |
+| :--- | ---: | ---: |
+| Written besides its log (`/proc/<pid>/io`) | 110 MB/h | 0.7 MB/h |
+| No event at all, 11 s: CPU, wakeups | 0.05 % of a core, 5/s | 0, 0 (it wakes every 30 s for the next save) |
+| Three events every 1.25 s: CPU, wakeups | 0.10 % of a core, 5/s | 0.06 % of a core, 2/s |
+| Memory after a start with 20 000 saved command lines | 72 MB | 30 MB |
+| Memory after five log files of 16 MB more | 73 MB | 38 MB |
+| Memory with 20 000 command lines that events have all referred to | 39 MB | 32 MB |
+| Finished files of its log in the page cache (nine of 50 MB) | 355 MB | 50 MB, the last one (seen with files of 5 MB) |
+
+The whole file of saved command lines (10.7 MB) was written every five minutes; now new ones are added to it. After 14 hours the enricher
+held 138 MB, because its cache took 100 000 command lines or 128 MB; it takes 20 000 or 48 MB now. Events refer to programs that were
+used lately: in half an hour of the final log (13 769 program starts) 99.95 % of 170 525 references went back to the last 1 000 used
+command lines, and the furthest to the 5 695th. Whatever the command lines look like, it still takes more than 400 program starts to push
+one out (calculated).
+
+An event that comes to a quiet log is in the final log after 0.1 s, before after 0 to 0.2 s. The enricher was killed 120 times in the
+middle of its work, saving every 0.3 s instead of 30: no event was lost, no line was broken and no command line was missing.
+
 ## Discovery watcher (EventIDs 153, 154)
 Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of one core), 7 MB of memory, most of it the hashes of
 148 330 package paths. In 40 s of ordinary work the probed functions were called by this project's own programs, git and the
@@ -629,7 +652,7 @@ the challenge also counting events auditd dropped for Laurel):
 | :--- | ---: | ---: | ---: | ---: |
 | CPU of all daemons at rest | 0.5% | 0.95% FAIL | 0.22% | 0.78% FAIL (note 1) |
 | Enricher writes besides its log, at rest | 5 MB/h | 353 MB/h FAIL (full state file every 30 s) | 0 | 0 |
-| Enricher cache with 8 kB command lines (memory held, limit 128 MB) | 154 MB | 3 300 MB, unbounded (offline) FAIL | 127 MB | 91 MB (note 2) |
+| Enricher cache with 8 kB command lines (memory held, limit 128 MB; 48 MB since 2026-12-23) | 154 MB | 3 300 MB, unbounded (offline) FAIL | 127 MB | 91 MB (note 2) |
 | Disk writes per event, whole host (soak) | 3 kB | ≈ 6.2 kB (three copies; per-daemon bytes) | 2.1 kB | 2.1 kB |
 | auditd / Laurel / enricher CPU (soak, 960 ops/s) | — | 19.1 / 22.9 / 14.2% | 13.6 / 26.5 / 12.6% | 12.9 / 25.5 / 4.3% |
 | Records lost (kernel), any item | 0 | 0 | 0 | 0 |

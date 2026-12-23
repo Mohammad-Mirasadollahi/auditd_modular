@@ -60,7 +60,7 @@ the copies back):
   writes `auditd-modular-enrich ALERT input_lost` into the audit trail (EventID 143), so the loss is visible in the
   SIEM.
 - **Power loss or a crash** loses what is in RAM and not yet copied: normally under one second of events (the
-  enricher reads every 0.2 s and writes its log at once).
+  enricher reads them within 0.2 s and writes its log at once).
 - **Laurel's process state** (`/var/log/laurel/state`) is in RAM too: it starts empty after a reboot, when every
   process is new anyway.
 - **`--no-enrich`** makes Laurel's log the final log again: it needs `--laurel-log disk` (deploy.sh refuses
@@ -86,8 +86,8 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 - **The EventID tables** (docs/event-ids.md) are one JSON file, [`rust/tables.json`](../rust/tables.json), built into
   the enricher. `tests/event-ids/check.py` reads the same file and asks the binary to classify its test events
   (`auditd-modular-enrich --classify`), so document, tables and code are checked against each other as before.
-- **Same behavior, same files.** Paths, options, log formats, state files (`state.json`, `state.json.argv`) and
-  audit records are those of the Python versions, so a host switches without any other change. When the
+- **Same behavior, same files.** Paths, options, log formats, state files (`state.json`, `state.json.argv`, as a stop
+  leaves them) and audit records are those of the Python versions, so a host switches without any other change. When the
   enricher was ported, its output was compared byte for byte with the Python version's on the lab's logs (both
   paths, 47 942 events: identical), as were the process watcher's, the capacity monitor's and the network filter
   generator's; the Python versions stay in the git history. Fast and reference path are compared with
@@ -233,11 +233,11 @@ follows Laurel's log and fills it in:
    If the saved position is inside a line (the input file is not the one it was saved for: an inode reused), the
    rest of that line is skipped and `ALERT input_lost reason=partial` is written. A state file that exists but
    cannot be read is not a first run: reading restarts at the oldest input file (events may repeat, none is
-   skipped) and `reason=restart` is written. State files are on disk before the rename that publishes them. A write
-   error on the output stops the enricher (exit 1, systemd restarts it) before the position is saved: nothing is
-   skipped. A loss held back by the 10 s rate limit is reported when the 10 s are over.
-1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 100 000, least recently used dropped first;
-   the 20 000 most recent are kept across restarts).
+   skipped) and `reason=restart` is written. A state file written as a whole is on disk before the rename that
+   publishes it. A write error on the output stops the enricher (exit 1, systemd restarts it) before the position is
+   saved: nothing is skipped. A loss held back by the 10 s rate limit is reported when the 10 s are over.
+1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 20 000 and 48 MB, least recently used dropped first;
+   all are kept across restarts).
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
    which the process was last exec'd (lab-observed; laurel(8) says only "the first event ID referring to the parent
    process or its start time"), and every successful exec is logged (module 10), so most lookups hit.
@@ -252,8 +252,15 @@ follows Laurel's log and fills it in:
 Ordering is kept and nothing is dropped except by the config file ([config.md](config.md#2-where-it-runs)); lines
 that are not JSON are copied unchanged. The read position is saved every
 30 s, so a crash can repeat up to 30 s of events but does not skip any, unless Laurel rotated its log more than once
-while the service was stopped. Laurel's heartbeat passes through, so the telemetry watchdog (DET-032) also notices a
-stopped enricher; the integrity check (DET-078) reports `enricher not running`.
+while the service was stopped. Right before it the command lines that came since the last save are added to
+`state.json.argv`: after a crash the exec events behind the saved position are read again, so no logged command line
+is missing. The whole file (10 MB) is written only at a stop, after 20 000 new ones and after a failed write. While
+Laurel's log is in RAM the position is written over the old one without a sync: the kernel still has it when the
+enricher crashes, and a power loss takes the log with it. When the log is quiet, the enricher waits for the next write
+(inotify) and reads 0.1 s after it; while events keep coming it reads five times a second. Laurel's heartbeat passes
+through, so the telemetry watchdog (DET-032) also notices a stopped enricher; the integrity check (DET-078) reports
+`enricher not running`.
+
 Of its own answers the integrity check remembers one: that the skip rule hides nothing (`/var/lib/auditd-modular/skip.checked`, with the hashes of
 all that the answer depends on). Unlike the baseline this file has no watch: a false entry in it could only help together with changed
 rules, and those are `ALERT changed: kernel-rules` at the same run.
@@ -277,7 +284,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | CPU, all modules (steady state) | auditd ≈ 1.1%, Laurel ≈ 1.8% of one core |
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
-| Enricher | ≈ 30–40 MB RAM (the cgroup also counts its log's page cache, up to `MemoryMax`); ≈ 6–7% of a core at 3 000 events/s with event IDs (4–6% without); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
+| Enricher | ≈ 30–40 MB RAM (the cgroup also counts the page cache of its log: the current file and the one before, up to 100 MB); ≈ 6–7% of a core at 3 000 events/s with event IDs (4–6% without); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
 | Reboot | Rules and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron
