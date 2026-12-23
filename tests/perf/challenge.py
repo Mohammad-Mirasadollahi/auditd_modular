@@ -44,7 +44,7 @@ TAX_UID_OFF, TAX_UID_ON = 3999999999, 3999999998  # unused uids: no process on a
 TASK_RULE = ["never,task", "-F", f"uid={TAX_UID_OFF}"]
 DAEMONS = ("auditd", "laurel", "enrich", "procwatch", "capacity")
 ENRICH_MEMORY_MAX_MB = 512  # auditd/systemd/auditd-modular-enrich.service MemoryMax
-ENRICH_CACHE_MB = 128  # auditd-modular-enrich --cache-mb default
+ENRICH_CACHE_MB = 48  # auditd-modular-enrich --cache-mb default
 
 results = []
 

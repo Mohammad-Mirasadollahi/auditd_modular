@@ -25,13 +25,19 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn parse_args() -> Args {
+    parse(std::env::args().skip(1).collect())
+}
+
+fn parse(v: Vec<String>) -> Args {
+    // The cache holds as many command lines as the saved file, so a restart knows all of them. Events name processes that were
+    // used lately: of 170 525 references in half an hour of log (13 769 program starts) the furthest went back to the 5 695th
+    // last used (docs/performance.md). A process that is no longer here gets its command line from /proc while it lives.
     let mut a = Args { input: "/var/log/laurel/audit.log".into(), output: "/var/log/auditd-modular/audit.log".into(),
                        state: "/var/lib/auditd-modular-enrich/state.json".into(), size: 50_000_000, generations: 10,
-                       cache_entries: 100_000, cache_mb: 128, state_entries: 20_000, proc_max_age: 10.0, once: false,
+                       cache_entries: 20_000, cache_mb: 48, state_entries: 20_000, proc_max_age: 10.0, once: false,
                        slow: false, classify: false, config: config::DEFAULT_PATH.into(), config_check: None,
                        watch_rules: None,
                        dry_run: None, samples: 3, explain: false, rule: false };
-    let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let usage = "usage: auditd-modular-enrich [--input F] [--output F] [--state F] [--size N] [--generations N] \
                  [--cache-entries N] [--cache-mb N] [--state-entries N] [--proc-max-age S] [--once] [--slow] [--classify] \
@@ -131,4 +137,24 @@ pub(crate) fn parse_args() -> Args {
         i += 1;
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::argv_cache::ArgvCache;
+
+    /// The default limits of the cache: 20 000 command lines of 500 bytes fit (their mean size on a server is that), more do not.
+    #[test]
+    fn the_cache_is_as_large_as_the_saved_file() {
+        let a = parse(vec![]);
+        let mut c = ArgvCache::new(a.cache_entries, a.cache_mb << 20);
+        for i in 0..a.state_entries + 100 {
+            c.put(&format!("1.0:{}", i), vec!["/usr/bin/program".into(), "x".repeat(484)], "exec");
+            c.fragment(&format!("1.0:{}", i));
+        }
+        assert_eq!(c.d.len(), a.state_entries);
+        assert!(c.bytes < 48 << 20);
+        assert_eq!(parse(vec!["--cache-mb=7".into(), "--cache-entries".into(), "9".into()]).cache_mb, 7);
+    }
 }
