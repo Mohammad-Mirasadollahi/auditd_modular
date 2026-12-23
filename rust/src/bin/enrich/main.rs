@@ -38,7 +38,7 @@
 //! Config: events the config file (/etc/auditd-modular/config.toml, docs/config.md) excludes are dropped (or, in
 //!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
-//! Modules: cli (options), follower (input), enricher (fast and reference path), tables (EventID classification),
+//! Modules: cli (options), follower (input), line (what becomes of a line), enricher (fast and reference path), tables (EventID classification),
 //!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), tty (EventID 134, DET-094..096), json (writing and checking JSON),
 //!          filter (config file at run time), modes (one-shot modes), output (rotated log, state files, alerts),
 //!          fastmap (hasher).
@@ -58,6 +58,7 @@ mod history;
 mod host_tamper;
 mod inject;
 mod json;
+mod line;
 mod modes;
 mod module_load;
 mod module_sig;
@@ -74,18 +75,16 @@ mod web_exec;
 #[cfg(test)]
 mod test_corpus;
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
 use auditd_modular::{install_reload_signal, install_signals, reload_pending, sleep_s, stop_signal, take_reload};
-use auditd_modular::config::{self, Decision};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use crate::cli::parse_args;
 use crate::enricher::{Enricher, Res};
-use crate::filter::{config_report, head_records, line_eventid, load_config, start_text};
+use crate::filter::{config_report, load_config, start_text};
 use crate::follower::Follower;
-use crate::json::js_val;
+use crate::line::finish;
 use crate::modes::{classify_mode, config_check_mode, dry_run_mode, explain_mode, watch_rules_mode};
 use crate::output::{alert, RotatingWriter, write_json, write_with};
 use crate::tables::known_eventids;
@@ -246,90 +245,10 @@ fn main() {
     let mut tstat = [0u64; 4];
     loop {
         let mut n = 0u64;
-        let slow = a.slow;
         let mut werr = None;
         src.lines_and_next(|ln, next| {
             n += 1;
-            let res = if slow { Res::Slow } else { en.enrich_line(ln, next) };
-            line_out.clear();
-            // config decision after enrichment (docs/config.md section 2); Keep = write line_out as it is
-            let mut decision = Decision::Keep;
-            let mut continue_drop = false; // the enricher drops this line itself (sockcall.rs)
-            match res {
-                Res::New(v) => {
-                    let mut done = false;
-                    if let Some(t) = &tun {
-                        // fast path: EventID from the fragment, then the literal pre-check, then a parse
-                        if let Some(eid) = line_eventid(&v).filter(|&e| t.covers(e) && t.may_match(e, &v)) {
-                            tstat[0] += 1;
-                            // only the records the rules read are decoded (exec lines are long); a key repeated
-                            // in the line counts with its last value, as in a full parse
-                            let part = head_records(&v, t.records(eid)).or_else(|| {
-                                serde_json::from_slice::<HashMap<String, &serde_json::value::RawValue>>(&v).ok()
-                                .and_then(|recs| {
-                                    let mut ev = Map::new();
-                                    for r in t.records(eid) {
-                                        if let Some(raw) = recs.get(r.as_str()) {
-                                            ev.insert(r.clone(), serde_json::from_str::<Value>(raw.get()).ok()?);
-                                        }
-                                    }
-                                    Some(ev)
-                                })
-                            });
-                            if let Some(ev) = part {
-                                decision = t.decide(eid, &ev);
-                            }
-
-                            if let Decision::Mark(i) = decision {
-                                if let Ok(Value::Object(mut ev)) = serde_json::from_slice::<Value>(&v) {
-                                    config::mark(&mut ev, &t.rules[i].name);
-                                    js_val(&mut line_out, &Value::Object(ev));
-                                    done = true;
-                                }
-                            }
-                        }
-                    }
-                    if !done {
-                        line_out.extend_from_slice(&v);
-                    }
-                }
-                Res::Slow => {
-                    *en.stats.entry("slow".into()).or_insert(0) += 1;
-                    match serde_json::from_slice::<Value>(ln) {
-                        Ok(Value::Object(mut ev)) => {
-                            let changed = en.enrich(&mut ev);
-                            if std::mem::take(&mut en.drop_line) {
-                                continue_drop = true;
-                            }
-                            // a line the enricher drops itself is not one the config file decides on (nor counts)
-                            if let Some(t) = tun.as_ref().filter(|_| !continue_drop) {
-                                if let Some(eid) = config::event_id(&ev).filter(|&e| t.covers(e)) {
-                                    decision = t.decide(eid, &ev);
-                                }
-                            }
-                            if let (Decision::Mark(i), Some(t)) = (&decision, &tun) {
-                                config::mark(&mut ev, &t.rules[*i].name);
-                                js_val(&mut line_out, &Value::Object(ev))
-                            } else if changed {
-                                js_val(&mut line_out, &Value::Object(ev))
-                            } else {
-                                line_out.extend_from_slice(ln)
-                            }
-                        }
-                        _ => line_out.extend_from_slice(ln), // unchanged lines keep their original bytes
-                    }
-                }
-            }
-            match decision {
-                Decision::Keep => {}
-                Decision::Drop(_) => tstat[1] += 1,
-                Decision::Mark(_) => tstat[2] += 1,
-                Decision::Protected(_) => tstat[3] += 1,
-            }
-            if let Some(t) = tun.as_mut() {
-                t.count(&decision);
-            }
-            if !matches!(decision, Decision::Drop(_)) && !continue_drop {
+            if finish(&mut en, tun.as_mut(), ln, next, a.slow, &mut tstat, &mut line_out) {
                 line_out.push(b'\n');
                 if let Err(e) = out.write(&line_out) {
                     werr = Some(e);
