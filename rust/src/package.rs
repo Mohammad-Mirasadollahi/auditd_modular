@@ -1,16 +1,16 @@
 //! Whether a program belongs to an installed package (DET-129): a scan or a list of processes by a program that nothing
 //! installed is a stronger sign than one by a packaged tool.
 //!
-//! dpkg: the paths of /var/lib/dpkg/info/*.list, as hashes (8 bytes a path), read when a finding needs them and again when
-//! the directory changed (not more than once a minute). Without dpkg (RPM, Alpine) the
+//! dpkg: the paths of /var/lib/dpkg/info/*.list, as hashes (8 bytes a path, one list for all threads of a watcher), read when a
+//! finding needs them and again when the directory changed (not more than once a minute). Without dpkg (RPM, Alpine) the
 //! directories that only packages fill (/usr/bin, /usr/lib, ..., not /usr/local) stand for the answer: weaker, a program copied there
 //! counts as packaged. Snaps are read-only images of a package. The content of a packaged file is not compared.
 //! Sources: dpkg(1) FILES https://man7.org/linux/man-pages/man1/dpkg.1.html, dpkg-query(1)
 //! https://man7.org/linux/man-pages/man1/dpkg-query.1.html (--search), merged /usr https://wiki.debian.org/UsrMerge.
 
-use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// FNV-1a
@@ -23,9 +23,13 @@ const SYSTEM_DIRS: &[&str] = &["/bin/", "/sbin/", "/lib", "/usr/bin/", "/usr/sbi
 
 const REREAD: Duration = Duration::from_secs(60);
 
+/// The paths of a directory of lists at a time, as sorted hashes
+type List = (PathBuf, SystemTime, Arc<Vec<u64>>);
+static LAST: Mutex<Option<List>> = Mutex::new(None);
+
 pub struct Packages {
     dir: PathBuf,
-    files: HashSet<u64>,
+    files: Arc<Vec<u64>>,
     made: Option<SystemTime>,
     looked: Option<Instant>,
 }
@@ -44,7 +48,7 @@ impl Packages {
     }
 
     fn at(dir: impl Into<PathBuf>) -> Packages {
-        Packages { dir: dir.into(), files: HashSet::new(), made: None, looked: None }
+        Packages { dir: dir.into(), files: Arc::default(), made: None, looked: None }
     }
 
     fn refresh(&mut self) {
@@ -56,7 +60,13 @@ impl Packages {
         if self.made == Some(now) {
             return;
         }
-        let mut files = HashSet::new();
+        // held while the lists are read: another thread that needs them waits, and does not read them too
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, files)) = last.as_ref().filter(|l| l.0 == self.dir && l.1 == now) {
+            (self.files, self.made) = (files.clone(), Some(now));
+            return;
+        }
+        let mut files = Vec::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().map_or(true, |x| x != "list") {
@@ -64,11 +74,15 @@ impl Packages {
             }
             let Ok(f) = std::fs::File::open(&p) else { continue };
             for l in BufReader::new(f).lines().map_while(Result::ok) {
-                files.insert(item(plain(&l).as_bytes()));
+                files.push(item(plain(&l).as_bytes()));
             }
         }
-        self.files = files;
+        files.sort_unstable();
+        files.dedup();
+        files.shrink_to_fit();
+        self.files = Arc::new(files);
         self.made = Some(now);
+        *last = Some((self.dir.clone(), now, self.files.clone()));
     }
 
     /// Some(true): of a package; Some(false): of none; None: not the path of a file.
@@ -85,7 +99,7 @@ impl Packages {
         }
         // "/usr/bin/x (deleted)": replaced by an upgrade while it runs
         let p = path.strip_suffix(" (deleted)").unwrap_or(path);
-        Some(self.files.contains(&item(plain(p).as_bytes())))
+        Some(self.files.binary_search(&item(plain(p).as_bytes())).is_ok())
     }
 }
 
@@ -117,6 +131,10 @@ mod tests {
             assert_eq!(p.has(f), Some(w), "{}", f);
         }
         assert_eq!(p.has("one"), None);
+        // another thread has the same list, not a second one
+        let mut q = Packages::at(&d);
+        assert_eq!(q.has("/opt/three"), Some(true));
+        assert!(Arc::ptr_eq(&p.files, &q.files));
         std::fs::remove_dir_all(&d).unwrap();
         let mut p = Packages::at("/nonexistent"); // no dpkg: the directory answers
         assert_eq!((p.has("/usr/bin/one"), p.has("/usr/local/bin/one"), p.has("/tmp/one")), (Some(true), Some(false), Some(false)));

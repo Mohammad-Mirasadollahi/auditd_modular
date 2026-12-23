@@ -100,6 +100,20 @@ impl Tracefs {
         trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}", spec))
     }
 
+    /// Who made whom, for procs.rs: a line for each new process, and a table for new threads, which a server can make by the thousand:
+    /// a line for each would wake every watcher each time (0.1 ms, lab), and only what a thread did that is gone needs it.
+    pub fn births(&self) -> io::Result<Births> {
+        self.define(&format!("t:{}/task task_newtask pid=task->pid:s32 flags=clone_flags:x64\n", self.group))?;
+        let dir = self.inst().join("events").join(self.group).join("task");
+        // a kernel without histograms tells the threads as lines too
+        let table = trigger(&dir, THREADS).is_ok();
+        if table && self.filter("task", "!(flags & 0x10000)").is_err() {
+            let _ = trigger(&dir, &format!("!{}", THREADS));
+        }
+        self.enable_one("task")?;
+        Ok(Births { dir })
+    }
+
     /// The tables of all sums of an event, as text.
     pub fn read_hist(&self, event: &str) -> io::Result<String> {
         std::fs::read_to_string(self.inst().join("events").join(self.group).join(event).join("hist"))
@@ -147,7 +161,8 @@ impl Tracefs {
             }
         }
         if let Ok(all) = std::fs::read_to_string(self.root.join(self.file)) {
-            for l in all.lines() {
+            // the last first: a probe on another probe (eprobe) holds that one
+            for l in all.lines().collect::<Vec<_>>().into_iter().rev() {
                 if let Some(name) = l.split_whitespace().next().and_then(|d| d.split_once(':')).map(|x| x.1) {
                     if name.starts_with(&format!("{}/", self.group)) {
                         let _ = self.define(&format!("-:{}\n", name));
@@ -159,6 +174,32 @@ impl Tracefs {
             let _ = std::fs::remove_dir(&inst);
         }
     }
+}
+
+/// CLONE_THREAD
+const THREADS: &str = "hist:keys=pid,common_pid:size=8192 if flags & 0x10000";
+
+pub struct Births {
+    dir: PathBuf,
+}
+
+impl Births {
+    /// The threads made since the last call: (thread, its maker).
+    pub fn take(&self) -> Vec<(i32, i32)> {
+        let v = parse_births(&std::fs::read_to_string(self.dir.join("hist")).unwrap_or_default());
+        if !v.is_empty() {
+            let _ = trigger(&self.dir, &THREADS.replace(" if ", ":clear if "));
+        }
+        v
+    }
+}
+
+/// "{ pid:       4243, common_pid:       4242 } hitcount:          1"
+fn parse_births(h: &str) -> Vec<(i32, i32)> {
+    h.lines().filter_map(|l| {
+        let (t, m) = l.strip_prefix("{ pid:")?.split_once('}')?.0.split_once(", common_pid:")?;
+        Some((t.trim().parse().ok()?, m.trim().parse().ok()?))
+    }).collect()
 }
 
 /// Reads what the pipe has, waiting up to `ms` for it: 0 when nothing came.
@@ -198,5 +239,8 @@ mod tests {
     fn counts() {
         let h = "# event histogram\n#\n# trigger info: hist:keys=common_pid:vals=hitcount:sort=hitcount:size=4096 [active]\n#\n\n{ common_pid:       4242 } hitcount:         12\n{ common_pid:          7 } hitcount:          1\n\nTotals:\n    Hits: 13\n";
         assert_eq!(super::parse_counts(h), [(4242, 12), (7, 1)]);
+        // lab, kernel 7.0
+        let h = "# trigger info: hist:keys=pid,common_pid:vals=hitcount:sort=hitcount:size=8192 if flags & 0x10000 [active]\n\n{ pid:       4243, common_pid:       4242 } hitcount:          1\n\nTotals:\n    Hits: 1\n";
+        assert_eq!(super::parse_births(h), [(4243, 4242)]);
     }
 }

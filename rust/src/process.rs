@@ -32,21 +32,53 @@ pub fn id_of(path: &str) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
+/// A small file of /proc, whole. These files give all they have in one read, and std::fs::read makes six system calls for one:
+/// the watchers do this for every program that starts on the host.
+pub fn small(path: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = f.read(&mut buf).ok()?;
+    let mut out = buf[..n].to_vec();
+    if n == buf.len() {
+        f.read_to_end(&mut out).ok()?;
+    }
+    Some(out)
+}
+
+/// The name in /proc/PID/status: "\\n" and "\\\\" stand for a newline and a backslash (proc_pid_status(5)).
+fn unescape(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut it = name.iter().copied().peekable();
+    while let Some(b) = it.next() {
+        out.push(match (b, it.peek().copied()) {
+            (b'\\', Some(b'n')) => { it.next(); b'\n' }
+            (b'\\', Some(b'\\')) => { it.next(); b'\\' }
+            _ => b,
+        });
+    }
+    out
+}
+
 pub fn read_process(tid: i32) -> Option<Proc> {
-    let status = std::fs::read(format!("/proc/{}/status", tid)).ok()?;
+    let status = small(&format!("/proc/{}/status", tid))?;
     let field = |k: &str| status.split(|b| *b == b'\n').find_map(|l| l.strip_prefix(k.as_bytes()))
         .and_then(|v| std::str::from_utf8(v).ok()).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<i64>().ok());
     let pid = field("Tgid:")? as i32;
     let p = format!("/proc/{}", pid);
-    let id = |f: &str| match std::fs::read_to_string(format!("{}/{}", p, f)).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+    let id = |f: &str| match small(&format!("{}/{}", p, f)).and_then(|s| std::str::from_utf8(&s).ok()?.trim().parse::<u32>().ok()) {
         Some(u32::MAX) | None => "unset".to_string(),
         Some(n) => n.to_string(),
     };
-    let mut comm = std::fs::read(format!("{}/comm", p)).unwrap_or_default();
-    while comm.last() == Some(&b'\n') {
-        comm.pop();
-    }
-    let mut cmd = std::fs::read(format!("{}/cmdline", p)).unwrap_or_default();
+    // the first line; of a thread it has the thread's name
+    let comm = match status.split(|b| *b == b'\n').next().and_then(|l| l.strip_prefix(b"Name:\t")).filter(|_| pid == tid) {
+        Some(n) => unescape(n),
+        None => {
+            let c = small(&format!("{}/comm", p)).unwrap_or_default();
+            c.strip_suffix(b"\n").unwrap_or(&c).to_vec()
+        }
+    };
+    let mut cmd = small(&format!("{}/cmdline", p)).unwrap_or_default();
     while cmd.last() == Some(&0) {
         cmd.pop();
     }
@@ -74,5 +106,32 @@ impl Proc {
             return (self.exe.clone(), self.pid.to_string().into_bytes(), -1);
         }
         (self.exe.clone(), self.cmd.clone(), self.uid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_as_proc_says() {
+        assert_eq!(unescape(b"a\\nb\\\\n c"), b"a\nb\\n c");
+        let me = std::process::id() as i32;
+        let p = read_process(me).unwrap();
+        let read = |f: &str| std::fs::read(format!("/proc/{}/{}", me, f)).unwrap();
+        assert_eq!([&p.comm[..], b"\n"].concat(), read("comm"));
+        assert_eq!(p.argv.join("\0") + "\0", String::from_utf8(read("cmdline")).unwrap());
+        assert!(p.ppid > 0 && p.file.is_some() && p.cwd.is_some());
+        // a thread: its process, with the name of the process
+        let t = std::thread::Builder::new().name("other".into()).spawn(move || (unsafe { libc::gettid() }, read_process(unsafe { libc::gettid() }).unwrap())).unwrap().join().unwrap();
+        assert!(t.0 != me && t.1.pid == me && t.1.comm == p.comm);
+        // more than one read
+        let long = "x".repeat(10_000);
+        let mut c = std::process::Command::new("/usr/bin/bash").args(["-c", "read x; :", &long]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let q = read_process(c.id() as i32).unwrap();
+        let _ = c.kill();
+        let _ = c.wait();
+        assert_eq!((q.argv.len(), q.argv.last().unwrap().len()), (4, 10_000));
     }
 }
