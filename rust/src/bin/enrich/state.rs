@@ -4,12 +4,20 @@
 //! version. The command lines that came later follow it, one row on a line: writing them costs a few hundred bytes each, the
 //! whole file 10 MB. At a stop the whole file is written, so it is the array only, and an older version can read it. That one
 //! ignores a file with rows behind the array, which only a crash leaves.
+//!
+//! With Laurel's log in RAM (tmpfs, docs/design.md "Log storage: one copy on disk") nothing here is synced but a full save: what
+//! was written outlives a crash of this program in the page cache, and after a crash of the host the log that the position
+//! belongs to is gone.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, ErrorKind, Result, Write};
+use std::os::unix::fs::FileExt;
 use serde_json::Value;
 use crate::argv_cache::ArgvCache;
-use crate::output::{write_json, write_with};
+use crate::output::write_with;
+
+/// Bytes of state.json while the log is in RAM: two numbers of 20 digits fit, and a new position takes the place of the old one.
+const FIXED: usize = 64;
 
 pub(crate) struct State {
     path: String,
@@ -18,13 +26,15 @@ pub(crate) struct State {
     limit: usize,
     /// rows and bytes behind the array of the saved file; None: no file that rows can be added to
     after: Option<(usize, u64)>,
+    /// the position that this run saved last
+    pub(crate) at: Option<(u64, u64)>,
 }
 
 impl State {
     /// Reads what the last run left: the command lines go into `cache`. Returns where to read on: the inode of the file (None: first
     /// start) and the offset in it.
     pub(crate) fn load(path: &str, limit: usize, cache: &mut ArgvCache) -> (State, Option<u64>, u64) {
-        let mut st = State { path: path.into(), argv: format!("{}.argv", path), limit, after: None };
+        let mut st = State { path: path.into(), argv: format!("{}.argv", path), limit, after: None, at: None };
         if std::path::Path::new(&st.argv).exists() {
             st.after = File::open(&st.argv).ok().and_then(|f| cache.read_from(&mut BufReader::with_capacity(1 << 16, f)));
             if st.after.is_none() {
@@ -53,24 +63,38 @@ impl State {
     }
 
     /// Saves the new command lines, then the position `at`: a restart reads on behind it, so it must never be ahead of the
-    /// command lines in the file. `stop`: the last save of this run.
-    pub(crate) fn save(&mut self, cache: &mut ArgvCache, at: (u64, u64), stop: bool) {
-        if let Err(e) = self.save_argv(cache, stop) {
+    /// command lines in the file. `ram`: the log is on a tmpfs. `stop`: the last save of this run.
+    pub(crate) fn save(&mut self, cache: &mut ArgvCache, at: (u64, u64), ram: bool, stop: bool) {
+        if let Err(e) = self.save_argv(cache, ram, stop) {
             eprintln!("enrich: cannot save {}: {}", self.argv, e);
             return;
         }
-        if let Err(e) = write_json(&self.path, &serde_json::json!({"ino": at.0, "offset": at.1})) {
-            eprintln!("enrich: cannot save {}: {}", self.path, e);
+        match self.save_position(at, ram) {
+            Ok(()) => self.at = Some(at),
+            Err(e) => eprintln!("enrich: cannot save {}: {}", self.path, e),
         }
     }
 
-    fn save_argv(&mut self, cache: &mut ArgvCache, stop: bool) -> Result<()> {
+    fn save_position(&self, at: (u64, u64), ram: bool) -> Result<()> {
+        let mut text = serde_json::json!({"ino": at.0, "offset": at.1}).to_string();
+        if ram {
+            text = format!("{:w$}\n", text, w = FIXED - 1);
+            // one write inside one page: a kill leaves the old position or the new one (inferred)
+            let f = OpenOptions::new().write(true).open(&self.path).ok();
+            if let Some(f) = f.filter(|f| f.metadata().is_ok_and(|m| m.len() == FIXED as u64)) {
+                return f.write_all_at(text.as_bytes(), 0);
+            }
+        }
+        write_with(&self.path, |w| w.write_all(text.as_bytes()))
+    }
+
+    fn save_argv(&mut self, cache: &mut ArgvCache, ram: bool, stop: bool) -> Result<()> {
         let (rows, bytes) = self.after.unwrap_or_default();
         if cache.changes == 0 && !(stop && rows > 0) {
             return Ok(());
         }
         let add = !stop && self.after.is_some() && rows + (cache.changes as usize) < self.limit && bytes < cache.max_bytes as u64;
-        if add && self.append(cache).is_ok() {
+        if add && self.append(cache, ram).is_ok() {
             return Ok(());
         }
         match write_with(&self.argv, |w| cache.dump_to(self.limit, w)) {
@@ -82,19 +106,21 @@ impl State {
             // no room for a second file, perhaps: the new rows alone need little
             Err(e) if !add && self.after.is_some() => {
                 eprintln!("enrich: cannot save {} as a new file: {}", self.argv, e);
-                self.append(cache)
+                self.append(cache, ram)
             }
             Err(e) => Err(e),
         }
     }
 
     /// Adds the new rows to the file. It is not created here: a file that is gone is written as a whole.
-    fn append(&mut self, cache: &mut ArgvCache) -> Result<()> {
+    fn append(&mut self, cache: &mut ArgvCache, ram: bool) -> Result<()> {
         let mut w = BufWriter::with_capacity(1 << 16, OpenOptions::new().append(true).open(&self.argv)?);
         let new = cache.unsaved();
         let n = cache.append_to(&new, &mut w)?;
         w.flush()?;
-        w.get_ref().sync_data()?;
+        if !ram {
+            w.get_ref().sync_data()?;
+        }
         cache.appended(&new);
         let (rows, bytes) = self.after.unwrap_or_default();
         self.after = Some((rows + new.len(), bytes + n));
@@ -156,29 +182,29 @@ mod tests {
         let (mut st, at, mut c) = d.start(100);
         assert_eq!(at, None);
         put(&mut c, "1");
-        st.save(&mut c, (7, 10), false);
+        st.save(&mut c, (7, 10), false, false);
         assert_eq!(d.text(), all(&c));
         let first = d.text();
         put(&mut c, "2");
         c.put("3", vec![], "proc");
         c.fragment("2");
-        st.save(&mut c, (7, 20), false);
+        st.save(&mut c, (7, 20), false, false);
         assert_eq!(d.text(), first.clone() + "\n[\"2\",[\"2\",\"\\\"],\\\"ARGV_STR\\\":\\n\\\\\"],\"exec\"]\n[\"3\",[],\"proc\"]");
         // nothing new, and an entry used again: nothing is written
         let len = d.text().len();
         c.contains("1");
-        st.save(&mut c, (7, 30), false);
+        st.save(&mut c, (7, 30), false, false);
         assert_eq!(d.text().len(), len);
         // after a crash: everything is known, and later rows go on behind these
         let (mut st, at, mut c) = d.start(100);
         assert_eq!(at, Some((7, 30)));
         assert!(["1", "2", "3"].iter().all(|k| c.contains(k)));
         put(&mut c, "4");
-        st.save(&mut c, (7, 40), false);
+        st.save(&mut c, (7, 40), false, false);
         assert!(d.text().starts_with(&first) && d.text().lines().count() == 4);
         assert_eq!(all(&d.start(100).2), all(&c));
         // a stop: the array alone, in the order of use, as every version reads it
-        st.save(&mut c, (7, 50), true);
+        st.save(&mut c, (7, 50), false, true);
         assert_eq!(d.text(), all(&c));
         assert_eq!(serde_json::from_str::<Value>(&d.text()).unwrap().as_array().unwrap().len(), 4);
         assert_eq!(d.start(100).1, Some((7, 50)));
@@ -189,10 +215,10 @@ mod tests {
         let d = Dir::new("cut");
         let (mut st, _, mut c) = d.start(100);
         put(&mut c, "a0");
-        st.save(&mut c, (1, 1), false);
+        st.save(&mut c, (1, 1), false, false);
         let array = d.text().len();
         ["b1", "c2", "d3"].iter().for_each(|k| put(&mut c, k));
-        st.save(&mut c, (1, 2), false);
+        st.save(&mut c, (1, 2), false, false);
         let whole = d.text();
         let ends: Vec<usize> = whole.match_indices('\n').map(|m| m.0).skip(1).chain([whole.len()]).collect();
         for n in 0..=whole.len() {
@@ -204,9 +230,9 @@ mod tests {
             }
             // the next rows are read whatever is in front of them
             put(&mut c, "e4");
-            st.save(&mut c, (1, 3), false);
+            st.save(&mut c, (1, 3), false, false);
             put(&mut c, "f5");
-            st.save(&mut c, (1, 4), false);
+            st.save(&mut c, (1, 4), false, false);
             assert_eq!(all(&d.start(100).2), all(&c), "a file cut after {} bytes", n);
         }
         // bytes that are no text in the middle: that row alone
@@ -224,7 +250,7 @@ mod tests {
         let (mut most, mut whole) = (0, 0);
         for i in 0..40 {
             put(&mut c, &format!("k{}", i));
-            st.save(&mut c, (1, i), false);
+            st.save(&mut c, (1, i), false, false);
             let rows = d.text().lines().count() - 1;
             most = most.max(rows);
             whole += (rows == 0) as u32;
@@ -237,7 +263,7 @@ mod tests {
         let mut st = State::load(&d.state(), 100, &mut c).0;
         for i in 0..40 {
             c.put(&format!("l{}", i), long(i), "exec");
-            st.save(&mut c, (1, i), false);
+            st.save(&mut c, (1, i), false, false);
             assert!(d.text().len() < 12_000, "{}", d.text().len());
         }
         assert!(d.start(100).2.contains("l39"));
@@ -253,7 +279,7 @@ mod tests {
             if i % 4 == 0 {
                 assert!(c.contains("daemon"));
             }
-            st.save(&mut c, (1, i), false);
+            st.save(&mut c, (1, i), false, false);
             assert!(d.start(10).2.contains("daemon"), "after {} more", i + 1);
         }
     }
@@ -265,27 +291,27 @@ mod tests {
         std::fs::create_dir(&new).unwrap(); // no new file can be made
         let (mut st, _, mut c) = d.start(100);
         put(&mut c, "1");
-        st.save(&mut c, (1, 10), false);
+        st.save(&mut c, (1, 10), false, false);
         assert!(!std::path::Path::new(&d.state()).exists());
         std::fs::remove_dir(&new).unwrap();
-        st.save(&mut c, (1, 20), false);
+        st.save(&mut c, (1, 20), false, false);
         assert_eq!((d.start(100).1, d.text()), (Some((1, 20)), all(&c)));
         // a full save that fails at a stop: the new rows are added instead
         std::fs::create_dir(&new).unwrap();
         put(&mut c, "2");
-        st.save(&mut c, (1, 30), true);
+        st.save(&mut c, (1, 30), false, true);
         assert_eq!((d.start(100).1, d.text().lines().count()), (Some((1, 30)), 2));
         // a file that no row can be added to, and none can take its place
         std::fs::remove_file(d.argv()).unwrap();
         std::fs::create_dir(d.argv()).unwrap();
         put(&mut c, "3");
-        st.save(&mut c, (1, 40), false);
+        st.save(&mut c, (1, 40), false, false);
         std::fs::remove_dir(&new).unwrap();
-        st.save(&mut c, (1, 50), false);
+        st.save(&mut c, (1, 50), false, false);
         std::fs::remove_dir(d.argv()).unwrap();
         assert_eq!(d.start(100).1, Some((1, 30)));
         // a file that is gone is written anew, with every row
-        st.save(&mut c, (1, 60), false);
+        st.save(&mut c, (1, 60), false, false);
         assert_eq!((d.start(100).1, d.text()), (Some((1, 60)), all(&c)));
     }
 
@@ -296,14 +322,14 @@ mod tests {
         std::fs::write(d.state(), r#"{"ino": 5, "offset": 6, "argv": [["1", ["a", "b"], "exec"]]}"#).unwrap();
         let (mut st, at, mut c) = d.start(100);
         assert_eq!((at, all(&c).as_str()), (Some((5, 6)), r#"[["1",["a","b"],"exec"]]"#));
-        st.save(&mut c, (5, 7), false);
+        st.save(&mut c, (5, 7), false, false);
         assert_eq!((d.start(100).1, d.text()), (Some((5, 7)), all(&c)));
         assert!(!std::fs::read_to_string(d.state()).unwrap().contains("argv"));
         // the same next to a file of their own: added to it
         std::fs::write(d.state(), r#"{"ino": 5, "offset": 8, "argv": [["2", ["c"], "exec"]]}"#).unwrap();
         let (mut st, _, mut c) = d.start(100);
         assert!(c.contains("1") && c.contains("2"));
-        st.save(&mut c, (5, 9), false);
+        st.save(&mut c, (5, 9), false, false);
         assert_eq!((d.text().lines().count(), d.start(100).2.contains("2")), (2, true));
         // damaged: no first start (that would skip the events of the meantime), but a position that no file has
         for t in ["", "{", "[1]", "{\"ino\":5}", "\0\0"] {
@@ -314,5 +340,36 @@ mod tests {
         assert_eq!(d.start(100).1, None);
         std::fs::write(d.argv(), "[[\"1\",[\"a\"],\"exec\"],[\"2\"").unwrap();
         assert_eq!(all(&d.start(100).2), "[]");
+    }
+
+    /// The log in RAM: the position is written in place, in a form that every version reads. The log on a disk: a new file.
+    #[test]
+    fn the_position_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let d = Dir::new("place");
+        let file = || (std::fs::metadata(d.state()).unwrap().ino(), std::fs::read_to_string(d.state()).unwrap());
+        let (mut st, _, mut c) = d.start(100);
+        st.save(&mut c, (7, 10), false, false);
+        let (disk, text) = file();
+        assert_eq!((text.as_str(), st.at), (r#"{"ino":7,"offset":10}"#, Some((7, 10))));
+        st.save(&mut c, (7, 11), true, false); // the file of the other way is too short: made anew once
+        let (ram, _) = file();
+        assert_ne!(ram, disk);
+        for at in [(7, 1234567), (u64::MAX, u64::MAX), (1, 0)] {
+            st.save(&mut c, at, true, false);
+            let (ino, text) = file();
+            assert_eq!((ino, text.len(), text.trim_end().to_string()), (ram, FIXED, format!(r#"{{"ino":{},"offset":{}}}"#, at.0, at.1)));
+            assert_eq!(d.start(100).1, Some(at));
+        }
+        st.save(&mut c, (7, 12), false, false);
+        assert_ne!(file().0, ram);
+        // a file that is gone, and one that cannot be written
+        std::fs::remove_file(d.state()).unwrap();
+        st.save(&mut c, (7, 13), true, false);
+        assert_eq!(d.start(100).1, Some((7, 13)));
+        std::fs::remove_file(d.state()).unwrap();
+        std::fs::create_dir(d.state()).unwrap();
+        st.save(&mut c, (7, 14), true, false);
+        assert_eq!(st.at, Some((7, 13)));
     }
 }

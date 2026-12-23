@@ -1,11 +1,10 @@
-//! Output files: the rotated log, state files written atomically, and alerts.
+//! Output files: the rotated log, files written as a whole (state.rs), and alerts.
 
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use auditd_modular::audit_user;
-use serde_json::Value;
 
 /// Size-based rotation like Laurel's: file, file.1 ... file.(generations-1). Only a regular file is rotated
 /// and has its mode set (--output /dev/null once had the device renamed to /dev/null.1 in the lab).
@@ -108,17 +107,6 @@ pub(crate) fn write_with<F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Re
         let _ = std::fs::remove_file(&tmp);
     }
     r
-}
-
-pub(crate) fn write_json(path: &str, v: &Value) -> std::io::Result<()> {
-    let tmp = format!("{}.new", path);
-    {
-        let mut f = File::create(&tmp)?;
-        f.write_all(v.to_string().as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

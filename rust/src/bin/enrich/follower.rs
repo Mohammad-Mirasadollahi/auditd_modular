@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 
 /// Reads complete lines from a file that is rotated by rename (file -> file.1 -> file.2 ...). After a file is
@@ -89,6 +90,12 @@ impl Follower {
 
     pub(crate) fn position(&self) -> (u64, u64) {
         (self.ino, self.pos)
+    }
+
+    /// Is the log in RAM? https://man7.org/linux/man-pages/man2/statfs.2.html
+    pub(crate) fn in_ram(&self) -> bool {
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        unsafe { libc::fstatfs(self.f.as_raw_fd(), &mut s) == 0 && s.f_type as i64 == libc::TMPFS_MAGIC as i64 }
     }
 
     /// Opens the file after the current one; false when the current one is still the newest.
@@ -211,5 +218,14 @@ mod tests {
         // past the end: from the start (the file is shorter than the saved offset)
         assert_eq!(read(1000).0.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_in_ram_is_told_from_one_on_a_disk() {
+        let p = format!("/dev/shm/acc-enrich-ram-{}", std::process::id());
+        std::fs::write(&p, "").unwrap();
+        let ram = Follower::new(&p, None, 0).unwrap().in_ram();
+        let _ = std::fs::remove_file(&p);
+        assert!(ram && !Follower::new("/proc/self/stat", None, 0).unwrap().in_ram());
     }
 }

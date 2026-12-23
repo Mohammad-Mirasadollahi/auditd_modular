@@ -182,12 +182,16 @@ fn main() {
     let mut lost_t: Option<Instant> = None;
     let mut last_save = Instant::now();
     let mut save = |en: &mut Enricher, out: &mut RotatingWriter, src: &Follower, stop: bool| {
+        let at = src.position();
+        if state.at == Some(at) && !stop {
+            return; // no line was read since the last save, so none was written
+        }
         // a failed write must not be followed by a saved position: that would skip the lines not written
         if let Err(e) = out.sync() {
             eprintln!("enrich: cannot write {}: {}", a.output, e);
             std::process::exit(1);
         }
-        state.save(&mut en.cache, src.position(), stop);
+        state.save(&mut en.cache, at, src.in_ram(), stop);
     };
     let mut line_out = Vec::with_capacity(1 << 16);
     // config: fast-path lines parsed, dropped, marked, protected (added to the stats at stop)
