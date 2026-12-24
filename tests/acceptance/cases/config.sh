@@ -25,7 +25,8 @@ t68() { elog=/var/log/auditd-modular/audit.log; tf=/etc/auditd-modular/config.to
         /usr/bin/true "$TAG-t68m"; /usr/bin/true "$TAG-t68d"; /usr/bin/true "$TAG-t68k"
         sleep 4
         printf 'version = 1\n[[exclude]]\nname = "%s-t68i"\n[exclude.match]\n"SYSCALL.exe" = { isx = "x" }\n' "$TAG" > "$tf"
-        systemctl reload auditd-modular-enrich; sleep 2
+        # the signal itself: `systemctl reload` checks the file first and does not send it for this one
+        systemctl kill -s HUP auditd-modular-enrich; sleep 2
         if [ "$had" = yes ]; then cp -p "$bak" "$tf"; else rm -f "$tf"; fi
         rm -f "$bak"; systemctl reload auditd-modular-enrich
         newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
