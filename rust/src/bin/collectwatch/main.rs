@@ -94,7 +94,7 @@ struct Watch {
     ignore: Vec<String>,
     gather: Gather,
     mounts: HashMap<u32, Mount>,
-    servers: HashMap<u64, (&'static str, String)>,
+    servers: host::Servers,
     /// written files to judge when the opens of the same second are read
     out: Vec<(Line, f64)>,
     /// process -> when it began
@@ -196,7 +196,7 @@ impl Watch {
     }
 
     fn connected(&mut self, l: &Line) -> Option<String> {
-        let (kind, path) = self.servers.get(&l.num("ino"))?.clone();
+        let (kind, path) = self.servers.get(l.num("ino"))?.clone();
         if let Some(db) = kind.strip_prefix("database:") {
             return self.database(l, db, &format!("socket={}", text(path.as_bytes())));
         }
@@ -350,8 +350,8 @@ impl Watch {
 /// The filters that follow the host's devices and servers.
 fn follow(k: &mut Kernel, w: &mut Watch) {
     k.follow("c_dev", host::device_filter());
-    w.servers = host::servers(lines("/proc/net/unix"));
-    k.follow("c_unix", host::socket_filter(&w.servers));
+    w.servers.look(lines("/proc/net/unix"));
+    k.follow("c_unix", w.servers.filter());
 }
 
 /// The table that follows its mounts.
@@ -390,7 +390,7 @@ fn main() {
     if !ignore.is_empty() {
         started += &format!(" ignore={}", text(ignore.join(",").as_bytes()));
     }
-    let mut w = Watch { procs: Procs::new(), packages: Packages::new(), ignore, gather: Gather::new(limits), mounts: HashMap::new(), servers: HashMap::new(), out: Vec::new(),
+    let mut w = Watch { procs: Procs::new(), packages: Packages::new(), ignore, gather: Gather::new(limits), mounts: HashMap::new(), servers: host::Servers::default(), out: Vec::new(),
                         born: HashMap::new(), told: Told::default() };
     follow(&mut k, &mut w);
     let mut mounts = host::Mountinfo::open();

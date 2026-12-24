@@ -148,8 +148,34 @@ pub(crate) fn server(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The listening sockets of such servers: inode -> (kind, path). An abstract name begins with "@".
-pub(crate) fn servers(table: impl Iterator<Item = impl AsRef<str>>) -> HashMap<u64, (&'static str, String)> {
+/// inode -> (kind, path)
+type Sockets = HashMap<u64, (&'static str, String)>;
+
+/// The listening sockets of such servers, now and at the look before: a connection that came while the last look was made is read after it,
+/// and its server can be gone by then.
+#[derive(Default)]
+pub(crate) struct Servers {
+    now: Sockets,
+    before: Sockets,
+}
+
+impl Servers {
+    pub(crate) fn look(&mut self, table: impl Iterator<Item = impl AsRef<str>>) {
+        self.before = std::mem::replace(&mut self.now, servers(table));
+    }
+
+    pub(crate) fn get(&self, ino: u64) -> Option<&(&'static str, String)> {
+        self.now.get(&ino).or_else(|| self.before.get(&ino))
+    }
+
+    /// The kernel's filter for connections to them.
+    pub(crate) fn filter(&self) -> String {
+        socket_filter(&self.now)
+    }
+}
+
+/// From /proc/net/unix. An abstract name begins with "@".
+fn servers(table: impl Iterator<Item = impl AsRef<str>>) -> Sockets {
     table.filter_map(|l| {
         let l = l.as_ref();
         let mut f = l.split_whitespace();
@@ -161,7 +187,7 @@ pub(crate) fn servers(table: impl Iterator<Item = impl AsRef<str>>) -> HashMap<u
     }).collect()
 }
 
-pub(crate) fn socket_filter(s: &HashMap<u64, (&'static str, String)>) -> String {
+fn socket_filter(s: &Sockets) -> String {
     let mut i: Vec<u64> = s.keys().copied().collect();
     i.sort();
     // the kernel takes a filter of a page: a host with more servers than this has them on TCP as well
@@ -386,6 +412,13 @@ mod tests {
         assert_eq!(socket_filter(&m), "ino == 7 || ino == 23562");
         assert_eq!((server("/run/user/1000/wayland-0"), server("/run/user/1000/pulse/native"), server("/run/postgresql/.s.PGSQL.5432"), server("/run/x")),
                    (Some("display"), Some("sound"), Some("database:postgresql"), None));
+        // a server that is gone when the connection to it is read
+        let mut s = Servers::default();
+        s.look(t.lines());
+        s.look(t.lines().filter(|l| !l.contains("mysqld")));
+        assert_eq!((s.get(23562).map(|x| x.0), s.get(7).map(|x| x.0), s.filter()), (Some("database:mysql"), Some("display"), "ino == 7".to_string()));
+        s.look(t.lines().filter(|l| !l.contains("mysqld")));
+        assert!(s.get(23562).is_none() && s.get(7).is_some());
     }
 
     #[test]
