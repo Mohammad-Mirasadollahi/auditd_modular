@@ -21,6 +21,7 @@ pub use time::{now_s, sleep_s, strftime};
 pub mod cmdline;
 pub mod config;
 pub mod identity;
+pub mod interpreter;
 pub mod package;
 pub mod pick;
 pub mod process;

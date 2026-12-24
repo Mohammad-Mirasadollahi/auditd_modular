@@ -602,7 +602,7 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-119 | 3 | `Burst` | `Type` (`PortScan`, `HostSweep`), `Count`, `WindowSeconds`, `CountedBy` (`process`, `parent`), `ProcessId`, `Target` (address or network) |
 | DET-120 | 3 | `Directory` | `Service` (`LDAP`, `SMB`, `NFS`, `CloudMetadata`), `Target` |
 | DET-128 | 153 | `Process` | `ProcessId`, `ProcessGuid`, `Image`, `CommandLine`: from the program's exec event, also when the process was gone |
-| DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path` (`<<< Skipped >>>`: a script among the arguments that were left out of a long command line; `.../NAME`: one whose directory is not known, as with `perl -S`), `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`), `Preload` (`true`: an option loads other code beside the script, as `node -r FILE`; the script itself can be of a package then) |
+| DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path` (`<<< Skipped >>>`: a script among the arguments that were left out of a long command line; `.../NAME`: one whose directory is not known, as with `perl -S`; `...`: not known), `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`), `Preload` (`true`: other code runs beside the script, which can be of a package then: an option loads it, as `node -r FILE`, it lies beside the name that the interpreter was called by, as in a virtual environment, or the interpreter itself is of no package) |
 | DET-130 | 154 (`HOST_INFO`) | `Discovery`, `Process` | `Information`: one kind; `Process` as for DET-128 |
 | DET-131 | 154 (`HOST_SURVEY`) | `Discovery`, `Process` | `Information`: the kinds; the process is the one that completed them |
 | DET-132 | 158 | `Network`, `Process` | [below](#bytes-sent-byte-count-watcher) |
@@ -778,7 +778,7 @@ auditd-modular-enumwatch LISTEN_UNBOUND proto=tcp port=41234 pid=4242 ...
 
 **Whose program.** `PROCESS_LIST` is written for every program but the known tools (ps, top, pgrep, pidof, lsof, fuser, ss,
 systemd, Laurel, this project's). `HOST_INFO` and `HOST_SURVEY` are written for a program, script or inline code (`python3 -c`)
-that no installed package has, for a script beside which an option loads other code (`node -r FILE`), and for a shell that reads by itself. The answer comes from the program file, never from its
+that no installed package has, for a script beside which other code runs (`node -r FILE`), and for a shell that reads by itself. The answer comes from the program file, never from its
 name: the path must be in a package list, and the running file must be the host's file at that path (device and inode), so a
 program called `ps`, a copy of a tool, or a file mounted over one does not pass. In a container the packages are not known:
 a program in its system directories passes. `IGNORE=` in `/etc/auditd-modular/enumwatch.conf` leaves out more programs of the
@@ -870,7 +870,7 @@ auditd-modular-collectwatch ARCHIVE_WRITTEN format=gzip file="/tmp/a.tgz" size=2
 | `DHCP_SERVER via=socket\|packet` | 164, DET-149 | at once, then once a day |
 | `DATABASE_CONNECT kind=.. socket=..` or `raddr=.. rport=..` | 165, DET-150 | a login session connects to a database server |
 
-`program`: `packaged`, `foreign` (a file, script or inline code of no package, or a script beside which an option loads other code) or `shell` (a packaged shell itself). The same program, command line and user
+`program`: `packaged`, `foreign` (a file, script or inline code of no package, or a script beside which other code runs: `Preload` of DET-129) or `shell` (a packaged shell itself). The same program, command line and user
 doing the same to the same object is told once in 10 minutes. The enricher adds:
 
 | Field of `EVENT.Collection` | From |

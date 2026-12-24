@@ -114,16 +114,18 @@ fn record_field(msg: &str, name: &str) -> Option<String> {
     })
 }
 
-/// EVENT.Program: what runs, how it was started, whether an installed package has it.
-fn program_object(r: &Ran, packaged: bool) -> Map<String, Value> {
+/// EVENT.Program: what runs, how it was started, whether an installed package has it. None: that is not known.
+fn program_object(r: &Ran, packages: &mut Packages) -> Option<Map<String, Value>> {
+    let packaged = packages.ran(r)?;
     let mut o = Map::new();
     o.insert("Path".into(), Value::from(laurel_encode(r.path.as_bytes())));
     o.insert("Kind".into(), Value::from(r.kind));
     o.insert("Packaged".into(), Value::from(packaged));
-    if r.preload {
+    // the script is not all: code comes beside it, or only the script is of a package and not its interpreter
+    if packages.loads(r) || r.kind == "script" && packages.has(&r.exe) == Some(false) && packages.script(&r.path) == Some(true) {
         o.insert("Preload".into(), Value::from(true));
     }
-    o
+    Some(o)
 }
 
 fn user_text(ev: &Map<String, Value>) -> Option<&str> {
@@ -170,7 +172,7 @@ impl Detector {
         }).unwrap_or_default();
         Some(match argv.iter().position(|a| a.starts_with(MARK)) {
             // without a command line an interpreter says nothing about its script
-            _ if argv.is_empty() => Ran { path: exe.clone(), exe, kind: "file", preload: false, cmd: String::new(), id: String::new() },
+            _ if argv.is_empty() => Ran { path: exe.clone(), exe, kind: "file", ..Ran::default() },
             Some(n) => exec::ran_as_far(&exe, &argv, n, None, ""),
             None => ran(&exe, &argv, None, ""),
         })
@@ -193,11 +195,10 @@ impl Detector {
             153 | 154 => self.recorded(user_text(ev)?, t)?,
             _ => return None,
         };
-        let packaged = self.packages.ran(&r)?;
-        if packaged {
+        if self.packages.ran(&r)? {
             return None;
         }
-        Some(Finding::new(UNPACKAGED_DET).with("Program", program_object(&r, false)))
+        Some(Finding::new(UNPACKAGED_DET).with("Program", program_object(&r, &mut self.packages)?))
     }
 
     /// DET-130, DET-131: what a program of no package, or a shell itself, learned about the host, whatever it is called.
@@ -243,7 +244,7 @@ impl Detector {
             f = f.with("Process", p);
         }
         if let Some(r) = self.recorded(m, t) {
-            if let Some(o) = self.packages.ran(&r).map(|p| program_object(&r, p)) {
+            if let Some(o) = program_object(&r, &mut self.packages) {
                 f = f.with("Program", o);
             }
         }
@@ -265,7 +266,10 @@ impl Detector {
     /// DET-181: a program of no package that asks to be traced.
     fn traced(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
         let r = if stealth::traces_itself(ev) { self.runs(ev, t)? } else { return None };
-        (self.packages.ran(&r) == Some(false)).then(|| Finding::new(stealth::TRACED_DET).with("Program", program_object(&r, false)))
+        if self.packages.ran(&r)? {
+            return None;
+        }
+        Some(Finding::new(stealth::TRACED_DET).with("Program", program_object(&r, &mut self.packages)?))
     }
 
     /// DET-132 to DET-134: bytes that left the host. An alert also says whether a package has the program, a fact beside it.
@@ -277,7 +281,7 @@ impl Detector {
         }
         if eid == flow::UPLOAD_ID {
             if let Some(r) = self.recorded(m, t) {
-                if let Some(o) = self.packages.ran(&r).map(|p| program_object(&r, p)) {
+                if let Some(o) = program_object(&r, &mut self.packages) {
                     f = f.with("Program", o);
                 }
             }
@@ -542,7 +546,8 @@ mod tests {
         let r = d.runs(ev.as_object().unwrap(), 11.0).unwrap();
         assert_eq!((r.path.as_str(), r.kind, r.id.as_str()), ("/root/scan.py", "script", "10.0:1"));
         // the script, not a file of a package that is the value of an option; one of a package behind such a value; and other code beside one
-        let (python, perl, node) = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/node");
+        let python = installed("/usr/bin/python3");
+        let (python, perl, node) = (python.as_str(), "/usr/bin/perl", "/usr/bin/node");
         for (exe, argv, path, preload) in [
             (python, json!(["python3", "-X", "/usr/bin/dpkg", "scan.py"]), Some("/root/scan.py"), false), (perl, json!(["perl", "-I", "/usr/bin/dpkg", "a.pl"]), Some("/root/a.pl"), true),
             (node, json!(["node", "--title", "/usr/bin/dpkg", "a.js"]), Some("/root/a.js"), false), ("/usr/bin/bash", json!(["bash", "-eo", "/usr/bin/dpkg", "a.sh"]), Some("/root/a.sh"), false),
@@ -585,6 +590,59 @@ mod tests {
         let f = d.event(154, ev.as_object().unwrap(), "15.0:5");
         assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-131", UNPACKAGED_DET]);
         assert_eq!((f[0].techniques.clone().unwrap(), f[0].objects[0].1["Information"].clone(), f[0].objects[1].0), (vec!["T1087.001", "T1049"], json!(["users", "connections"]), "Process"));
+    }
+
+    /// The file that a name of this host leads to: python3 -> python3.14
+    fn installed(name: &str) -> String {
+        std::fs::canonicalize(name).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| name.into())
+    }
+
+    /// The script is one of a package, and what runs is not: DET-129 and DET-181 tell it.
+    #[test]
+    fn what_comes_beside_a_script() {
+        let python = installed("/usr/bin/python3");
+        let ld = installed("/lib64/ld-linux-x86-64.so.2");
+        let (python, ld) = (python.as_str(), ld.as_str());
+        const DPKG: &str = "/usr/bin/dpkg";
+        let mut d = Detector::new();
+        let mut told = |exe: &str, argv: Value| {
+            let start = json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe}, "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/srv"}});
+            d.event(1, &picked(&start, EXEC_FIELDS), "10.0:1");
+            let asked = d.event(106, json!({"SYSCALL": {"pid": 77, "exe": exe, "key": "tactic_discovery_policy"}}).as_object().unwrap(), "10.1:2");
+            let traced = json!({"SYSCALL": {"SYSCALL": "ptrace", "pid": 77, "exe": exe, "ARGV": ["0x0", "0x0", "0x0", "0x0"], "key": "tactic_evasion_injection"}});
+            let traced = d.event(10, traced.as_object().unwrap(), "10.2:3");
+            let of = |f: &[Finding], det: &str| f.iter().find(|x| x.det == det).map(|x| {
+                let o = &x.objects[0].1;
+                format!("{} {}{}", o["Kind"].as_str().unwrap(), o["Path"].as_str().unwrap(), if o.contains_key("Preload") { " preload" } else { "" })
+            });
+            assert_eq!(of(&asked, UNPACKAGED_DET), of(&traced, stealth::TRACED_DET));
+            of(&asked, UNPACKAGED_DET).unwrap_or_default()
+        };
+        for (exe, argv, want) in [
+            (python, json!(["python3", DPKG]), ""),
+            // a directory that a package has in its list
+            (python, json!(["python3", "/var/tmp"]), "script /var/tmp"),
+            (python, json!(["python3", "."]), "script /srv"),
+            // called through a link in a directory of its own (a virtual environment)
+            (python, json!(["/tmp/v/bin/python3", DPKG]), "script /usr/bin/dpkg preload"),
+            ("/usr/bin/perl", json!(["perl", DPKG]), ""),
+            // a program that has only the name of an interpreter, and one that no package brings
+            ("/tmp/python3", json!(["python3", DPKG]), "script /usr/bin/dpkg preload"),
+            ("/tmp/bash", json!(["bash", DPKG]), "script /usr/bin/dpkg preload"),
+            // an interpreter that was in no list
+            (python, json!(["python3", "/tmp/x.py"]), "script /tmp/x.py"),
+            ("/usr/bin/luajit", json!(["luajit", "-e", "x()"]), "inline /usr/bin/luajit"),
+            // the loader, and one program that is many
+            (ld, json!(["ld.so", DPKG]), ""),
+            (ld, json!(["ld.so", "/tmp/x"]), "script /tmp/x"),
+            (ld, json!(["ld.so", "/usr/bin/bash", "/tmp/x.sh"]), "script /tmp/x.sh"),
+            ("/usr/bin/busybox", json!(["busybox", "sh", "/tmp/x.sh"]), "script /tmp/x.sh"),
+        ] {
+            if (exe == ld || exe == "/usr/bin/busybox") && !std::path::Path::new(exe).exists() {
+                continue;
+            }
+            assert_eq!(told(exe, argv.clone()), want, "{} {}", exe, argv);
+        }
     }
 
     #[test]

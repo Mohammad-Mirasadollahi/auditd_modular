@@ -8,8 +8,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 use crate::cmdline::Line;
 use crate::identity::in_system;
+use crate::interpreter::is_interpreter;
 use crate::process::{self, is_file, read_process, At, Proc};
-use crate::program::{program, INTERPRETERS};
+use crate::program::base;
 use crate::starts::{now, Began, Did, Id};
 
 const MAX: usize = 16384;
@@ -229,7 +230,7 @@ impl Procs {
                     return;
                 }
                 self.known.remove(&pid);
-                let wanted = || !self.only_interpreters || std::str::from_utf8(&now.path).map_or(false, |p| INTERPRETERS.contains(&program(p, "")));
+                let wanted = || !self.only_interpreters || std::str::from_utf8(&now.path).map_or(false, |p| is_interpreter(base(p)));
                 let then = if now.then.is_none() && wanted() { self.read(pid).map(Box::new) } else { None };
                 let before = self.execs.remove(&pid).map(|r| r.now).filter(|b| b.at < now.at);
                 self.execs.insert(pid, Run { now, then, before, gone: None });

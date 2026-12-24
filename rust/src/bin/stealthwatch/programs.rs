@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use auditd_modular::identity::{in_system, open};
 use auditd_modular::package::Packages;
 use auditd_modular::process::{id_of, kernel_id, text, At, Proc};
+use auditd_modular::program::Ran;
 use auditd_modular::starts::now;
 use auditd_modular::whose::{listed, whose, Whose};
 use crate::content::{self, Content, Print};
@@ -126,12 +127,19 @@ impl Programs {
         }
         let exe = std::str::from_utf8(&p.exe).ok()?;
         let r = p.ran(exe);
+        // an interpreter of no package is a program like any other: a copy of `id` can have the name python3
+        let own = r.kind != "file" && self.packages.has(exe) == Some(false);
+        let own = own.then(|| Ran { path: exe.to_string(), kind: "file", ..Ran::default() });
+        // (of a package, when only what comes beside it is not)
+        let given = (r.kind == "file" || r.kind == "script" && self.packages.script(&r.path) != Some(true)).then_some(r);
+        [own, given].into_iter().flatten().find_map(|r| self.signs(s, &r))
+    }
+
+    /// `r`: what of it is looked at, the program file or the script.
+    fn signs(&mut self, s: &Start, r: &Ran) -> Option<String> {
+        let p = &s.p;
         // (".../NAME": a path that is too long to be told, starts.rs)
-        if !matches!(r.kind, "file" | "script") || !["/", ".../"].iter().any(|s| r.path.starts_with(s)) {
-            return None;
-        }
-        // of a package, and only what an option loads beside it is not
-        if r.preload && self.packages.script(&r.path) == Some(true) {
+        if !["/", ".../"].iter().any(|s| r.path.starts_with(s)) {
             return None;
         }
         self.installed.refresh(&mut self.packages);
@@ -285,6 +293,11 @@ mod tests {
             assert!(go("photo.jpg", None).unwrap().contains("signs=false_type,renamed_copy kind"));
             // what was decoded then had this number, and is deleted
             assert!(go("ksoftirqd", Some(1_000_000_000)).unwrap().contains("signs=renamed_copy kind"));
+            // the name of an interpreter does not make it one: "5" is no script of it
+            for name in ["python3", "sh", "gawk"] {
+                let r = go(name, None).unwrap_or_default();
+                assert!(r.contains("renamed_copy") && r.contains(&format!(" kind=file file=\"{}\" ", d.join(name).display())), "{}: {}", name, r);
+            }
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

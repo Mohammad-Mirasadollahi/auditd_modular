@@ -1,6 +1,9 @@
 //! What a process runs: its program file, or the script, inline code or standard input that an interpreter runs. Used by the
 //! enricher (argument lists of exec events) and by the process list watcher (/proc/PID/cmdline).
 
+use crate::identity::{in_system, LOADER};
+use crate::interpreter::{self, behind_loader, interpreter, looks_beside_its_name, text_is_everywhere, OTHER};
+
 pub const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash"];
 /// Interpreters that run a program read from standard input when they get none as an argument
 pub const INTERPRETERS: &[&str] = &["python", "perl", "ruby", "php", "node", "lua"];
@@ -17,23 +20,67 @@ pub fn base(p: &str) -> &str {
 }
 
 /// What a process runs: its program file, or the script that an interpreter reads (DET-129).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ran {
     pub exe: String,
     /// the program or script; the interpreter for text from the command line or standard input
     pub path: String,
-    /// "file", "script", "inline" (python -c), "stdin"
+    /// "file", "script" (or the program that ld.so runs), "inline" (python -c), "stdin"
     pub kind: &'static str,
     /// an option loads other code beside the script (node -r)
     pub preload: bool,
+    /// files and directories where it finds more code: those beside the name it was called by, and the interpreter behind the loader
+    pub beside: Vec<String>,
+    /// the interpreter (interpreter.rs), "" for any other program
+    pub by: &'static str,
+    /// its options in front of the script
+    pub options: Seen,
     pub cmd: String,
     /// ID of its exec event ("" when not known)
     pub id: String,
 }
 
+/// What the arguments of a program say of that: the fields of Ran.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Runs {
+    pub path: String,
+    pub kind: &'static str,
+    pub preload: bool,
+    pub beside: Vec<String>,
+    pub by: &'static str,
+    pub options: Seen,
+}
+
+impl Runs {
+    pub fn into_ran(self, exe: &str, cmd: String, id: &str) -> Ran {
+        Ran { exe: exe.to_string(), path: self.path, kind: self.kind, preload: self.preload, beside: self.beside, by: self.by, options: self.options, cmd, id: id.to_string() }
+    }
+}
+
+/// The options that an interpreter has got in front of its script, by their letters. Some switch off what the environment would load. Those that
+/// have only a name have a digit here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen(u128);
+
+/// bash --posix, node --no-global-search-paths, ruby --disable=gems
+pub(crate) const BY_NAME: u8 = b'1';
+/// a bash called sh, ruby --disable=rubyopt
+pub(crate) const BY_NAME_TOO: u8 = b'2';
+
+impl Seen {
+    pub(crate) fn set(&mut self, letter: u8, on: bool) {
+        let bit = 1 << (letter & 127);
+        self.0 = if on { self.0 | bit } else { self.0 & !bit };
+    }
+
+    pub fn any(self, letters: &[u8]) -> bool {
+        letters.iter().any(|l| self.0 >> (l & 127) & 1 == 1)
+    }
+}
+
 /// `argv` decoded, `cwd` the directory a relative script name starts from (if known).
 pub fn ran(exe: &str, argv: &[String], cwd: Option<&[u8]>, id: &str) -> Ran {
-    let (path, kind, preload) = runs(exe, argv.iter().map(|a| a.as_str()), cwd);
+    let runs = runs(exe, argv.iter().map(|a| a.as_str()), cwd);
     // argv.join(" "), at most 512 bytes of it: nothing of a longer command line is copied or kept
     let mut cmd = String::new();
     for part in argv.iter().enumerate().flat_map(|(i, a)| [if i > 0 { " " } else { "" }, a.as_str()]) {
@@ -43,35 +90,73 @@ pub fn ran(exe: &str, argv: &[String], cwd: Option<&[u8]>, id: &str) -> Ran {
             break;
         }
     }
-    Ran { exe: exe.to_string(), path, kind, preload, cmd, id: id.to_string() }
+    runs.into_ran(exe, cmd, id)
 }
 
-/// What a program runs: `path`, `kind` and `preload` of Ran. No more of the arguments are taken than are needed.
-pub fn runs<A: Word>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: Option<&[u8]>) -> (String, &'static str, bool) {
-    let first = argv.next();
+/// What a program runs. No more of the arguments are taken than are needed.
+pub fn runs<A: Word>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: Option<&[u8]>) -> Runs {
+    run(exe, &mut argv, cwd, 0)
+}
+
+fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>, deep: usize) -> Runs {
+    let mut first = argv.next();
+    while many(exe) && first.as_ref().is_some_and(|a| is_many(a.as_ref())) {
+        first = argv.next();
+    }
     let first = first.as_ref().map_or("".into(), |a| String::from_utf8_lossy(a.as_ref()));
     let name = program(exe, &first);
-    let shell = SHELLS.contains(&name);
-    if shell || INTERPRETERS.contains(&name) {
-        let script = |f: &[u8], cwd: Option<&[u8]>, preload: bool| {
-            // a longer one is no path (open(2), ENAMETOOLONG), and what a process runs is remembered: with arguments of 128 kB, 4 500 starts
-            // filled the memory that the enricher may have
-            let f = &f[..f.len().min(libc::PATH_MAX as usize)];
-            (String::from_utf8_lossy(&absolute(f, cwd)).into_owned(), "script", preload)
-        };
-        match program_in(name, argv) {
-            Program::File(f) => return script(f.as_ref(), cwd, false),
-            Program::Preload(f) => return script(f.as_ref(), cwd, true),
-            // (as in starts.rs)
-            Program::Elsewhere(f) => return script(&[b".../", f.as_ref()].concat(), None, false),
-            Program::NotKnown => return script(NOT_KNOWN, cwd, false),
-            // `sh -c` and an interactive shell are everywhere: the shell itself counts
-            Program::Text(_) if !shell => return (exe.into(), "inline", false),
-            Program::Stdin if !shell => return (exe.into(), "stdin", false),
-            _ => {}
+    // the whole name of a file has more to say (perl6) than what is left of it here
+    let Some(by) = interpreter(if many(exe) { name } else { base(exe) }) else { return Runs { path: exe.into(), kind: "file", ..Runs::default() } };
+    if by == LOADER {
+        let Some((program, more)) = behind_loader(argv) else { return Runs { path: exe.into(), kind: "file", by, ..Runs::default() } };
+        let path = String::from_utf8_lossy(&absolute(program.as_ref(), cwd)).into_owned();
+        // (it is looked for where libraries are; or a loader starts a loader that starts ...)
+        if !program.as_ref().contains(&b'/') || deep > 4 {
+            return Runs { path: format!(".../{}", String::from_utf8_lossy(program.as_ref())), kind: "script", by, preload: more, ..Runs::default() };
+        }
+        let mut r = run(&path, &mut std::iter::once(program).chain(argv), cwd, deep + 1);
+        r.preload |= more;
+        match r.kind {
+            "file" => r.kind = "script",
+            // the interpreter has to be of a package as well as its script
+            _ => r.beside.push(path),
+        }
+        return Runs { by: if r.by.is_empty() { by } else { r.by }, ..r };
+    }
+    let mut options = Seen::default();
+    let program = parse(by, argv, &mut options);
+    // https://git.savannah.gnu.org/cgit/bash.git/tree/shell.c?h=bash-5.3 (set_shell_name)
+    options.set(BY_NAME_TOO, options.any(&[BY_NAME_TOO]) || by == "bash" && base(&first).trim_start_matches('-') == "sh");
+    let mut beside = Vec::new();
+    if looks_beside_its_name(by) && first.contains('/') {
+        let p = String::from_utf8_lossy(&absolute(first.as_bytes(), cwd)).into_owned();
+        if !in_system(&p) {
+            beside.push(p);
         }
     }
-    (exe.into(), "file", false)
+    // the php.ini of the directory it is in. https://github.com/php/php-src/blob/php-8.5.0/main/php_ini.c (php_init_config; php.ini_ignore_cwd of php
+    // alone: sapi/cli/php_cli.c)
+    if by == "php-cgi" && !options.any(b"nc") {
+        beside.extend(cwd.map(|d| String::from_utf8_lossy(d).into_owned()));
+    }
+    let script = |f: &[u8], cwd: Option<&[u8]>, preload: bool| {
+        // a longer one is no path (open(2), ENAMETOOLONG), and what a process runs is remembered: with arguments of 128 kB, 4 500 starts
+        // filled the memory that the enricher may have
+        let f = &f[..f.len().min(libc::PATH_MAX as usize)];
+        (String::from_utf8_lossy(&absolute(f, cwd)).into_owned(), "script", preload)
+    };
+    let (path, kind, preload) = match program {
+        Program::File(f) => script(f.as_ref(), cwd, false),
+        Program::Preload(f) => script(f.as_ref(), cwd, true),
+        // (as in starts.rs)
+        Program::Elsewhere(f) => script(&[b".../", f.as_ref()].concat(), None, false),
+        Program::NotKnown => script(NOT_KNOWN, None, false),
+        Program::Text(_) if !text_is_everywhere(by) => (exe.into(), "inline", false),
+        // an interactive shell is everywhere as well
+        Program::Stdin if !SHELLS.contains(&by) => (exe.into(), "stdin", false),
+        _ => (exe.into(), "file", false),
+    };
+    Runs { path, kind, preload, beside, by, options }
 }
 
 /// The path of a file by its name in the directory `cwd` (when that is known). Behind a name ".." says nothing before someone has looked where that
@@ -83,6 +168,24 @@ pub(crate) fn absolute(name: &[u8], cwd: Option<&[u8]>) -> Vec<u8> {
     if parts.any(|p| p == b"..") { path } else { normalize_path(&path) }
 }
 
+/// Programs with many names in one file
+fn many(exe: &str) -> bool {
+    matches!(stem(base(exe)), "busybox" | "toybox")
+}
+
+/// `busybox sh x.sh`: so many words stand in front of the name that counts.
+pub fn applet(exe: &str, argv: &[String]) -> usize {
+    if many(exe) { argv.iter().take_while(|a| is_many(a.as_bytes())).count().min(argv.len().saturating_sub(1)) } else { 0 }
+}
+
+/// The program was called by the name of that file: the next argument is the name that counts.
+/// https://git.busybox.net/busybox/tree/libbb/appletlib.c?h=1_37_0 (run_applet_and_exit, busybox_main),
+/// https://github.com/landley/toybox/blob/0.8.12/main.c (toy_find)
+pub(crate) fn is_many(called: &[u8]) -> bool {
+    let n = called.rsplit(|b| *b == b'/').next().unwrap_or(called);
+    n.starts_with(b"busybox") || n.starts_with(b"toybox")
+}
+
 /// The name of the program: that of the file the kernel ran; for a program with many names in one file (busybox), the
 /// name it was called by.
 pub fn program<'a>(exe: &'a str, argv0: &'a str) -> &'a str {
@@ -92,8 +195,7 @@ pub fn program<'a>(exe: &'a str, argv0: &'a str) -> &'a str {
 
 /// What a program does depends on its arguments: a shell, an interpreter, or a program with many names that can be one.
 pub fn by_arguments(exe: &str) -> bool {
-    let e = stem(base(exe));
-    SHELLS.contains(&e) || INTERPRETERS.contains(&e) || matches!(e, "busybox" | "toybox")
+    interpreter(base(exe)).is_some() || many(exe)
 }
 
 /// How an interpreter got its program.
@@ -140,6 +242,17 @@ pub fn program_of<'a>(name: &str, args: &'a [String]) -> Program<&'a str> {
     program_in(name, args.iter().map(|a| a.as_str()))
 }
 
+/// A script by the name that an interpreter has got for it.
+pub(crate) fn a_file<A: Word>(name: A, preload: bool) -> Program<A> {
+    match name.as_ref() {
+        b"-" => Program::Stdin,
+        NOT_KNOWN => Program::NotKnown,
+        f if is_stdin(f) => Program::Stdin,
+        _ if preload => Program::Preload(name),
+        _ => Program::File(name),
+    }
+}
+
 /// An argument that nobody knows, and none of those behind it
 pub const NOT_KNOWN: &[u8] = b"...";
 
@@ -148,17 +261,37 @@ pub const NOT_KNOWN: &[u8] = b"...";
 ///
 /// The value of an option is not the script, and no letter in it is an option: `python3 -X /usr/bin/lsb_release x.py` runs x.py. So the options are
 /// read as the source of each interpreter reads them. A line that it refuses runs nothing: there any answer will do.
-pub fn program_in<A: Word>(name: &str, args: impl Iterator<Item = A>) -> Program<A> {
-    match name {
-        "python" => by_letters(name, &PYTHON, args),
-        "perl" => by_letters(name, &PERL, args),
-        "ruby" => by_letters(name, &RUBY, args),
-        "php" => by_letters(name, &PHP, args),
-        "lua" => by_letters(name, &LUA, args),
-        "fish" => by_letters(name, &FISH, args),
-        "node" => node(args),
-        _ => shell(name, args),
-    }
+pub fn program_in<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
+    interpreter(name).map_or(Program::NotKnown, |by| parse(by, &mut args, &mut Seen::default()))
+}
+
+/// `by`: what interpreter() says. `seen` gets the options in front of the script.
+fn parse<A: Word>(by: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen) -> Program<A> {
+    let letters = match by {
+        "python" => &PYTHON,
+        "perl" => &PERL,
+        "ruby" => &RUBY,
+        "php" => &PHP,
+        "php-cgi" => &PHP_CGI,
+        "lua" => &LUA,
+        "luajit" => &LUAJIT,
+        "fish" => &FISH,
+        "expect" => &EXPECT,
+        "gjs" => &GJS,
+        "rc" => &RC,
+        "sash" => &SASH,
+        "node" => return node(args, seen),
+        "tclsh" | "wish" | "jimsh" => return interpreter::tcl(by, args),
+        "guile" => return interpreter::guile(args),
+        "awk" => return interpreter::awk(args, seen),
+        "R" => return interpreter::r(args),
+        // a debugger: what it does next it asks for. https://www.php.net/manual/en/book.phpdbg.php
+        "phpdbg" => return Program::Stdin,
+        LOADER => return behind_loader(args).map_or(Program::NotKnown, |p| a_file(p.0, p.1)),
+        OTHER => return interpreter::first_word(args),
+        _ => return shell(by, args, seen),
+    };
+    by_letters(by, letters, args, seen)
 }
 
 /// Options that are letters behind one dash, more than one in a word, or names behind two.
@@ -169,6 +302,8 @@ struct Options {
     code: &'static [u8],
     /// the rest of the word is their value, if there is one
     rest: &'static [u8],
+    /// the value is the script
+    file: &'static [u8],
     /// their value is code, or where code comes from, beside the script (Program::Preload)
     loads: &'static [u8],
     /// commands are read from standard input, also when there is a script
@@ -178,18 +313,20 @@ struct Options {
 }
 
 /// https://docs.python.org/3/using/cmdline.html, https://github.com/python/cpython/blob/v3.14.0/Python/getopt.c;
-/// -Q: https://docs.python.org/2.7/using/cmdline.html. (-W can name a class of a module, but not where that one is)
-const PYTHON: Options = Options { value: b"WXQ", code: b"cm", rest: b"", loads: b"X", talks: b"i", names: &[("check-hash-based-pycs", b'W')] };
+/// -Q: https://docs.python.org/2.7/using/cmdline.html; --jit: https://doc.pypy.org/en/latest/man/pypy.1.html. (-W can name a class of a module, but
+/// not where that one is)
+const PYTHON: Options = Options { value: b"WXQ", code: b"cm", rest: b"", file: b"", loads: b"X", talks: b"i", names: &[("check-hash-based-pycs", b'W'), ("jit", b'W')] };
 
 /// https://perldoc.perl.org/perlrun, https://github.com/Perl/perl5/blob/v5.40.1/perl.c (S_parse_body, Perl_moreswitches). -M and -m have the next
 /// word since 5.39.8, an older one refuses them without a rest. -d: https://perldoc.perl.org/perldebug
-const PERL: Options = Options { value: b"IMm", code: b"eE", rest: b"x", loads: b"IMm", talks: b"d", names: &[] };
+const PERL: Options = Options { value: b"IMm", code: b"eE", rest: b"x", file: b"", loads: b"IMm", talks: b"d", names: &[] };
 
 /// https://docs.ruby-lang.org/en/3.4/ruby/options_md.html, https://github.com/ruby/ruby/blob/v3_4_1/ruby.c (proc_options, proc_long_options)
 const RUBY: Options = Options {
     value: b"rICXE",
     code: b"e",
     rest: b"iFx",
+    file: b"",
     loads: b"rI",
     talks: b"",
     names: &[("enable", b'E'), ("disable", b'E'), ("encoding", b'E'), ("internal-encoding", b'E'), ("external-encoding", b'E'),
@@ -202,6 +339,7 @@ const PHP: Options = Options {
     value: b"cdtzSfF",
     code: b"rBRE",
     rest: b"",
+    file: b"fF",
     loads: b"cdz",
     talks: b"a",
     names: &[("file", b'f'), ("process-file", b'F'), ("run", b'r'), ("process-begin", b'B'), ("process-code", b'R'), ("process-end", b'E'),
@@ -209,13 +347,44 @@ const PHP: Options = Options {
              ("rc", b't'), ("rclass", b't'), ("re", b't'), ("rextension", b't'), ("rz", b't'), ("rzendextension", b't'), ("ri", b't'),
              ("rextinfo", b't'), ("repeat", b't')],
 };
+/// https://github.com/php/php-src/blob/php-8.5.0/sapi/cgi/cgi_main.c. With -b it waits for others who say what to run
+const PHP_CGI: Options = Options {
+    value: b"bcdfTz",
+    code: b"",
+    rest: b"",
+    file: b"f",
+    loads: b"cdz",
+    talks: b"b",
+    names: &[("bindpath", b'b'), ("php-ini", b'c'), ("define", b'd'), ("file", b'f'), ("timing", b'T'), ("zend-extension", b'z')],
+};
 /// Settings that name code or where it is. https://www.php.net/manual/en/ini.core.php, https://www.php.net/manual/en/opcache.configuration.php,
 /// https://www.php.net/manual/en/ffi.configuration.php
 const PHP_CODE: &[&str] = &["auto_prepend_file", "auto_append_file", "include_path", "extension", "extension_dir", "zend_extension", "opcache.preload",
                             "opcache.file_cache", "ffi.preload"];
 
 /// https://www.lua.org/manual/5.4/manual.html#7, https://www.lua.org/source/5.4/lua.c.html (collectargs, handle_script)
-const LUA: Options = Options { value: b"l", code: b"e", rest: b"", loads: b"l", talks: b"i", names: &[] };
+const LUA: Options = Options { value: b"l", code: b"e", rest: b"", file: b"", loads: b"l", talks: b"i", names: &[] };
+
+/// https://luajit.org/running.html, https://github.com/LuaJIT/LuaJIT/blob/v2.1/src/luajit.c (collectargs). -b is a program of its own, -j has a module
+const LUAJIT: Options = Options { value: b"lj", code: b"eb", rest: b"O", file: b"", loads: b"lj", talks: b"i", names: &[] };
+
+/// https://man.archlinux.org/man/expect.1.en, https://core.tcl-lang.org/expect/file?name=exp_main_sub.c (exp_parse_argv)
+const EXPECT: Options = Options { value: b"bDf", code: b"c", rest: b"", file: b"bf", loads: b"", talks: b"i", names: &[] };
+
+/// https://gitlab.gnome.org/GNOME/gjs/-/blob/1.86.0/gjs/console.cpp. -d: a debugger
+const GJS: Options = Options {
+    value: b"CI",
+    code: b"c",
+    rest: b"",
+    file: b"",
+    loads: b"I",
+    talks: b"d",
+    names: &[("command", b'c'), ("include-path", b'I'), ("coverage-prefix", b'C'), ("coverage-output", b'C')],
+};
+
+/// https://manpages.debian.org/testing/rc/rc.1.en.html, https://manpages.debian.org/testing/sash/sash.1.en.html
+const RC: Options = Options { value: b"", code: b"c", rest: b"", file: b"", loads: b"", talks: b"s", names: &[] };
+const SASH: Options = Options { value: b"pf", code: b"c", rest: b"", file: b"f", loads: b"", talks: b"", names: &[] };
 
 /// https://fishshell.com/docs/current/cmds/fish.html, https://github.com/fish-shell/fish-shell/blob/4.2.1/src/bin/fish.rs (fish_parse_opt). The
 /// beginning of a name is enough
@@ -223,6 +392,7 @@ const FISH: Options = Options {
     value: b"CpdfDo",
     code: b"c",
     rest: b"",
+    file: b"",
     loads: b"C",
     talks: b"",
     names: &[("command", b'c'), ("init-command", b'C'), ("profile", b'p'), ("profile-startup", b'p'), ("debug", b'd'), ("debug-output", b'o'),
@@ -235,27 +405,43 @@ fn is_stdin(path: &[u8]) -> bool {
 }
 
 /// A word that is longer than a path is cut (cmdline.rs): nobody knows the letters behind that.
-fn cut(word: &[u8]) -> bool {
+pub(crate) fn cut(word: &[u8]) -> bool {
     word.len() > libc::PATH_MAX as usize
 }
 
 /// Whether the value of an option brings code, of those whose value does not always.
-fn brings(name: &str, letter: u8, value: &[u8]) -> bool {
+pub(crate) fn brings(name: &str, letter: u8, value: &[u8]) -> bool {
     match (name, letter) {
         // where the compiled code of modules is
         ("python", _) => value.starts_with(b"pycache_prefix="),
         // the host's own configuration
-        ("php", b'c') => !value.starts_with(b"/") || !normalize_path(value).starts_with(b"/etc/"),
+        ("php" | "php-cgi", b'c') => !value.starts_with(b"/") || !normalize_path(value).starts_with(b"/etc/"),
         // (more than one line is as many settings)
-        ("php", b'd') => value.split(|c| matches!(c, b'\n' | b'\r')).any(|l| {
+        ("php" | "php-cgi", b'd') => value.split(|c| matches!(c, b'\n' | b'\r')).any(|l| {
             let key = l.split(|c| *c == b'=').next().unwrap_or(l).trim_ascii();
             PHP_CODE.iter().any(|k| key.eq_ignore_ascii_case(k.as_bytes()))
         }),
+        // a module of LuaJIT's own, or of that name in the directory of the process
+        ("luajit", b'j') => !matches!(value, b"on" | b"off" | b"flush"),
         _ => true,
     }
 }
 
-fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A>) -> Program<A> {
+/// `--disable=gems,rubyopt`: what is behind the name of the option, and whether it is on then. The beginning of a word is enough, and one that switches
+/// something on again counts for all that it can mean.
+fn ruby_feature(seen: &mut Seen, words: &[u8], on: bool) {
+    for w in words.split(|c| *c == b',') {
+        for (feature, letter) in [(&b"gems"[..], BY_NAME), (b"gem", BY_NAME), (b"rubyopt", BY_NAME_TOO)] {
+            if w == feature || w == b"all" {
+                seen.set(letter, !on);
+            } else if on && (feature.starts_with(w) || b"all".starts_with(w)) {
+                seen.set(letter, false);
+            }
+        }
+    }
+}
+
+fn by_letters<A: Word>(name: &str, o: &Options, args: &mut dyn Iterator<Item = A>, seen: &mut Seen) -> Program<A> {
     let (perl, ruby, php) = (name == "perl", name == "ruby", name == "php");
     // where a relative name does not start from the directory of the process: a bare one (perl -S), each (ruby -C, -S)
     let (mut asks, mut moved) = (false, false);
@@ -275,7 +461,7 @@ fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A
             break args.next();
         }
         // the letter that has a value, and whether that is in the same word: there it begins at `at`
-        let mut at = 1;
+        let (mut at, mut feature) = (1, None);
         let (letter, here) = loop {
             let Some(&c) = a.get(at) else {
                 if cut(a) {
@@ -284,6 +470,7 @@ fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A
                 continue 'words;
             };
             at += 1;
+            seen.set(c, true);
             let rest = &a[at..];
             match c {
                 // `-w-` is `-w --`
@@ -292,8 +479,17 @@ fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A
                     let end = rest.iter().position(|c| *c == b'=');
                     let n = &rest[..end.unwrap_or(rest.len())];
                     talks |= php && n == b"interactive";
+                    match n {
+                        b"no-php-ini" => seen.set(b'n', true),
+                        _ if name == "fish" && n.len() > 3 && b"no-config".starts_with(n) => seen.set(b'N', true),
+                        // `--disable-gems` is `--disable=gems`
+                        _ if n.starts_with(b"disable-") => ruby_feature(seen, &n[8..], false),
+                        _ if n.starts_with(b"enable-") => ruby_feature(seen, &n[7..], true),
+                        _ => {}
+                    }
                     let whole = o.names.iter().find(|o| o.0.as_bytes() == n);
                     let Some(n) = whole.or_else(|| o.names.iter().find(|o| name == "fish" && o.0.as_bytes().starts_with(n))) else { continue 'words };
+                    feature = [("disable", false), ("enable", true)].iter().find(|f| f.0 == n.0).map(|f| f.1);
                     at = end.map_or(a.len(), |e| at + e + 1);
                     break (n.1, end.is_some());
                 }
@@ -343,16 +539,23 @@ fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A
         }
         dashes = !here && value.as_ref().is_some_and(|v| v.as_ref() == b"--");
         preload |= o.loads.contains(&letter) && value.as_ref().is_some_and(|v| brings(name, letter, v.as_ref()));
+        talks |= o.talks.contains(&letter);
+        if let (Some(on), Some(v)) = (feature, &value) {
+            ruby_feature(seen, v.as_ref(), on);
+        }
         match letter {
-            b'f' | b'F' if php => file = value,
+            _ if o.file.contains(&letter) => file = value,
             b'S' if php => address = value,
+            // the debugger of expect, but for 0
+            b'D' if name == "expect" => talks |= value.is_some_and(|v| v.as_ref() != b"0"),
             b'C' | b'X' if ruby => moved = true,
             _ => {}
         }
+        seen.set(letter, true);
     };
     let script = match script {
         _ if talks => None,
-        s if !php => s,
+        s if !php => file.or(s),
         // a web server: its script, or what it serves, and for that stands the address
         s if address.is_some() => s.or(address),
         // code can follow a file, and it is the code that runs then: `php -f FILE -r CODE`
@@ -362,7 +565,7 @@ fn by_letters<A: Word>(name: &str, o: &Options, mut args: impl Iterator<Item = A
     };
     let Some(s) = script else { return Program::Stdin };
     match s.as_ref() {
-        b"-" if !(php || name == "fish" || name == "lua" && dashes) => Program::Stdin,
+        b"-" if !(php || name == "fish" || matches!(name, "lua" | "luajit") && dashes) => Program::Stdin,
         b"" if ruby => Program::Stdin,
         f if is_stdin(f) => Program::Stdin,
         NOT_KNOWN => Program::NotKnown,
@@ -392,13 +595,13 @@ const NODE: &[&str] = &[
 ];
 
 /// Those that load code beside the script, run others than that one, or name a file that can say so.
-const NODE_LOADS: &[&str] = &[
+pub(crate) const NODE_LOADS: &[&str] = &[
     "bench", "bench-reporter", "build-sea", "build-snapshot-config", "config-file", "env-file", "env-file-if-exists", "experimental-config-file",
     "experimental-default-config-file", "experimental-loader", "experimental-package-map", "experimental-policy", "experimental-sea-config", "import", "loader",
     "openssl-config", "require", "snapshot-blob", "test", "test-global-setup", "test-reporter", "vfs-load",
 ];
 
-fn node<A: Word>(args: impl Iterator<Item = A>) -> Program<A> {
+fn node<A: Word>(args: &mut dyn Iterator<Item = A>, seen: &mut Seen) -> Program<A> {
     let mut args = args.peekable();
     let mut preload = false;
     let script = loop {
@@ -415,6 +618,9 @@ fn node<A: Word>(args: impl Iterator<Item = A>) -> Program<A> {
         let name: Vec<u8> = a[..value.unwrap_or(a.len())].iter().map(|c| if *c == b'_' { b'-' } else { *c }).collect();
         let of = |list: &[&str]| name.strip_prefix(b"--").is_some_and(|n| list.iter().any(|o| o.as_bytes() == n));
         preload |= name == b"-r" || of(NODE_LOADS);
+        if of(&["no-global-search-paths", "global-search-paths"]) {
+            seen.set(BY_NAME, name[2] == b'n');
+        }
         match &name[..] {
             // (--run: a script of package.json)
             b"-e" | b"--eval" | b"-pe" | b"--run" => return Program::Text(if let Some(at) = value { Some(arg.behind(at + 1)) } else { args.next() }),
@@ -442,13 +648,20 @@ const BASH: &[&str] = &["debug", "debugger", "dump-po-strings", "dump-strings", 
                         "pretty-print", "protected", "rcfile", "restricted", "verbose", "version", "wordexp"];
 
 /// `-o stdin`, `--no-stdin`: an option with a name. Of yash the beginning of a name is enough.
-fn named(n: &[u8], mut on: bool, yash: bool, text: &mut bool, stdin: &mut bool) {
+fn named(n: &[u8], mut on: bool, yash: bool, text: &mut bool, stdin: &mut bool, seen: &mut Seen) {
     let n: Vec<u8> = n.iter().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
     let n = n.strip_prefix(b"no").map_or(&n[..], |n| {
         on = !on;
         n
     });
     let begins = |o: &[u8]| yash && !n.is_empty() && o.starts_with(n);
+    match n {
+        b"posix" => seen.set(BY_NAME, on),
+        b"privileged" => seen.set(b'p', on),
+        // (zsh -f)
+        b"rcs" => seen.set(b'f', !on),
+        _ => {}
+    }
     if matches!(n, b"stdin" | b"shinstdin") || begins(b"stdin") {
         *stdin = on;
     } else if begins(b"cmdline") {
@@ -465,7 +678,7 @@ fn named(n: &[u8], mut on: bool, yash: bool, text: &mut bool, stdin: &mut bool) 
 /// - ksh93: https://github.com/ksh93/ksh/blob/v1.0.10/src/cmd/ksh93/sh.1, https://github.com/ksh93/ksh/blob/v1.0.10/src/cmd/ksh93/sh/args.c
 /// - tcsh: https://man.archlinux.org/man/tcsh.1.en, https://github.com/tcsh-org/tcsh/blob/TCSH6_24_13/sh.c
 /// - yash: https://magicant.github.io/yash/doc/invoke.html, https://github.com/magicant/yash/blob/2.55/option.c
-fn shell<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
+fn shell<A: Word>(name: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen) -> Program<A> {
     let (dash, ksh, csh) = (matches!(name, "dash" | "sh" | "ash"), matches!(name, "ksh" | "mksh"), matches!(name, "csh" | "tcsh"));
     let (bash, zsh, yash) = (matches!(name, "bash" | "rbash"), name == "zsh", name == "yash");
     let (mut text, mut stdin) = (false, false);
@@ -491,9 +704,13 @@ fn shell<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
             let n = &a[if a[1] == b'-' { 2 } else { 1 }..];
             names = on && BASH.iter().any(|b| b.as_bytes() == n);
             if names {
-                if matches!(n, b"rcfile" | b"init-file") {
-                    args.next();
-                    rcfile = bash;
+                match n {
+                    b"rcfile" | b"init-file" => {
+                        args.next();
+                        rcfile = bash;
+                    }
+                    b"posix" => seen.set(BY_NAME, true),
+                    _ => {}
                 }
                 continue;
             }
@@ -503,13 +720,14 @@ fn shell<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
             if zsh && n == b"emulate" || yash && on && !n.is_empty() && [&b"rcfile"[..], b"profile"].iter().any(|o| o.starts_with(n)) {
                 args.next();
             } else {
-                named(n, on, yash, &mut text, &mut stdin);
+                named(n, on, yash, &mut text, &mut stdin, seen);
             }
             continue;
         }
         let (mut at, mut last) = (1, false);
         while let Some(&c) = a.get(at) {
             at += 1;
+            seen.set(c, on);
             match c {
                 b'c' if csh => return Program::Text(args.next()),
                 // these know no off
@@ -521,12 +739,18 @@ fn shell<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
                 b'b' => last = zsh || csh,
                 b'-' if zsh => last = true,
                 // each has a word of its own, and behind it come more letters
-                b'o' | b'O' if bash => drop(args.next()),
+                b'o' | b'O' if bash => if let Some(n) = args.next() {
+                    match n.as_ref() {
+                        b"posix" => seen.set(BY_NAME, on),
+                        b"privileged" => seen.set(b'p', on),
+                        _ => {}
+                    }
+                },
                 // the same, but for these the name can stand in the word
                 b'o' if !csh => {
                     let here = !dash && at < a.len();
                     let next = if here { None } else { args.next() };
-                    named(next.as_ref().map_or(&a[at..], |n| n.as_ref()), on, yash, &mut text, &mut stdin);
+                    named(next.as_ref().map_or(&a[at..], |n| n.as_ref()), on, yash, &mut text, &mut stdin, seen);
                     if here {
                         break;
                     }
@@ -671,6 +895,128 @@ mod tests {
         ]);
     }
 
+    /// These were tried out too: php-cgi 8.5.4, luajit 2.1, tclsh 8.6.17, expect 5.45.4, jimsh 0.83, guile 3.0, gawk 5.3.2, mawk 1.3.4, original-awk, pypy3, rc 1.7.4, sash 3.8.
+    /// Of R, wish and gjs there was only the source.
+    #[test]
+    fn the_script_of_other_interpreters() {
+        runs_as("pypy3", &["--jit off x.py => file x.py", "-X a x.py => file x.py", "/tmp => file /tmp"]);
+        runs_as("php-cgi", &[
+            "x.php => file x.php", "=> stdin", "-q x.php => file x.php", "-- x.php => file x.php", "-f x.php /usr/bin/a => file x.php", "-fx.php /usr/bin/a => file x.php",
+            "-d a=1 x.php => file x.php", "-d auto_prepend_file=/tmp/a x.php => preload x.php", "-c /usr/bin/a x.php => preload x.php", "-c /etc/php x.php => file x.php",
+            "-T 1 x.php => file x.php", "-a x.php => file x.php", "--no-php-ini x.php => file x.php", "-b 127.0.0.1:9000 => stdin", "--bindpath 9000 x.php => stdin",
+        ]);
+        runs_as("phpdbg", &["-qrr x.php => stdin"]);
+        runs_as("luajit", &[
+            "x.lua => file x.lua", "=> stdin", "- x.lua => stdin", "-- - => file -", "-joff x.lua => file x.lua", "-j off x.lua => file x.lua", "-jv x.lua => preload x.lua",
+            "-j dump=/tmp/a x.lua => preload x.lua", "-O3 x.lua => file x.lua", "-Ohotloop=5 x.lua => file x.lua", "-l string x.lua => preload x.lua", "-lstring x.lua => preload x.lua",
+            "-E x.lua => file x.lua", "-e CODE x.lua => text CODE", "-i x.lua => stdin", "-b x.lua y => text x.lua",
+        ]);
+        runs_as("tclsh8.6", &["x.tcl => file x.tcl", "=> stdin", "- x.tcl => stdin", "-x x.tcl => stdin", "-encoding utf-8 x.tcl => file x.tcl", "-encoding utf-8 => stdin"]);
+        runs_as("wish8.6", &["x.tcl => file x.tcl", "-file x.tcl => file x.tcl", "-f x.tcl => file x.tcl", "-encoding utf-8 x.tcl => file x.tcl", "-geometry 1x1 => stdin"]);
+        runs_as("expect", &[
+            "x.exp => file x.exp", "=> stdin", "- x.exp => stdin", "-- x.exp => file x.exp", "-f x.exp /usr/bin/a => file x.exp", "-fx.exp => file x.exp", "-nf x.exp => file x.exp",
+            "-b x.exp => file x.exp", "-f /usr/bin/a -f x.exp => file x.exp", "-f - => stdin", "-c CODE x.exp => text CODE", "-i x.exp => stdin", "-d x.exp => file x.exp",
+            "-D 0 x.exp => file x.exp", "-D 1 x.exp => stdin", "-nN x.exp => file x.exp",
+        ]);
+        runs_as("jimsh", &["x.tcl => file x.tcl", "=> stdin", "- => stdin", "-e CODE => text CODE", "-eCODE => file -eCODE"]);
+        runs_as("guile-3.0", &[
+            "x.scm => file x.scm", "=> stdin", "-s x.scm => file x.scm", "\\ x.scm => file x.scm", "-- x.scm => stdin", "-c CODE x.scm => text CODE", "-l /usr/bin/a x.scm => preload x.scm",
+            "-L /tmp x.scm => preload x.scm", "-C /tmp x.scm => preload x.scm", "-x .sls x.scm => file x.scm", "-e main x.scm => file x.scm", "-e main -s x.scm => file x.scm",
+            "--no-auto-compile x.scm => file x.scm", "--listen x.scm => preload x.scm", "-q => stdin",
+        ]);
+        for name in ["gawk", "mawk", "original-awk"] {
+            runs_as(name, &[
+                "{print} /usr/bin/a => text {print}", "-F : {print} a => text {print}", "-F: {print} => text {print}", "-v a=1 {print} => text {print}", "-- {print} a => text {print}",
+                "-f x.awk a => file x.awk", "-fx.awk a => file x.awk", "-F : -f x.awk a => file x.awk", "-v f=/usr/bin/a -f x.awk => file x.awk", "-f x.awk -f y.awk => preload x.awk",
+                "-f /dev/stdin a => stdin", "-f - a => stdin", "=> text -",
+            ]);
+        }
+        runs_as("gawk", &[
+            "--file=x.awk a => file x.awk", "--file x.awk a => file x.awk", "--fil x.awk a => file x.awk", "-W file=x.awk a => file x.awk", "-E x.awk -f a => file x.awk", "-Ex.awk => file x.awk",
+            "--exec=x.awk => file x.awk", "-i inplace -f x.awk a => preload x.awk", "-i inplace {print} a => text {print}", "-i /tmp/x {print} a => file /tmp/x", "-l /tmp/x.so {print} => file /tmp/x.so",
+            "-f x.awk -e CODE a => preload x.awk", "-e CODE a => text CODE", "-e CODE => text CODE", "-d -f x.awk => file x.awk", "-d/tmp/v -f x.awk => file x.awk", "-D -f x.awk => stdin",
+            "--traditional -f x.awk => file x.awk", "-Sf x.awk => file x.awk", "--dump-variables=/tmp/v -f x.awk => file x.awk", "-o/tmp/v -f x.awk => file x.awk", "-L invalid => text invalid",
+        ]);
+        runs_as("mawk", &["-W exec x.awk a => file x.awk", "-Wexec x.awk a => file x.awk", "-W i,exec x.awk a => file x.awk", "-W i -f x.awk => file x.awk"]);
+        runs_as("original-awk", &["-safe -f x.awk a => file x.awk", "--csv -f x.awk a => file x.awk"]);
+        runs_as("R", &["--no-echo --no-restore --file=x.R --args /usr/bin/a => file x.R", "-f x.R => file x.R", "-e CODE => text CODE", "=> stdin", "--no-save => stdin", "--args --file=/usr/bin/a => stdin"]);
+        runs_as("gjs", &["x.js => file x.js", "=> stdin", "-c CODE x.js => text CODE", "--command=CODE => text CODE", "-I /tmp x.js => preload x.js", "--include-path=/tmp x.js => preload x.js",
+                          "-C /usr/bin/a x.js => file x.js", "-m x.js => file x.js", "-d x.js => stdin"]);
+        runs_as("rc", &["x.rc => file x.rc", "-l x.rc => file x.rc", "-i x.rc => file x.rc", "-c CODE => text CODE", "-s x.rc => stdin"]);
+        runs_as("sash", &["x.sh => file x.sh", "-- x.sh => file x.sh", "-q x.sh => file x.sh", "-p P x.sh => file x.sh", "-f x.sh => file x.sh", "-c CODE => text CODE"]);
+        runs_as("gnuplot", &["x.gp => file x.gp", "-p x.gp => not known", "=> stdin", "- => stdin"]);
+        for name in ["posh", "lksh", "rksh93", "bsd-csh"] {
+            runs_as(name, &["x.sh => file x.sh", "-c CODE => text CODE", "=> stdin", "-e x.sh => file x.sh"]);
+        }
+    }
+
+    /// `line`: the name it was called by and the arguments. What runs, of which kind and by which interpreter, and what comes beside it.
+    fn all_of(exe: &str, line: &str, cwd: Option<&str>) -> String {
+        let r = runs(exe, line.split(' '), cwd.map(|c| c.as_bytes()));
+        format!("{} {} {}{}{}", r.kind, r.path, r.by, if r.preload { " preload" } else { "" }, r.beside.iter().map(|b| format!(" +{}", b)).collect::<String>())
+    }
+
+    #[test]
+    fn a_program_in_front_of_the_interpreter() {
+        const LD: &str = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2";
+        for (exe, line, runs) in [
+            (LD, "ld.so /usr/bin/ls -l", "script /usr/bin/ls ld.so"),
+            (LD, "ld.so ./tool", "script /srv/tool ld.so"),
+            (LD, "ld.so tool", "script .../tool ld.so"),
+            (LD, "ld.so", "file /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ld.so"),
+            (LD, "ld.so --list /usr/bin/ls", "file /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ld.so"),
+            (LD, "ld.so --preload /tmp/x.so /usr/bin/ls", "script /usr/bin/ls ld.so preload"),
+            (LD, "ld.so --library-path=/tmp /usr/bin/ls", "script /usr/bin/ls ld.so preload"),
+            (LD, "ld.so --argv0 x --inhibit-cache -- /usr/bin/ls", "script /usr/bin/ls ld.so preload"),
+            (LD, "ld.so --glibc-hwcaps-mask x --inhibit-cache /usr/bin/ls", "script /usr/bin/ls ld.so"),
+            (LD, "ld.so /usr/bin/python3 -u /tmp/x.py", "script /tmp/x.py python +/usr/bin/python3"),
+            (LD, "ld.so /usr/bin/python3 -c x", "inline /usr/bin/python3 python +/usr/bin/python3"),
+            (LD, "ld.so /usr/bin/bash -c x", "script /usr/bin/bash bash"),
+            (LD, "ld.so /lib/ld-musl-x86_64.so.1 /tmp/tool", "script /tmp/tool ld.so +/lib/ld-musl-x86_64.so.1"),
+            ("/usr/bin/busybox", "busybox sh /tmp/x.sh", "script /tmp/x.sh sh"),
+            ("/usr/bin/busybox", "/bin/busybox busybox awk -f x.awk", "script /srv/x.awk awk"),
+            ("/usr/bin/busybox", "sh -e x.sh", "script /srv/x.sh sh"),
+            ("/usr/bin/busybox", "busybox ls /tmp", "file /usr/bin/busybox "),
+            ("/usr/bin/busybox", "busybox", "file /usr/bin/busybox "),
+            ("/usr/bin/toybox", "toybox sh x.sh", "script /srv/x.sh sh"),
+            ("/usr/bin/ls", "python3 x.py", "file /usr/bin/ls "),
+            ("/usr/bin/gawk", "awk {print} /tmp/x", "file /usr/bin/gawk awk"),
+            ("/usr/bin/gawk", "gawk -D x", "stdin /usr/bin/gawk awk"),
+            ("/usr/bin/tclsh8.6", "tclsh", "stdin /usr/bin/tclsh8.6 tclsh"),
+        ] {
+            assert_eq!(all_of(exe, line, Some("/srv")), runs, "{}", line);
+        }
+        // one that starts itself for ever
+        assert!(all_of(LD, &["/lib/ld-musl-x86_64.so.1"; 40].join(" "), None).starts_with("script .../"));
+    }
+
+    #[test]
+    fn the_name_that_it_was_called_by() {
+        let of = |exe: &str, line: &str, cwd| all_of(exe, line, cwd);
+        assert_eq!(of("/usr/bin/python3.14", "/tmp/v/bin/python3 /usr/bin/a", None), "script /usr/bin/a python +/tmp/v/bin/python3");
+        assert_eq!(of("/usr/bin/python3.14", "v/bin/python3 /usr/bin/a", Some("/tmp")), "script /usr/bin/a python +/tmp/v/bin/python3");
+        assert_eq!(of("/usr/bin/php8.5", "/tmp/php /usr/bin/a", None), "script /usr/bin/a php +/tmp/php");
+        assert_eq!(of("/usr/bin/tclsh8.6", "/tmp/bin/x /usr/bin/a", None), "script /usr/bin/a tclsh +/tmp/bin/x");
+        // in the system it can be a link that no package has (/usr/bin/php), and these do not ask for it
+        for (exe, line) in [("/usr/bin/php8.5", "/usr/bin/php /usr/bin/a"), ("/usr/bin/perl", "/tmp/perl /usr/bin/a"), ("/usr/bin/bash", "/tmp/bash /usr/bin/a"), ("/usr/bin/python3.14", "python3 /usr/bin/a")] {
+            assert!(!of(exe, line, Some("/tmp")).contains('+'), "{}", line);
+        }
+        // php-cgi reads the php.ini of its directory
+        assert_eq!(of("/usr/bin/php-cgi8.5", "php-cgi /usr/bin/a", Some("/srv")), "script /usr/bin/a php-cgi +/srv");
+        assert_eq!(of("/usr/bin/php-cgi8.5", "php-cgi -n /usr/bin/a", Some("/srv")), "script /usr/bin/a php-cgi");
+    }
+
+    /// The name of a script, and the directory of the process. A link in front of ".." leads elsewhere.
+    #[test]
+    fn where_a_relative_name_is() {
+        let of = |name: &str| String::from_utf8(absolute(name.as_bytes(), Some(b"/tmp/w"))).unwrap();
+        for (name, path) in [("x", "/tmp/w/x"), ("./a//x", "/tmp/w/a/x"), ("../../usr/bin/x", "/usr/bin/x"), (".././x", "/tmp/x"), ("", "/tmp/w"), (".", "/tmp/w"), ("/a/../x", "/a/../x"),
+                             ("link/../../usr/bin/x", "/tmp/w/link/../../usr/bin/x"), ("../a/../x", "/tmp/w/../a/../x")] {
+            assert_eq!(of(name), path);
+        }
+        assert_eq!(absolute(b"x/../y", None), b"x/../y");
+    }
+
     /// And so did bash 5.3.9, dash 0.5.12, busybox 1.37.0, zsh 5.9, mksh 59c, ksh93u+m 1.0.10, fish 4.2.1, tcsh 6.24.13, yash 2.55.
     #[test]
     fn the_script_behind_the_options_of_a_shell() {
@@ -721,13 +1067,17 @@ mod tests {
         runs_as("python", &["-X ... ... => not known", "-c ... => text ..."]);
         runs_as("bash", &["-oo ... ... ... => not known"]);
         runs_as("php", &["-f x.php ... => not known"]); // `-r CODE` can come
-        let of = |exe: &str, line: &str| runs(exe, line.split(' '), Some(b"/usr/bin"));
+        let of = |exe: &str, line: &str| {
+            let r = runs(exe, line.split(' '), Some(b"/usr/bin"));
+            (r.path, r.kind, r.preload)
+        };
         assert_eq!(of("/usr/bin/perl", "perl -S debconf"), (".../debconf".into(), "script", false));
         assert_eq!(of("/usr/bin/ruby3.3", "ruby -C /tmp/x erb"), (".../erb".into(), "script", false));
         assert_eq!(of("/usr/bin/perl", "perl debconf"), ("/usr/bin/debconf".into(), "script", false));
-        assert_eq!(of("/usr/bin/python3.14", "python3 -X ... ..."), ("/usr/bin/...".into(), "script", false));
+        assert_eq!(of("/usr/bin/python3.14", "python3 -X ... ..."), ("...".into(), "script", false));
         assert_eq!(of("/usr/bin/python3.14", "python3 -i a"), ("/usr/bin/python3.14".into(), "stdin", false));
         assert_eq!(of("/usr/bin/perl", "perl -MCarp debconf"), ("/usr/bin/debconf".into(), "script", true));
+        assert_eq!(of("/usr/bin/perl (deleted)", "perl debconf"), ("/usr/bin/debconf".into(), "script", false));
     }
 
     #[test]

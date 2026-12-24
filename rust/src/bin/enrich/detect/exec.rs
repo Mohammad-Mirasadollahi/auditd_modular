@@ -22,7 +22,8 @@ use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use regex::Regex;
 use serde_json::{Map, Value};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
-use auditd_modular::program::{base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN, SHELLS};
+use auditd_modular::interpreter::{interpreter, is_interpreter, is_shell};
+use auditd_modular::program::{applet, base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN};
 use crate::argv_cache::MARK;
 use crate::json::py_int;
 use super::agent::AgentOwner;
@@ -140,16 +141,18 @@ impl Exec {
     }
 
     fn is_shell(&self) -> bool {
-        SHELLS.contains(&self.name.as_str())
+        is_shell(&self.name)
     }
 }
 
 /// What a program runs of whose arguments some were left out behind the first `n`. The script of an interpreter can be one of them: then
 /// the mark is its path, which no package has, and no argument behind it is taken for the script.
 pub(crate) fn ran_as_far(exe: &str, argv: &[String], n: usize, cwd: Option<&[u8]>, id: &str) -> Ran {
-    let (path, kind, preload) = runs(exe, argv[..n].iter().map(|a| a.as_bytes()).chain(std::iter::repeat(NOT_KNOWN)), cwd);
-    let path = if base(&path).as_bytes() == NOT_KNOWN { format!("{} >>>", MARK) } else { path };
-    Ran { path, kind, preload, ..ran(exe, argv, None, id) }
+    let mut runs = runs(exe, argv[..n].iter().map(|a| a.as_bytes()).chain(std::iter::repeat(NOT_KNOWN)), cwd);
+    if base(&runs.path).as_bytes() == NOT_KNOWN {
+        runs.path = format!("{} >>>", MARK);
+    }
+    runs.into_ran(exe, ran(exe, argv, None, id).cmd, id)
 }
 
 /// The command behind sudo, doas and env: `sudo -u x VAR=1 bash` -> [bash].
@@ -367,6 +370,13 @@ impl Execs {
         let Some(mut x) = Exec::new(ev) else { return out };
         let line = x.argv.join(" ");
         self.net.take(&x.pid, t); // another program: its connections are its own
+        let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
+        self.ran.put(x.pid, t, x.ran(cwd.as_deref(), id));
+        // `busybox sh`: the labels are for sh
+        for _ in 0..applet(&x.exe, &x.argv) {
+            x.argv.remove(0);
+            x.name = program(&x.exe, &x.argv[0]).to_string();
+        }
         // a copy of a shell or interpreter under another name
         let copy = if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) { None } else { self.identity.copy_of(&x.exe) };
         if copy == Some(LOADER) || loader_name(base(&x.exe)) {
@@ -388,8 +398,6 @@ impl Execs {
         let x = x;
         let args = x.argv.get(1..).unwrap_or(&[]);
         let name = x.name.as_str();
-        let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
-        self.ran.put(x.pid, t, x.ran(cwd.as_deref(), id));
 
         if let Some(m) = miner(&line) {
             // the search words of a grep are not a miner
@@ -456,7 +464,7 @@ impl Execs {
         let l = labels.iter().filter_map(|l| l.as_str()).find(|l| SERVER_LABELS.contains(l))?;
         let by = sc.get("SPAWNED_BY").and_then(|s| s.get("exe")).and_then(|e| e.as_str()).unwrap_or("");
         let args = x.argv.get(1..).unwrap_or(&[]);
-        let text = INTERPRETERS.contains(&x.name.as_str()) && matches!(program_of(&x.name, args), Program::Text(_) | Program::Stdin);
+        let text = is_interpreter(&x.name) && matches!(program_of(&x.name, args), Program::Text(_) | Program::Stdin);
         // the server's own start: its parent is the service manager, or a file that is the same
         let init = sc.get("SPAWNED_BY").and_then(|s| s.get("pid")).and_then(py_int) == Some(1) || x.ppid == 1;
         if (init || laurel_decode(by) == x.exe.as_bytes()) && !text && !x.is_shell() {
@@ -498,7 +506,7 @@ impl Execs {
             if self.pipe_run.get(&x.ppid, t).map_or(false, |r| (t - r.0).abs() <= PIPE_SECONDS) {
                 return Some(show("Pipe", &x.name, None, None));
             }
-        } else if (SHELLS.contains(&iname) || INTERPRETERS.contains(&iname)) && program_of(iname, iargs) == Program::Stdin {
+        } else if interpreter(iname).is_some() && program_of(iname, iargs) == Program::Stdin {
             self.pipe_run.put(x.ppid, t, x.pid);
             if let Some((_, (tool, get))) = self.pipe_get.get(&x.ppid, t) {
                 return Some(show("Pipe", tool, None, Some(get)));
@@ -516,7 +524,7 @@ impl Execs {
             Some(normalize_path(&d))
         };
         let mut cand = vec![normalize_path(x.exe.as_bytes())];
-        if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) {
+        if interpreter(&x.name).is_some() {
             if let Program::File(f) | Program::Preload(f) = program_of(&x.name, args) {
                 cand.extend(abs(f));
             }
@@ -553,7 +561,7 @@ impl Execs {
         let mut out = Vec::new();
         // `which`, `lsb_release`: an installed script is called by its own name
         let script = match program_of(&x.name, args) {
-            Program::File(f) | Program::Preload(f) if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) => installed_script(f).map(|n| (stem(n), f)),
+            Program::File(f) | Program::Preload(f) => installed_script(f).map(|n| (stem(n), f)),
             _ => None,
         };
         let (name, args) = match script {

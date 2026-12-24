@@ -12,7 +12,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use crate::process::{small, starts_now};
-use crate::program::{program_in, runs, Program, Ran, NOT_KNOWN};
+use crate::program::{program_in, runs, Program, Ran, Runs, NOT_KNOWN};
 use crate::told::hasher;
 
 /// So many bytes are kept: as many as a record shows (process::text)
@@ -42,10 +42,8 @@ pub struct Line {
 struct Long {
     /// no other line has this number
     hash: u64,
-    /// what it makes the program run: program::runs()
-    path: String,
-    kind: &'static str,
-    preload: bool,
+    /// what it makes the program run; no path when that is the program itself
+    runs: Runs,
 }
 
 impl PartialEq for Long {
@@ -117,7 +115,11 @@ impl Begin {
         let mut args = Vec::with_capacity(KEPT + 3);
         args.extend_from_slice(&self.block[..KEPT]);
         let mut a = Args::new(self);
-        let (path, kind, preload) = runs(&String::from_utf8_lossy(exe), a.and_more(), cwd);
+        let exe = String::from_utf8_lossy(exe);
+        let mut runs = runs(&exe, a.and_more(), cwd);
+        if runs.path == exe {
+            runs.path = String::new();
+        }
         while a.more() {}
         if a.end <= KEPT && !a.stop {
             // zeros behind a name that the program gave itself
@@ -128,7 +130,7 @@ impl Begin {
             // all these bytes are known, the zeros as well
             args.extend(NOT_KNOWN);
         }
-        Line { args, long: Some(Arc::new(Long { hash: a.hash.finish(), path: if kind == "script" { path } else { String::new() }, kind, preload })), cut: a.stop }
+        Line { args, long: Some(Arc::new(Long { hash: a.hash.finish(), runs })), cut: a.stop }
     }
 }
 
@@ -292,22 +294,25 @@ impl Line {
 
     /// program::ran() of the line, as far as it was read.
     pub fn ran(&self, exe: &str, cwd: Option<&[u8]>) -> Ran {
-        let (path, kind, preload) = match &self.long {
-            Some(l) => (if l.kind == "script" { l.path.clone() } else { exe.to_string() }, l.kind, l.preload),
+        let mut runs = match &self.long {
+            Some(l) => l.runs.clone(),
             // (an option can have the "..." behind the known ones as its value)
             None => runs(exe, self.args().chain(std::iter::from_fn(|| self.cut.then_some(NOT_KNOWN))), cwd),
         };
+        if runs.path.is_empty() {
+            runs.path = exe.to_string();
+        }
         let mut cmd = String::from_utf8_lossy(&self.text()).into_owned();
         if cmd.len() > 512 {
             let cut = (0..=512).rev().find(|i| cmd.is_char_boundary(*i)).unwrap_or(0);
             cmd.truncate(cut);
         }
-        Ran { exe: exe.to_string(), path, kind, preload, cmd, id: String::new() }
+        runs.into_ran(exe, cmd, "")
     }
 
     /// The bytes that it takes in the memory, about.
     pub fn weight(&self) -> usize {
-        self.args.capacity() + self.long.as_ref().map_or(0, |l| 64 + l.path.capacity())
+        self.args.capacity() + self.long.as_ref().map_or(0, |l| std::mem::size_of::<Long>() + l.runs.path.capacity() + l.runs.beside.iter().map(|b| b.capacity()).sum::<usize>())
     }
 }
 
@@ -428,12 +433,12 @@ mod tests {
             assert!(l.is_cut() && l.weight() < 2000);
             l.ran("/bin/bash", Some(b"/srv")).path
         };
-        assert_eq!([0, 500, 20_000, 30_000].map(|n| of(&[&b"bash\0"[..], &b"-e\0".repeat(n)].concat(), b"a.sh\0")), ["/srv/a.sh", "/srv/a.sh", "/srv/a.sh", "/srv/..."]);
+        assert_eq!([0, 500, 20_000, 30_000].map(|n| of(&[&b"bash\0"[..], &b"-e\0".repeat(n)].concat(), b"a.sh\0")), ["/srv/a.sh", "/srv/a.sh", "/srv/a.sh", "..."]);
         let full = [&b"bash\0"[..], &b"-e\0".repeat((FIRST + BLOCK - 8) / 3)].concat();
         assert_eq!((full.len() + 3, [&b"-o\0"[..], b"-e\0", b"/usr/bin/zgrep\0", b"ab\0"].map(|a| of(&full, a)), of(b"bash\0--rcfile\0", b"")),
-                   (FIRST + BLOCK, ["/srv/...", "/srv/...", "/us...", "/srv/ab"].map(String::from), "/srv/...".to_string()));
+                   (FIRST + BLOCK, ["...", "...", "/us...", "/srv/ab"].map(String::from), "...".to_string()));
         assert_eq!([&b"bash\0--rcfile\0/etc/ba"[..], b"bash\0-o\0", b"bash\0-e\0a.sh\0", b"bash\0-c\0i"].map(|b| Line::told(b, true).ran("/bin/bash", Some(b"/srv")).path),
-                   ["/srv/...", "/srv/...", "/srv/a.sh", "/bin/bash"]);
+                   ["...", "...", "/srv/a.sh", "/bin/bash"]);
         // a name, many empty arguments and a text far behind: the same line before and after, and another when the program wrote over it
         let (odd, name) = ([&b"idle\0"[..], &[0; 70_000], b"y"].concat(), [&b"idle -D"[..], &[0; 70_000]].concat());
         let (a, b) = (late(&odd), line(&odd, "/usr/bin/python3"));

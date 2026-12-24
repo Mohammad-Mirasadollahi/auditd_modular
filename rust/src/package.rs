@@ -96,7 +96,7 @@ impl Packages {
         }
         self.refresh();
         if self.files.is_empty() {
-            return Some(!path.contains("/../") && SYSTEM_DIRS.iter().any(|d| path.starts_with(d)));
+            return Some(!path.contains("/../") && SYSTEM_DIRS.iter().any(|d| path.starts_with(d) || d.strip_suffix('/') == Some(path)));
         }
         // "/usr/bin/x (deleted)": replaced by an upgrade while it runs
         let p = path.strip_suffix(" (deleted)").unwrap_or(path);
@@ -104,26 +104,35 @@ impl Packages {
     }
 }
 
-/// A server that does not answer is not asked (statx(2), AT_STATX_DONT_SYNC).
-fn is_directory(path: &str) -> bool {
-    let Ok(p) = std::ffi::CString::new(path) else { return false };
+/// What is at a path of a package: a directory or not, and whether others than root can change it. A server that does not answer is not asked
+/// (statx(2), AT_STATX_DONT_SYNC).
+fn look(path: &str) -> Option<(bool, bool)> {
+    let p = std::ffi::CString::new(path).ok()?;
     let mut x: libc::statx = unsafe { std::mem::zeroed() };
     let flags = libc::AT_STATX_DONT_SYNC | libc::AT_NO_AUTOMOUNT;
-    let done = unsafe { libc::statx(libc::AT_FDCWD, p.as_ptr(), flags, libc::STATX_TYPE, &mut x) } == 0;
-    done && x.stx_mode as u32 & libc::S_IFMT == libc::S_IFDIR
+    if unsafe { libc::statx(libc::AT_FDCWD, p.as_ptr(), flags, libc::STATX_TYPE | libc::STATX_MODE | libc::STATX_UID, &mut x) } != 0 {
+        return None;
+    }
+    let mode = x.stx_mode as u32;
+    Some((mode & libc::S_IFMT == libc::S_IFDIR, x.stx_uid != 0 || mode & 0o022 != 0))
 }
 
 impl Packages {
     /// The same for what a process runs. Text from the command line and standard input belong to no package; a script by a
-    /// relative name whose directory is not known neither: packages start theirs by the full path. And an option that loads other code beside a
-    /// script makes it another program.
+    /// relative name whose directory is not known neither: packages start theirs by the full path. And an interpreter of no package can do anything with a
+    /// script of one, as one of a package can with code beside it.
     pub fn ran(&mut self, r: &crate::program::Ran) -> Option<bool> {
         match r.kind {
             "inline" | "stdin" => Some(false),
-            "script" if !r.path.starts_with('/') || r.preload => Some(false),
+            "script" if !r.path.starts_with('/') || self.has(&r.exe) == Some(false) || self.loads(r) => Some(false),
             "script" => self.script(&r.path),
             _ => self.has(&r.path),
         }
+    }
+
+    /// Code that is of no package comes beside what runs: an option loads it, or it lies beside the name that the interpreter was called by.
+    pub fn loads(&mut self, r: &crate::program::Ran) -> bool {
+        r.preload || r.beside.iter().any(|p| !self.place(p))
     }
 
     /// The same as has() for a file that an interpreter was given. It can be a directory: Python runs `__main__.py` in it, and Node.js what package.json
@@ -131,10 +140,16 @@ impl Packages {
     pub fn script(&mut self, path: &str) -> Option<bool> {
         let Some(path) = self.plain_way(path) else { return Some(false) };
         let has = self.has(&path);
-        if has == Some(true) && is_directory(&path) {
+        if has == Some(true) && look(&path).is_some_and(|l| l.0) {
             return Some(["__main__.py", "package.json", "index.js"].iter().any(|f| self.has(&format!("{}/{}", path, f)) == Some(true)));
         }
         has
+    }
+
+    /// Nobody but a package or root puts anything there: a file of a package, or a directory where others cannot write. (/tmp is in the list of one, too.)
+    fn place(&mut self, path: &str) -> bool {
+        let Some(path) = self.plain_way(path) else { return false };
+        matches!(&*path, "/" | "/usr") || self.has(&path) == Some(true) && !look(&path).is_some_and(|l| l.1)
     }
 
     /// The path without "//", "/./" and the last "/". Before ".." is only a directory of a package skipped: another one can be a link, and then ".." leads
@@ -165,7 +180,7 @@ mod tests {
     fn lists() {
         let d = std::env::temp_dir().join(format!("amod-pkg-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a.list"), "/.\n/usr/bin/one\n/bin/two\n/opt/three\n").unwrap();
+        std::fs::write(d.join("a.list"), "/.\n/usr/bin/one\n/bin/two\n/opt/three\n/usr/bin/perl\n").unwrap();
         std::fs::write(d.join("a.md5sums"), "/usr/bin/four\n").unwrap();
         let mut p = Packages::at(&d);
         for (f, w) in [("/usr/bin/one", true), ("/bin/one", true), ("/usr/bin/two", true), ("/opt/three", true), ("/usr/bin/one (deleted)", true),
@@ -182,10 +197,9 @@ mod tests {
         assert!(Arc::ptr_eq(&p.files, &q.files));
         std::fs::remove_dir_all(&d).unwrap();
         let mut p = Packages::at("/nonexistent"); // no dpkg: the directory answers
+        assert_eq!((p.has("/usr/share"), p.has("/usr/bin/../../tmp/x"), p.has("/usr/local")), (Some(true), Some(false), Some(false)));
         assert_eq!((p.has("/usr/bin/one"), p.has("/usr/local/bin/one"), p.has("/tmp/one")), (Some(true), Some(false), Some(false)));
-        assert_eq!(p.has("/usr/bin/../../tmp/x"), Some(false));
     }
-
     /// `list`: the paths of a package.
     fn with(name: &str, list: &str) -> Packages {
         let d = std::env::temp_dir().join(format!("amod-pkg-{}-{}", name, std::process::id()));
@@ -210,5 +224,32 @@ mod tests {
         }
         // what is no directory of a package can be a link: /tmp/x/../usr/bin/one
         assert!(!of("python3 /usr/local/../bin/one") && !of("python3 link/../../../usr/bin/one") && !of("python3 /usr/bin/one/../one"));
+    }
+
+    #[test]
+    fn an_interpreter_that_no_package_has() {
+        let mut p = with("by", "/usr/bin/python3.14\n/usr/bin/one\n/usr/bin/bash\n/usr/lib/ld-linux-x86-64.so.2\n");
+        let mut of = |exe: &str, line: &str| p.ran(&crate::program::ran(exe, &line.split(' ').map(String::from).collect::<Vec<_>>(), None, "")).unwrap();
+        for exe in ["/usr/bin/python3.14", "/usr/bin/bash", "/usr/bin/python3.14 (deleted)"] {
+            assert!(of(exe, "x /usr/bin/one") && !of(exe, "x /tmp/one"), "{}", exe);
+        }
+        for exe in ["/tmp/python3", "/usr/local/bin/python3.14", "/tmp/bash", "/usr/bin/ruby3.3"] {
+            assert!(!of(exe, "x /usr/bin/one"), "{}", exe);
+        }
+        const LD: &str = "/usr/lib/ld-linux-x86-64.so.2";
+        assert_eq!(["/usr/bin/one", "/usr/bin/bash", "/usr/bin/bash /usr/bin/one", "/usr/bin/bash /tmp/one", "/tmp/bash /usr/bin/one", "/tmp/one", "--preload /tmp/x.so /usr/bin/one", "--list /tmp/one"].map(|a| of(LD, &format!("ld.so {}", a))),
+                   [true, true, true, false, false, false, false, true]);
+    }
+
+    #[test]
+    fn places_where_code_comes_from() {
+        let mut p = with("place", "/.\n/tmp\n/usr\n/usr/share\n/usr/bin\n/usr/bin/one\n/usr/bin/python3.14\n");
+        for (path, fine) in [("/", true), ("/usr", true), ("/usr/", true), ("/usr/share", true), ("/usr/share/", true), ("/usr/bin/../share", true), ("/usr/bin/one", true), ("/usr/bin/..", true),
+                             ("/tmp", false), ("/tmp/x", false), ("/usr/local/lib", false), ("/usr/share/../../tmp", false), ("/usr/share/x", false), ("/no/../usr/share", false), ("/../usr/share", true)] {
+            assert_eq!(p.place(path), fine, "{}", path);
+        }
+        let of = |beside: &[&str], preload| crate::program::Ran { exe: "/usr/bin/python3.14".into(), path: "/usr/bin/one".into(), kind: "script", preload, beside: beside.iter().map(|b| b.to_string()).collect(), ..Default::default() };
+        assert_eq!([of(&[], false), of(&["/usr/share"], false), of(&["/usr/share", "/tmp"], false), of(&[], true)].map(|r| (p.loads(&r), p.ran(&r))),
+                   [(false, Some(true)), (false, Some(true)), (true, Some(false)), (true, Some(false))]);
     }
 }

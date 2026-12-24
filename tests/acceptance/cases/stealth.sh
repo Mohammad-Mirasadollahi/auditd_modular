@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Tests 111-115: what is done to stay unseen (ATT&CK TA0005), DET-156 to DET-182, with a program of our own (tests/acceptance/stealth.c),
 # a script of our own (stealth.py) and renamed copies of installed programs. Sourced by tests/acceptance/run.sh (uses its helpers and
-# counters, and corr_start, corr_check of correlated.sh, dir_main of discovery.sh, coll_cat of collect.sh); not run on its own.
+# counters, and corr_start, corr_check of correlated.sh, packaged_script, dir_main of discovery.sh, coll_cat of collect.sh); not run on its own.
 # Nothing leaves the host.
 
 st_start() { # st_start <N>: sets d (a private directory with the test's program)
@@ -27,6 +27,8 @@ t111() { st_start 111 || return
   t="$d/tool"; mkdir "$d/bin" "$d/.h" "$d/p"
   gnu=$(command -v gnucat || command -v cat); own=$(basename "$gnu")
   coll_cat "$d/kworker"; cp "$gnu" "$d/$own"; "$d/kworker" /dev/null; "$d/$own" /dev/null; "$gnu" /dev/null
+  # the name of an interpreter makes no script of the file that it is given, here one of a package
+  mkdir "$d/i"; cp "$gnu" "$d/i/python3"; "$d/i/python3" "$(packaged_script)" > /dev/null
   cp "$t" "$d/p/sshd"; "$d/p/sshd"
   cp "$t" "$d/bin/ls"; PATH="$d/bin:$PATH" "$d/bin/ls" hold 1
   sys="/usr/lib/$TAG"; mkdir "$sys"; cp "$t" "$sys/helper"; "$sys/helper"; rm -rf "$sys"
@@ -40,11 +42,12 @@ t111() { st_start 111 || return
   # through an installed program, and through a renamed copy of it that no package has; the shell itself is no such way
   cp "$t" "$d/plain"; env "$d/plain" hold; cp "$t" "$d/direct"; "$d/direct"
   sleep 6
-  st_check 111 22 <<P
+  st_check 111 23 <<P
 OWN, GNU = "$own", "$gnu"
 def P1(det, f, sign, *t):
     g = [e for e in of(det, f) if sign in st(e).get("Signs", [])]; report("%s %s" % (det, sign), g, has(g, 166, sign, *t))
 P1("DET-157", "/kworker", "renamed_copy", "T1036.003")
+P1("DET-157", "/i/python3", "renamed_copy", "T1036.003")
 P1("DET-156", D + "/" + OWN, "copy", "T1036.005")
 P1("DET-156", "/p/sshd", "installed_name", "T1036.005")
 P1("DET-156", "/bin/ls", "first_in_path", "T1574.007")

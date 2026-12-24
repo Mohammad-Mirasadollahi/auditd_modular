@@ -2,9 +2,10 @@
 //! that runs is compared with the host's own file at that path.
 
 use crate::identity::in_system;
+use crate::interpreter::{interpreter, is_shell};
 use crate::package::Packages;
 use crate::process::{id_of, At, Proc};
-use crate::program::{program, INTERPRETERS, SHELLS};
+use crate::program::base;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Whose {
@@ -57,16 +58,16 @@ pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[Str
             return Whose::Foreign; // the host's own tree, with another file at this path
         }
         // a container: its packages are not known here, its directories have to do
-        return if in_system(&r.path) && r.kind != "inline" && r.kind != "stdin" && !r.preload { Whose::Packaged } else { Whose::Foreign };
+        let system = in_system(path) && in_system(&r.path) && r.beside.iter().all(|b| in_system(b));
+        return if system && r.kind != "inline" && r.kind != "stdin" && !r.preload { Whose::Packaged } else { Whose::Foreign };
     }
-    let first = p.called();
-    let name = program(path, &first);
-    if !p.live && p.line.is_none() && (SHELLS.contains(&name) || INTERPRETERS.contains(&name)) {
+    if !p.live && p.line.is_none() && interpreter(base(path)).is_some_and(|i| i != "awk") {
         return Whose::Shell; // which script is not known here; the enricher's exec event says it
     }
     match packages.ran(&r) {
         Some(false) => Whose::Foreign,
-        _ if SHELLS.contains(&name) && r.kind == "file" => Whose::Shell,
+        // (a script is a file of its own; the program that ld.so starts can be a shell)
+        _ if is_shell(r.by) && (r.kind == "file" || is_shell(base(&r.path))) => Whose::Shell,
         _ => Whose::Packaged,
     }
 }

@@ -11,7 +11,8 @@ use auditd_modular::identity::in_system;
 use auditd_modular::package::Packages;
 use auditd_modular::process::kernel_id;
 use auditd_modular::procs::path_of;
-use auditd_modular::program::{program, program_of, Program, INTERPRETERS, SHELLS};
+use auditd_modular::interpreter::{interpreter, is_shell, text_is_everywhere};
+use auditd_modular::program::{applet, base, program, program_of, Program};
 use auditd_modular::starts::{Began, Id};
 use auditd_modular::told::number;
 use auditd_modular::whose::listed;
@@ -68,22 +69,21 @@ impl Quick {
             File::Other => false,
             File::Runs(exe) => {
                 let mut args = b.line().map_or(Vec::new(), |l| l.argv());
+                args.drain(..applet(&exe, &args));
                 let name = program(&exe, args.first().map_or("", |a| a)).to_string();
                 if t.cut {
                     // the last one is not whole
                     args.pop();
                 }
-                if !SHELLS.contains(&name.as_str()) && !INTERPRETERS.contains(&name.as_str()) {
-                    return !args.is_empty();
-                }
-                match program_of(&name, args.get(1..).unwrap_or(&[])) {
+                let Some(by) = interpreter(&name) else { return !args.is_empty() };
+                match program_of(by, args.get(1..).unwrap_or(&[])) {
                     // (of php a file can be followed by the code that runs in its place)
-                    Program::File(f) => f.starts_with('/') && !(t.cut && name == "php") && self.packages.script(f) == Some(true),
+                    Program::File(f) => f.starts_with('/') && !(t.cut && by.starts_with("php")) && self.packages.script(f) == Some(true),
                     // code that perl or python was given can change the command line that others see of it: the first one has to be kept
-                    _ if !SHELLS.contains(&name.as_str()) => false,
+                    _ if !text_is_everywhere(by) => false,
                     Program::Text(_) => true,
                     Program::Preload(_) | Program::Elsewhere(_) | Program::NotKnown => false,
-                    Program::Stdin => !t.cut && !args.is_empty(),
+                    Program::Stdin => is_shell(by) && !t.cut && !args.is_empty(),
                 }
             }
         }
@@ -102,10 +102,9 @@ impl Quick {
         if self.packages.has(&exe) != Some(true) {
             return File::Other;
         }
-        // one that is called by many names (busybox) says with "" that the name decides
-        let name = program(&exe, "");
-        let many = name != program(&exe, "/another");
-        if many || SHELLS.contains(&name) || INTERPRETERS.contains(&name) { File::Runs(exe) } else { File::Known }
+        // of one that is called by many names (busybox) the name decides
+        let many = program(&exe, "") != program(&exe, "/another");
+        if many || interpreter(base(&exe)).is_some() { File::Runs(exe) } else { File::Known }
     }
 }
 

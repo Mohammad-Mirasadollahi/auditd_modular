@@ -98,6 +98,8 @@ report("DET-127 techniques", [], bool(g) and all({"T1083", "T1552.001"} <= set(e
 P
 }
 
+# packaged_script: a program that is a file of a package (`base64.py -e FILE`), where python3 runs it.
+packaged_script() { python3 -I -c 'import base64; print(base64.__file__)'; }
 # dir_main <python file> [arg...]: `python3 /var/tmp` runs /var/tmp/__main__.py, and a package has that directory in its list.
 # A file of that name that is there already is left alone; the checkers look for it, and then say nothing about this part.
 dir_main() { m=/var/tmp/__main__.py; f=$1; shift
@@ -122,10 +124,13 @@ time.sleep(1)' "$TAG-98c"
   python3 -X /usr/bin/zgrep "$o/x.py" "$TAG-98X"; perl -I /usr/bin/zgrep "$o/x.pl" "$TAG-98I"
   # a script of a package, and a module of one's own that an option loads beside it
   printf 'package List; opendir(my $d, "/proc"); readdir($d); 1;\n' > "$o/List.pm"; perl "-I$o" -MList /usr/bin/shasum "$TAG-98L" 2>/dev/null
-  # a directory in the place of the script
-  dir_main "$o/x.py" "$TAG-98Y"; rm -rf "$o"
+  py=$(readlink -f /usr/bin/python3)
+  # a directory in the place of the script; the loader in front of the interpreter
+  dir_main "$o/x.py" "$TAG-98Y"
+  "$(python3 -I -c 'import re; print(re.search(r"/\S*/ld[-.]\S*", open("/proc/self/maps").read()).group())')" "$py" "$o/x.py" "$TAG-98D"
+  rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 10 <<'P'
+  corr_check 98 11 <<'P'
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 report("DET-128 list of processes", t("-98a"), len(t("-98a")) == 1 and "DET-128" in dets(t("-98a")[0]) and "T1057" in t("-98a")[0]["EVENT"]["MITRE"])
@@ -142,6 +147,7 @@ r = t("-98L"); report("DET-129 module of an option beside a script of a package"
 import os.path
 r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
     or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
+r = t("-98D"); report("DET-129 a script behind the loader and its interpreter", r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith("/x.py"))
 P
 }
 
@@ -174,11 +180,16 @@ P
   dash -c 'while read l; do :; done < /proc/net/arp; : "$1"' x "$TAG-99shell"
   # a script behind an option whose value is a file of a package; one of a package behind a value that is no file
   python3 -X /usr/bin/zgrep "$d/survey.py" kernel "$TAG-99option"
-  python3 -W ignore "$(python3 -I -c 'import base64; print(base64.__file__)')" -e /proc/net/arp "$TAG-99packaged" >/dev/null
+  own=$(packaged_script); python3 -W ignore "$own" -e /proc/net/arp "$TAG-99packaged" >/dev/null
+  # an interpreter that is no shell and runs one-liners in scripts everywhere, with a program file of its own
+  echo 'BEGIN { while ((getline l < "/proc/net/arp") > 0) n++ }' > "$d/x.awk"; awk -f "$d/x.awk" "$TAG-99awk"
+  awk '{ n++ }' /proc/net/arp "/dev/null" "TAG=$TAG-99oneline"
+  # a program of no package that has the name of an interpreter, and a file of a package where that has its script
+  cp /usr/bin/grep "$d/python3"; "$d/python3" /usr/bin/zgrep /proc/net/arp "$TAG-99named" 2>/dev/null
   # installed tools: their exec events say it (DET-118), the watcher is silent
   ss -tln >/dev/null; ip neigh >/dev/null; lsmod >/dev/null; cat /etc/passwd /proc/net/tcp >/dev/null; id >/dev/null
   sleep 7; rm -rf "$d"
-  corr_check 99 11 <<'P'
+  corr_check 99 13 <<'P'
 g = [e for e in evs if eid(e) == 154]
 def t(x): return [e for e in g if tag + "-99" + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 def info(x, k): return [e for e in t(x) if "DET-130" in dets(e) and k in e["EVENT"]["Discovery"]["Information"]]
@@ -190,7 +201,10 @@ one("neighbours asked over netlink", "kernel", "neighbours", "T1018")
 one("a walk through the file system", "tree", "tree", "T1083")
 one("a shell that reads by itself", "shell", "neighbours", "T1018")
 one("a script behind -X and a file of a package", "option", "neighbours", "T1018")
+one("a program file of awk", "awk", "neighbours", "T1018")
+one("a program of no package called python3", "named", "neighbours", "T1018")
 r = t("packaged"); report("a script of a package behind -W ignore: nothing", r, not r)
+r = t("oneline"); report("awk with its program in the command line: nothing", r, not r)
 r = t("gone"); report("DET-130 a program called ps, gone at once", r, bool(r) and "T1049" in r[0]["EVENT"]["MITRE"])
 r = [e for e in t("files") if "DET-131" in dets(e)]
 report("DET-131 survey, once, with users read by a relative name", r, len(r) == 1 and len([e for e in g if "DET-131" in dets(e)]) == 1 and "users" in msg(r[0]) and {"T1087.001", "T1069.001"} <= set(r[0]["EVENT"]["MITRE"]))

@@ -50,8 +50,8 @@ pub(crate) fn program(p: &Proc) -> (Ran, String) {
         let own = if p.live { changed(&format!("/proc/{}/exe", p.pid)) } else { format!("{:?}", p.file) };
         match r.kind {
             "file" => format!("{} {}", exe, own),
-            "script" if !r.preload => format!("{} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path))),
-            _ => format!("{} {} {}", exe, own, r.cmd),
+            "script" if !r.preload && r.path.starts_with('/') => format!("{} {} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path)), r.beside.join(" ")),
+            _ => format!("{} {} {} {}", exe, own, r.cmd, r.beside.join(" ")),
         }
     };
     (r, what)
@@ -96,15 +96,18 @@ fn known_by(p: &Proc, r: &Ran, packages: &mut Packages) -> (String, &'static str
     if packages.ran(r) == Some(true) && same() {
         return (format!("package:{}", r.path), "package");
     }
+    let own = || content(if p.live { format!("/proc/{}/exe", p.pid) } else { inside(p, &r.exe) });
     match r.kind {
         // what is at that path now did not run
         "file" if p.at != At::Exe => (format!("path:{}", r.exe), "unknown"),
-        "file" => {
-            let f = if p.live { format!("/proc/{}/exe", p.pid) } else { inside(p, &r.exe) };
-            content(f).map_or((format!("path:{}", r.exe), "unknown"), |h| (format!("file:{}", h), "file"))
+        "file" => own().map_or((format!("path:{}", r.exe), "unknown"), |h| (format!("file:{}", h), "file")),
+        // (of one whose place is not known only the command line can be told from others)
+        "script" if r.path.starts_with('/') && !packages.loads(r) => {
+            // an interpreter of no package can do anything with a script
+            let by = if packages.has(&r.exe) == Some(false) { format!("+{}", own().unwrap_or_default()) } else { String::new() };
+            content(inside(p, &r.path)).map_or((format!("path:{}{}", r.path, by), "unknown"), |h| (format!("file:{}{}", h, by), "script"))
         }
-        "script" if !r.preload => content(inside(p, &r.path)).map_or((format!("path:{}", r.path), "unknown"), |h| (format!("file:{}", h), "script")),
-        _ => (format!("code:{}:{}", r.exe, r.cmd), "code"),
+        _ => (format!("code:{}:{}{}", r.exe, r.cmd, r.beside.iter().map(|b| format!(" {}", b)).collect::<String>()), "code"),
     }
 }
 
@@ -260,6 +263,33 @@ mod tests {
         assert!(alone.1 != other.1 && alone.0 .1 != "code");
         // without perl on this host nothing is of a package
         assert!(alone.0 == ("package:/usr/bin/perl".into(), "package") || !std::path::Path::new("/usr/bin/perl").exists(), "{:?}", alone.0);
+        // scripts that nobody can find by their names
+        let (a, b) = (of(b"perl\0-S\0a\0"), of(b"perl\0-S\0b\0"));
+        assert!(a.0 == ("code:/usr/bin/perl:perl -S a".into(), "code") && b.0 != a.0 && b.1 != a.1, "{:?} {:?}", a, b);
+    }
+
+    /// The same script run by another program with the name of its interpreter is another sender.
+    #[test]
+    fn what_runs_with_a_script() {
+        use auditd_modular::cmdline::Line;
+        let d = dir("c");
+        let (script, own) = (format!("{}/x.pl", d), format!("{}/perl", d));
+        std::fs::write(&script, "1;\n").unwrap();
+        std::fs::write(&own, "own").unwrap();
+        let me = read_process(std::process::id() as i32).unwrap();
+        let mut packages = Packages::new();
+        let mut of = |exe: &str| {
+            let line = Line::told(format!("perl\0{}\0", script).as_bytes(), false);
+            let p = Proc { exe: exe.into(), file: auditd_modular::process::id_of(exe), line: Some(line), first: None, live: false, ..me.clone() };
+            let (r, what) = program(&p);
+            (known_by(&p, &r, &mut packages), what)
+        };
+        let alone = of("/usr/bin/perl");
+        let hash = content(script.clone()).unwrap();
+        assert_eq!(of(&own).0, (format!("file:{}+{}", hash, content(own.clone()).unwrap()), "script"));
+        // (a host without perl: no package has that program)
+        assert!(alone.0 == (format!("file:{}", hash), "script") || !std::path::Path::new("/usr/bin/perl").exists(), "{:?}", alone.0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
