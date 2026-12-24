@@ -54,7 +54,7 @@ impl AgentOwner {
             return None;
         }
         let p = normalize_path(path);
-        let h = self.homes.get_or_insert_with(|| homes(&std::fs::read_to_string("/etc/passwd").unwrap_or_default()));
+        let h = self.homes.get_or_insert_with(|| homes(&auditd_modular::process::read_text("/etc/passwd").unwrap_or_default()));
         if let Some(u) = by_path(&p, h) {
             return Some(u);
         }

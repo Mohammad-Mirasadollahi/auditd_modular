@@ -115,7 +115,7 @@ const SYS_UID_MAX: u32 = 999;
 /// the first user of an image with a password. PAM writes USER_AUTH only when sshd asks it about a password; a key makes none (lab).
 /// Source: T1078.001 https://attack.mitre.org/techniques/T1078/001/. The list of names is this project's choice.
 pub(crate) fn default_account(ev: &Map<String, Value>) -> Option<Finding> {
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let passwd = auditd_modular::process::read_text("/etc/passwd").unwrap_or_default();
     default_in(ev, &passwd)
 }
 

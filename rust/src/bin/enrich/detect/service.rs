@@ -22,7 +22,7 @@ fn oneshot(text: &str) -> bool {
 fn runs_once(unit: &str) -> bool {
     let file = unit.split_once('@').map_or_else(|| unit.to_string(), |(t, _)| format!("{}@", t));
     [unit.to_string(), file].iter().any(|u| {
-        UNIT_DIRS.iter().find_map(|d| std::fs::read_to_string(format!("{}/{}.service", d, u)).ok()).map_or(false, |t| oneshot(&t))
+        UNIT_DIRS.iter().find_map(|d| auditd_modular::process::read_text(format!("{}/{}.service", d, u)).ok()).map_or(false, |t| oneshot(&t))
     })
 }
 
