@@ -85,6 +85,7 @@ enum Table {
 /// (event, what the table is, its hist trigger). A failed send returns a negative number: `n > 0`. MSG_PEEK (2) reads the same bytes
 /// twice. Without a peer in the call its fields are what the buffer held before: `name != 0`. Families: 1 unix, 16 netlink and 38 alg do not leave the host;
 /// an address of family 0 (AF_UNSPEC) counts as one of the socket's own family in udp_sendmsg(), raw_sendmsg() and rawv6_sendmsg() (lab).
+/// The probes on datagrams see what a call asks for: `n < 65536`, for the kernel refuses a longer one (lab).
 const TABLES: &[(&str, Table, &str)] = &[
     ("sent", Table::V4, "keys=common_pid,da,pp:vals=n,proto:size=16384 if n > 0 && fam == 2"),
     ("sent", Table::V6, "keys=common_pid,lo,pp:vals=n,proto:size=16384 if n > 0 && fam == 10"),
@@ -97,15 +98,15 @@ const TABLES: &[(&str, Table, &str)] = &[
     // the same again (other order: the kernel refuses an equal trigger), for what is opened while the first is cleared
     ("opened", Table::Opened4, "keys=pp,da:size=16384 if fam == 2"),
     ("opened", Table::Opened6, "keys=pp,lo:size=16384 if fam == 10"),
-    ("udp4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=8192 if name != 0 && (fam == 2 || fam == 0)"),
-    ("ping4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=2048 if name != 0 && fam == 2"),
-    ("raw4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=2048 if name != 0 && (fam == 2 || fam == 0)"),
-    ("udp6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=8192 if name != 0 && fam == 10"),
-    ("udp6", Table::Port6, "keys=common_pid,lo,dp:size=4096 if name != 0 && fam == 10"),
-    ("ping6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=2048 if name != 0 && fam == 10"),
-    ("ping6", Table::Port6, "keys=common_pid,lo,dp:size=2048 if name != 0 && fam == 10"),
-    ("raw6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=2048 if name != 0 && (fam == 10 || fam == 0)"),
-    ("raw6", Table::Port6, "keys=common_pid,lo,dp:size=2048 if name != 0 && (fam == 10 || fam == 0)"),
+    ("udp4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=8192 if n < 65536 && name != 0 && (fam == 2 || fam == 0)"),
+    ("ping4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=2048 if n < 65536 && name != 0 && fam == 2"),
+    ("raw4", Table::To4, "keys=common_pid,da,dp:vals=n,proto:size=2048 if n < 65536 && name != 0 && (fam == 2 || fam == 0)"),
+    ("udp6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=8192 if n < 65536 && name != 0 && fam == 10"),
+    ("udp6", Table::Port6, "keys=common_pid,lo,dp:size=4096 if n < 65536 && name != 0 && fam == 10"),
+    ("ping6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=2048 if n < 65536 && name != 0 && fam == 10"),
+    ("ping6", Table::Port6, "keys=common_pid,lo,dp:size=2048 if n < 65536 && name != 0 && fam == 10"),
+    ("raw6", Table::To6, "keys=common_pid,hi,lo:vals=n,proto:size=2048 if n < 65536 && name != 0 && (fam == 10 || fam == 0)"),
+    ("raw6", Table::Port6, "keys=common_pid,lo,dp:size=2048 if n < 65536 && name != 0 && (fam == 10 || fam == 0)"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -739,12 +740,16 @@ mod tests {
             let n = unsafe { libc::sendto(s.as_raw_fd(), [3u8; 70].as_ptr() as *const _, 70, 0, &addr as *const _ as *const _, 16) };
             assert_eq!(n, 70);
             assert_eq!(mine(&mut k, to), [(2, 17, Way::Out, 370, 0)]);
+            // one that the kernel refuses never left
+            assert!(s.send_to(&[6; 70_000], ("127.0.0.1", to)).is_err());
+            assert!(mine(&mut k, to).is_empty());
             s.connect(("127.0.0.1", to)).unwrap();
             s.send(&[4; 11]).unwrap();
             assert_eq!(mine(&mut k, to), [(2, 17, Way::Out, 11, 0)]);
             if let (Ok(u6), Ok(s6)) = (UdpSocket::bind("[::1]:0"), UdpSocket::bind("[::1]:0")) {
                 let to = u6.local_addr().unwrap().port();
                 s6.send_to(&[5; 40], ("::1", to)).unwrap();
+                assert!(s6.send_to(&[5; 70_000], ("::1", to)).is_err());
                 assert_eq!(mine(&mut k, to), [(10, 17, Way::Out, 40, 0)]);
             }
             // a row for each thread: the table gets more places, and nothing is counted twice
