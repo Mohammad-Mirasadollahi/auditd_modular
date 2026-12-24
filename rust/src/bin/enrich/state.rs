@@ -2,8 +2,9 @@
 //!
 //! state.json.argv begins with an array, [["1.2:3",["sh","-c","ls"],"exec"],...]: the last full save, in the form of every
 //! version. The command lines that came later follow it, one row on a line: writing them costs a few hundred bytes each, the
-//! whole file 10 MB. At a stop the whole file is written, so it is the array only, and an older version can read it. That one
-//! ignores a file with rows behind the array, which only a crash leaves.
+//! whole file 10 MB. A row with nothing but an event ID says that this command line was used again. At a stop the whole file
+//! is written, so it is the array only, and an older version can read it. That one ignores a file with rows behind the array,
+//! which only a crash leaves.
 //!
 //! With Laurel's log in RAM (tmpfs, docs/design.md "Log storage: one copy on disk") nothing here is synced but a full save: what
 //! was written outlives a crash of this program in the page cache, and after a crash of the host the log that the position
@@ -14,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, ErrorKind, Result, Write};
 use std::os::unix::fs::FileExt;
 use serde_json::Value;
-use crate::argv_cache::ArgvCache;
+use crate::argv_cache::{row_count, ArgvCache};
 use crate::output::write_with;
 
 /// Bytes of state.json while the log is in RAM: two numbers of 20 digits fit, and a new position takes the place of the old one.
@@ -129,9 +130,10 @@ impl State {
         if !ram {
             w.get_ref().sync_data()?;
         }
-        cache.appended(&new);
+        cache.appended(new.iter().map(|(k, _)| k));
         let (rows, bytes) = self.after.unwrap_or_default();
-        self.after = Some((rows + new.len(), bytes + n));
+        let all = new.iter().filter(|(_, all)| *all).count();
+        self.after = Some((rows + row_count(all, new.len() - all), bytes + n));
         Ok(())
     }
 }
@@ -301,6 +303,41 @@ mod tests {
             assert!(c.d.contains_key("s0") && (i % 8 > 0 || c.contains("daemon")));
             st.save(&mut c, (1, i), false, false);
             assert!(d.start(1000).2.contains("daemon"), "after {} more long ones", i + 1);
+        }
+    }
+
+    #[test]
+    fn what_is_used_all_the_time_costs_a_mark() {
+        let d = Dir::new("marks");
+        let (mut st, _, mut c) = d.start(10_000);
+        let text = |n: usize| vec![format!("{}{}", n, "x".repeat(900))];
+        let key = |n: usize| format!("1798000000.123:{}", n);
+        // these take two thirds of the room
+        (0..550).for_each(|n| c.put(&key(n), text(n), "exec"));
+        st.save(&mut c, (1, 0), false, false);
+        let (first, rows) = (d.text().len(), 60);
+        for n in 0..rows {
+            assert!((0..550).all(|n| c.contains(&key(n))));
+            c.put(&key(1000 + n), text(n), "exec");
+            st.save(&mut c, (1, n as u64), false, false);
+            let mut k = d.start(10_000).2;
+            assert!((0..550).all(|n| k.contains(&key(n))) && k.contains(&key(1000 + n)), "after {} more", n + 1);
+        }
+        let added = d.text().len() - first;
+        assert!(added > rows * 950 && added < rows * (1000 + 550 * 25), "{} bytes", added);
+        // so far back that a restart may have dropped it before it comes to the mark: all of it
+        for (others, rows) in [(60, 1), (92, 2)] {
+            let d = Dir::new("far");
+            let (mut st, _, mut c) = d.start(100);
+            put(&mut c, "old");
+            st.save(&mut c, (1, 0), false, false);
+            (0..others).for_each(|n| put(&mut c, &key(n)));
+            st.save(&mut c, (1, 1), false, false);
+            assert!(c.contains("old"));
+            put(&mut c, "new");
+            st.save(&mut c, (1, 2), false, false);
+            assert_eq!((d.text().matches("[\"old\",[").count(), d.text().matches("\n[\"old\"]").count()), (rows, 2 - rows));
+            assert_eq!(all(&d.start(100).2), all(&c));
         }
     }
 

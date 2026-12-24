@@ -200,23 +200,41 @@ impl ArgvCache {
         w.write_all(b"]")
     }
 
-    /// The entries that a file of dump_to() and later rows lacks: those put since the last save, and those used since then
-    /// whose row is so far back that a restart, which keeps the newest rows, may leave it out. It does so to a big entry when the
-    /// rows behind take half of the room: a quarter is the limit here, for as much may come before the entry is used again.
-    pub(crate) fn unsaved(&self) -> Vec<std::rc::Rc<str>> {
-        let lacks = |e: &Entry| e.row == 0.0 || self.rows - e.row >= 0.25;
-        self.order.range(self.saved + 1..).map(|(_, k)| k).filter(|k| lacks(&self.d[&***k])).cloned().collect()
+    /// The entries that a file of dump_to() and later rows lacks, and whether it lacks all of the entry: those put since the last
+    /// save, and those used since then that are so far back that a restart, which keeps the newest, may leave them out. It does so
+    /// to a big entry when what is behind takes half of the room: a quarter is the limit here, for as much may come before the
+    /// entry is used again. The file has their command lines, so a mark is enough ([event id]: it was used again), as long as a
+    /// restart still knows the entry where the mark is. Rows instead of marks were 366 MB an hour for 300 processes with 30 kB
+    /// each (lab).
+    pub(crate) fn unsaved(&self) -> Vec<(std::rc::Rc<str>, bool)> {
+        let mut rows = self.rows;
+        let mut out = Vec::new();
+        for (_, k) in self.order.range(self.saved + 1..) {
+            let e = &self.d[&**k];
+            let behind = rows - e.row;
+            let all = e.row == 0.0 || behind >= if self.is_big(esize(e)) { 0.4 } else { 0.9 };
+            if all || behind >= 0.25 {
+                rows += self.part(e);
+                out.push((k.clone(), all));
+            }
+        }
+        out
     }
 
     /// Writes one row for each of these entries, each on a line of its own. The newline comes first: when a crash cut the last
     /// row of the file short, the next one does not become part of it. Returns the bytes written.
-    pub(crate) fn append_to<W: Write>(&self, keys: &[std::rc::Rc<str>], w: &mut W) -> std::io::Result<u64> {
+    pub(crate) fn append_to<W: Write>(&self, keys: &[(std::rc::Rc<str>, bool)], w: &mut W) -> std::io::Result<u64> {
         let mut row = Vec::new();
         let mut n = 0;
-        for k in keys {
+        for (k, all) in keys {
             row.clear();
             row.push(b'\n');
-            if self.row(k, &mut row) {
+            if !all {
+                row.push(b'[');
+                js_str(&mut row, k);
+                row.push(b']');
+            }
+            if !all || self.row(k, &mut row) {
                 w.write_all(&row)?;
                 n += row.len() as u64;
             }
@@ -224,17 +242,22 @@ impl ArgvCache {
         Ok(n)
     }
 
-    /// The saved file has one more row: this entry's.
+    /// How much of the room an entry takes.
+    fn part(&self, e: &Entry) -> f64 {
+        esize(e) as f64 / self.max_bytes as f64 + 1.0 / self.limit as f64
+    }
+
+    /// The saved file has one more row: this entry's. A mark counts as much, for at a restart the entry goes behind the others with it.
     fn add_row(&mut self, k: &str) {
-        if let Some(e) = self.d.get_mut(k) {
-            self.rows += esize(e) as f64 / self.max_bytes as f64 + 1.0 / self.limit as f64;
-            e.row = self.rows;
+        if let Some(n) = self.d.get(k).map(|e| self.part(e)) {
+            self.rows += n;
+            self.d.get_mut(k).unwrap().row = self.rows;
         }
     }
 
     /// These entries were appended to the saved file.
-    pub(crate) fn appended(&mut self, keys: &[std::rc::Rc<str>]) {
-        keys.iter().for_each(|k| self.add_row(k));
+    pub(crate) fn appended<'a>(&mut self, keys: impl IntoIterator<Item = &'a std::rc::Rc<str>>) {
+        keys.into_iter().for_each(|k| self.add_row(k));
         (self.saved, self.changes) = (self.seq, 0);
     }
 
@@ -295,26 +318,25 @@ impl ArgvCache {
     }
 
     /// Reads a saved file one row at a time: the text and the JSON tree of the whole file (10 MB) left 41 MB of free heap in
-    /// the process. Returns the rows and the bytes behind the array of dump_to(); None: the array is damaged, and nothing of
-    /// the file is used.
+    /// the process. Returns the rows (row_count) and the bytes behind the array of dump_to(); None: the array is damaged, and
+    /// nothing of the file is used.
     pub(crate) fn read_from<R: BufRead>(&mut self, r: &mut R) -> Option<(usize, u64)> {
         if !matches!(self.read_array(r), Ok(true)) {
             *self = ArgvCache::new(self.limit, self.max_bytes);
             return None;
         }
-        let (mut rows, mut bytes) = (0, 0);
+        let (mut rows, mut marks, mut bytes) = (0, 0, 0);
         let mut row = Vec::new();
         while r.read_until(b'\n', &mut row).is_ok_and(|n| n > 0) {
             // a row that a crash cut short is no JSON: this one alone is left out
             if let Ok(v) = serde_json::from_slice::<Value>(&row) {
-                self.load_saved(&v);
-                rows += 1;
+                *(if self.load_saved(&v) { &mut rows } else { &mut marks }) += 1;
             }
             bytes += row.len() as u64;
             row.clear();
         }
         (self.saved, self.changes) = (self.seq, 0);
-        Some((rows, bytes))
+        Some((row_count(rows, marks), bytes))
     }
 
     fn read_array<R: BufRead>(&mut self, r: &mut R) -> std::io::Result<bool> {
@@ -327,7 +349,7 @@ impl ArgvCache {
         loop {
             let end = element(r, &mut row)?;
             match serde_json::from_slice::<Value>(&row) {
-                Ok(v) if end.is_some() => self.load_saved(&v),
+                Ok(v) if end.is_some() => { self.load_saved(&v); }
                 Err(_) if first && end == Some(b']') && row.iter().all(blank) => {} // an empty array
                 _ => return Ok(false),
             }
@@ -341,13 +363,23 @@ impl ArgvCache {
         }
     }
 
-    /// A row of the saved file, the next one.
-    fn load_saved(&mut self, r: &Value) {
+    /// A row of the saved file, the next one; false: a mark.
+    fn load_saved(&mut self, r: &Value) -> bool {
+        let mark = r.as_array().is_some_and(|a| a.len() == 1);
         self.load_row(r);
         if let Some(k) = r.get(0).and_then(|k| k.as_str()) {
+            if mark {
+                self.touch(k);
+            }
             self.add_row(k);
         }
+        !mark
     }
+}
+
+/// Rows of the saved file, as its limit counts them: a restart reads a mark in a tenth of the time of a row.
+pub(crate) fn row_count(rows: usize, marks: usize) -> usize {
+    rows + marks / 10
 }
 
 /// The bytes of the next element of a JSON array, up to the "," or "]" behind it, which is taken out of `r` and returned.
