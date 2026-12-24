@@ -39,11 +39,15 @@ const OVERHEAD: usize = 250;
 /// program starts with thousands of one-letter arguments would push every other command line out of the cache.
 const LONG: usize = 100;
 
+fn list_size(a: &[String]) -> usize {
+    // characters, not bytes, as the Python version counted them (same eviction order)
+    a.iter().map(|s| s.chars().count()).sum::<usize>() + 65 * a.len()
+}
+
 fn esize(e: &Entry) -> usize {
     match (&e.frag, &e.argv) {
         (Some(f), _) => f.len() + OVERHEAD,
-        // characters, not bytes, as the Python version counted them (same eviction order)
-        (None, Some(a)) => a.iter().map(|s| s.chars().count()).sum::<usize>() + 65 * a.len() + OVERHEAD,
+        (None, Some(a)) => list_size(a) + OVERHEAD,
         (None, None) => OVERHEAD,
     }
 }
@@ -102,13 +106,18 @@ impl ArgvCache {
     }
 
     pub(crate) fn put(&mut self, k: &str, argv: Vec<String>, source: &str) {
+        let frag = (argv.len() > LONG).then(|| build_fragment(&argv, source));
+        self.insert(k, argv, source, frag);
+    }
+
+    /// `frag` is kept in place of the list.
+    fn insert(&mut self, k: &str, argv: Vec<String>, source: &str, frag: Option<Vec<u8>>) {
         if let Some(old) = self.d.remove(k) {
             self.bytes -= esize(&old);
             self.order.remove(&old.seq);
         }
         self.seq += 1;
-        let frag = (argv.len() > LONG).then(|| std::rc::Rc::new(build_fragment(&argv, source)));
-        let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag, seq: self.seq, row: 0 };
+        let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag: frag.map(std::rc::Rc::new), seq: self.seq, row: 0 };
         self.bytes += esize(&e);
         let key: std::rc::Rc<str> = k.into();
         self.order.insert(self.seq, key.clone());
@@ -257,7 +266,11 @@ impl ArgvCache {
         if let (Some(k), Some(argv), Some(src)) = (r.get(0).and_then(|v| v.as_str()), r.get(1).and_then(|v| v.as_array()),
                                                   r.get(2).and_then(|v| v.as_str())) {
             if argv.iter().all(|a| a.is_string()) {
-                self.put(k, argv.iter().map(|a| a.as_str().unwrap().to_string()).collect(), src);
+                let argv: Vec<String> = argv.iter().map(|a| a.as_str().unwrap().to_string()).collect();
+                // The smaller of the two forms: then all that was in the cache at the stop fits again, whatever form it had. As
+                // lists, 10 645 of 17 189 command lines of a compiler did.
+                let frag = Some(build_fragment(&argv, src)).filter(|f| f.len() < list_size(&argv));
+                self.insert(k, argv, src, frag);
             }
         }
     }
@@ -442,6 +455,27 @@ mod tests {
         d.load(&serde_json::from_str(r#"[1, ["a"], ["b", [1], "exec"], ["c", ["x"], 5], null, ["d", ["x"], "exec"]]"#).unwrap());
         assert!(d.fields("b").is_none() && d.fields("c").is_none() && d.fields("d").is_some());
         d.load(&Value::Null);
+    }
+
+    /// What is in a full cache at the stop is there after the start: entries that events referred to and others, with short
+    /// arguments (smaller as the fragment) and long ones (smaller as a list).
+    #[test]
+    fn a_restart_keeps_every_command_line() {
+        for (n, len) in [(1, 1), (3, 1000), (50, 25), (90, 20)] {
+            for used in [[true, true], [false, false], [true, false]] {
+                let mut c = ArgvCache::new(20_000, 1 << 20);
+                for i in 0..5000 {
+                    c.put(&i.to_string(), vec!["x".repeat(len); n], "exec");
+                    if used[i % 2] {
+                        c.fragment(&i.to_string());
+                    }
+                }
+                let (mut b, mut d) = (Vec::new(), ArgvCache::new(20_000, 1 << 20));
+                c.dump_to(20_000, &mut b).unwrap();
+                d.read_from(&mut &b[..]).unwrap();
+                assert!(d.d.len() == c.d.len() && d.bytes <= c.bytes, "{} x {} {:?}: {} of {}", n, len, used, d.d.len(), c.d.len());
+            }
+        }
     }
 
     /// A saved file read row by row gives what one JSON tree of it gave: the same entries in the same order, or nothing.
