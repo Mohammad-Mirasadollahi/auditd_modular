@@ -23,7 +23,7 @@ for ln in open(f, encoding="utf-8", errors="replace"):
     except ValueError: pass
 def dets(e): return e["EVENT"].get("DET", [])
 def eid(e): return e["EVENT"]["EventID"]
-def argv(e): return " ".join((e.get("EXECVE") or {}).get("ARGV", []))
+def argv(e): return " ".join(a if isinstance(a, str) else "..." for a in (e.get("EXECVE") or {}).get("ARGV", []))  # Laurel puts an object where it cut a long line
 def msg(e):
     m = (e.get("USER") or {}).get("msg") or ""
     return m.get("text", "") if isinstance(m, dict) else m
