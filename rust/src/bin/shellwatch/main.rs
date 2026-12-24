@@ -51,7 +51,7 @@ use std::time::{Duration, Instant, SystemTime};
 use auditd_modular::{audit_text, install_signals, stop_signal};
 use auditd_modular::cmdline::Begin;
 use auditd_modular::process::read_text;
-use auditd_modular::program::{program_in, Program};
+use auditd_modular::program::Program;
 use auditd_modular::tracefs::{read_ready, Tracefs};
 use crate::output::{emit, PRINT};
 use crate::history::{Facts, History, Who, FUNCTIONS, NEEDED, ORDER};
@@ -373,9 +373,9 @@ impl Facts for System {
     fn who(&mut self, pid: u32) -> Option<Who> {
         let (user, text) = self.describe(pid)?;
         // twice, for a line can be some megabytes long
-        let args = || Some(Begin::read(pid as i32)?.args().skip(1).filter(|a| !a.is_empty()));
-        let asked = args()?.any(|a| a.starts_with(b"-") && !a.starts_with(b"--") && a.contains(&b'i'));
-        let stdin = program_in("bash", args()?) == Program::Stdin;
+        let line = || Begin::read(pid as i32);
+        let asked = line()?.args().skip(1).any(|a| a.starts_with(b"-") && !a.starts_with(b"--") && a.contains(&b'i'));
+        let stdin = line()?.program("bash") == Program::Stdin;
         let home = files::accounts(&read_text("/etc/passwd").unwrap_or_default(), false).into_iter().find(|h| h.0 == user).map_or(String::new(), |h| h.1);
         Some(Who { pid, text, file: format!("{}/.bash_history", home), script: !asked && !stdin,
                    lines: user_matches(&user, &self.users) })

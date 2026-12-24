@@ -77,10 +77,12 @@ impl Quick {
                     return !args.is_empty();
                 }
                 match program_of(&name, args.get(1..).unwrap_or(&[])) {
-                    Program::File(f) => f.starts_with('/') && self.packages.has(f) == Some(true),
+                    // (of php a file can be followed by the code that runs in its place)
+                    Program::File(f) => f.starts_with('/') && !(t.cut && name == "php") && self.packages.has(f) == Some(true),
                     // code that perl or python was given can change the command line that others see of it: the first one has to be kept
                     _ if !SHELLS.contains(&name.as_str()) => false,
-                    Program::Text => true,
+                    Program::Text(_) => true,
+                    Program::Preload(_) | Program::Elsewhere(_) | Program::NotKnown => false,
                     Program::Stdin => !t.cut && !args.is_empty(),
                 }
             }
@@ -168,7 +170,7 @@ mod tests {
         let mut n = [0; 2];
         for f in std::fs::read_dir("/usr/bin").into_iter().flatten().flatten().filter_map(|e| e.path().into_os_string().into_string().ok()) {
             let Some(exe) = std::fs::canonicalize(&f).ok().and_then(|c| c.into_os_string().into_string().ok()) else { continue };
-            for args in ["", "-c\0/tmp/x\0", "/tmp/x\0", "x\0", "-\0", "-e\0x\0", "-u\0/usr/bin/env\0", "/usr/bin/env\0", "--\0/tmp/x\0", "\0", "-m\0x\0", "-s\0/tmp/x\0", "/dev/stdin\0"] {
+            for args in ["", "-c\0/tmp/x\0", "/tmp/x\0", "x\0", "-\0", "-e\0x\0", "-u\0/usr/bin/env\0", "-I\0/usr/bin/env\0", "-I\0/tmp\0/usr/bin/env\0", "-r\0/tmp/x\0/usr/bin/env\0", "-W\0x\0/usr/bin/env\0", "/usr/bin/env\0", "--\0/tmp/x\0", "\0", "-m\0x\0", "-s\0/tmp/x\0", "/dev/stdin\0"] {
                 let b = began(&f, &f, &format!("{}\0{}", f, args), false);
                 let p = Proc { live: true, exe: exe.clone().into_bytes(), file: auditd_modular::process::id_of(&exe), line: b.line(), cwd: Some(b"/tmp".to_vec()), ..nobody(std::process::id() as i32) };
                 let r = p.ran(&exe);

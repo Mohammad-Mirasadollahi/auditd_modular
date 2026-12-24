@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use auditd_modular::cmdline::Begin;
 use auditd_modular::package::Packages;
 use auditd_modular::process::{lines, small};
-use auditd_modular::program::{program_in, Program};
+use auditd_modular::program::Program;
 use crate::hostwatch::who;
 
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash", "busybox"];
@@ -237,9 +237,9 @@ fn holders(ends: &[(i32, End)], pids: &[i32]) -> Vec<(usize, i32)> {
     out
 }
 
-/// A shell that reads commands: from a terminal, a pipe or a socket, not a script or the text of -c.
+/// A shell that reads commands: from a terminal, a pipe or a socket, not a script or the text of -c. Also one of which that is not known.
 fn reads_commands(pid: i32, name: &str) -> bool {
-    Begin::read(pid).map_or(true, |b| program_in(name, b.args().skip(1)) == Program::Stdin)
+    Begin::read(pid).map_or(true, |b| matches!(b.program(name), Program::Stdin | Program::NotKnown))
 }
 
 impl Shells {

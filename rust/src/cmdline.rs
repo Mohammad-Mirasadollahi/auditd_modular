@@ -12,7 +12,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use crate::process::{small, starts_now};
-use crate::program::{runs, Ran};
+use crate::program::{program_in, runs, Program, Ran, NOT_KNOWN};
 use crate::told::hasher;
 
 /// So many bytes are kept: as many as a record shows (process::text)
@@ -45,6 +45,7 @@ struct Long {
     /// what it makes the program run: program::runs()
     path: String,
     kind: &'static str,
+    preload: bool,
 }
 
 impl PartialEq for Long {
@@ -101,6 +102,13 @@ impl Begin {
         Args::new(self)
     }
 
+    /// What the interpreter `name` runs: program::program_in() of the arguments.
+    pub fn program(self, name: &str) -> Program<Vec<u8>> {
+        let mut a = Args::new(self);
+        a.next();
+        program_in(name, a.and_more())
+    }
+
     /// `exe` and `cwd`: the program file of the process and its directory.
     pub fn line(self, exe: &[u8], cwd: Option<&[u8]>) -> Line {
         if self.rest.is_none() && end(&self.block) <= KEPT {
@@ -109,7 +117,7 @@ impl Begin {
         let mut args = Vec::with_capacity(KEPT + 3);
         args.extend_from_slice(&self.block[..KEPT]);
         let mut a = Args::new(self);
-        let (path, kind) = runs(&String::from_utf8_lossy(exe), &mut a, cwd);
+        let (path, kind, preload) = runs(&String::from_utf8_lossy(exe), a.and_more(), cwd);
         while a.more() {}
         if a.end <= KEPT && !a.stop {
             // zeros behind a name that the program gave itself
@@ -118,9 +126,9 @@ impl Begin {
         }
         if a.stop {
             // all these bytes are known, the zeros as well
-            args.extend(b"...");
+            args.extend(NOT_KNOWN);
         }
-        Line { args, long: Some(Arc::new(Long { hash: a.hash.finish(), path: if kind == "script" { path } else { String::new() }, kind })), cut: a.stop }
+        Line { args, long: Some(Arc::new(Long { hash: a.hash.finish(), path: if kind == "script" { path } else { String::new() }, kind, preload })), cut: a.stop }
     }
 }
 
@@ -136,16 +144,20 @@ struct Args {
     end: usize,
     hash: DefaultHasher,
     spend: fn(usize) -> bool,
-    /// there is more, but not in this second: "..." says so behind the arguments, twice, for an option can take the first one as its value
+    /// there is more, but not in this second
     stop: bool,
-    said: usize,
 }
 
 impl Args {
     fn new(b: Begin) -> Args {
-        let mut a = Args { rest: b.rest, block: b.block, at: 0, empty: 0, read: 0, end: 0, hash: hasher(), spend: b.spend, stop: false, said: 0 };
+        let mut a = Args { rest: b.rest, block: b.block, at: 0, empty: 0, read: 0, end: 0, hash: hasher(), spend: b.spend, stop: false };
         a.heard();
         a
+    }
+
+    /// Behind the arguments NOT_KNOWN without an end, when there are others that were not read.
+    fn and_more(&mut self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        std::iter::from_fn(|| self.next().or_else(|| self.stop.then(|| NOT_KNOWN.to_vec())))
     }
 
     fn heard(&mut self) {
@@ -185,8 +197,7 @@ impl Iterator for Args {
         let mut empty = 0;
         loop {
             if self.at >= self.block.len() && !self.more() {
-                self.said += 1;
-                return (self.stop && self.said < 3).then(|| b"...".to_vec());
+                return None;
             }
             let rest = &self.block[self.at..];
             let n = rest.iter().position(|b| *b != 0);
@@ -211,7 +222,7 @@ impl Iterator for Args {
                 continue;
             }
             if n.is_none() && self.stop && out.len() <= PATH {
-                out.extend(b"..."); // the beginning of a name is no other file's name
+                out.extend(NOT_KNOWN); // the beginning of a name is no other file's name
             }
             return Some(out);
         }
@@ -227,7 +238,7 @@ impl Line {
         args.extend_from_slice(known);
         if cut {
             args.extend(raw.last().filter(|b| **b == 0));
-            args.extend(b"...");
+            args.extend(NOT_KNOWN);
         }
         Line { args, long: None, cut }
     }
@@ -281,17 +292,17 @@ impl Line {
 
     /// program::ran() of the line, as far as it was read.
     pub fn ran(&self, exe: &str, cwd: Option<&[u8]>) -> Ran {
-        let (path, kind) = match &self.long {
-            Some(l) => (if l.kind == "script" { l.path.clone() } else { exe.to_string() }, l.kind),
-            // once more "...", for an option can have the first one as its value
-            None => runs(exe, self.args().chain(self.cut.then_some(&b"..."[..])), cwd),
+        let (path, kind, preload) = match &self.long {
+            Some(l) => (if l.kind == "script" { l.path.clone() } else { exe.to_string() }, l.kind, l.preload),
+            // (an option can have the "..." behind the known ones as its value)
+            None => runs(exe, self.args().chain(std::iter::from_fn(|| self.cut.then_some(NOT_KNOWN))), cwd),
         };
         let mut cmd = String::from_utf8_lossy(&self.text()).into_owned();
         if cmd.len() > 512 {
             let cut = (0..=512).rev().find(|i| cmd.is_char_boundary(*i)).unwrap_or(0);
             cmd.truncate(cut);
         }
-        Ran { exe: exe.to_string(), path, kind, cmd, id: String::new() }
+        Ran { exe: exe.to_string(), path, kind, preload, cmd, id: String::new() }
     }
 
     /// The bytes that it takes in the memory, about.
@@ -409,7 +420,7 @@ mod tests {
         assert!(!line(b"x\0...", "/x").is_cut() && !line(b"...", "/x").looks_like(&line(b"[kworker/0:1]", "/x")));
         // one that does not end, of which no more than the first block is asked for
         let mut args = begin_with(&vec![b'y'; 1 << 20], |_| false).args();
-        assert_eq!((args.next().map(|a| a.len()), args.map(|a| a == b"...").collect::<Vec<_>>()), (Some(PATH + 1), vec![true, true]));
+        assert_eq!((args.next().map(|a| a.len()), args.map(|a| a == b"...").collect::<Vec<_>>()), (Some(PATH + 1), vec![]));
         // the script, when it is in what was read; else no other argument is taken for it
         let of = |front: &[u8], more: &[u8]| {
             let raw = [front, more, &[b'x'; 100_000]].concat();

@@ -130,6 +130,10 @@ impl Programs {
         if !matches!(r.kind, "file" | "script") || !["/", ".../"].iter().any(|s| r.path.starts_with(s)) {
             return None;
         }
+        // of a package, and only what an option loads beside it is not
+        if r.preload && self.packages.has(&r.path) == Some(true) {
+            return None;
+        }
         self.installed.refresh(&mut self.packages);
         let path = r.path.trim_end_matches(" (deleted)").to_string();
         // these three dots are no directory

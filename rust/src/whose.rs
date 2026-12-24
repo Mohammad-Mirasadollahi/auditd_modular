@@ -57,7 +57,7 @@ pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[Str
             return Whose::Foreign; // the host's own tree, with another file at this path
         }
         // a container: its packages are not known here, its directories have to do
-        return if in_system(&r.path) && r.kind != "inline" && r.kind != "stdin" { Whose::Packaged } else { Whose::Foreign };
+        return if in_system(&r.path) && r.kind != "inline" && r.kind != "stdin" && !r.preload { Whose::Packaged } else { Whose::Foreign };
     }
     let first = p.called();
     let name = program(path, &first);

@@ -22,7 +22,7 @@ use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use regex::Regex;
 use serde_json::{Map, Value};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
-use auditd_modular::program::{base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, SHELLS};
+use auditd_modular::program::{base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN, SHELLS};
 use crate::argv_cache::MARK;
 use crate::json::py_int;
 use super::agent::AgentOwner;
@@ -147,10 +147,9 @@ impl Exec {
 /// What a program runs of whose arguments some were left out behind the first `n`. The script of an interpreter can be one of them: then
 /// the mark is its path, which no package has, and no argument behind it is taken for the script.
 pub(crate) fn ran_as_far(exe: &str, argv: &[String], n: usize, cwd: Option<&[u8]>, id: &str) -> Ran {
-    let mark = format!("{} >>>", MARK);
-    // twice, for an option can take the first one as its value
-    let (path, kind) = runs(exe, argv[..n].iter().chain([&mark, &mark]), cwd);
-    Ran { path: if path.ends_with(&mark) { mark } else { path }, kind, ..ran(exe, argv, None, id) }
+    let (path, kind, preload) = runs(exe, argv[..n].iter().map(|a| a.as_bytes()).chain(std::iter::repeat(NOT_KNOWN)), cwd);
+    let path = if base(&path).as_bytes() == NOT_KNOWN { format!("{} >>>", MARK) } else { path };
+    Ran { path, kind, preload, ..ran(exe, argv, None, id) }
 }
 
 /// The command behind sudo, doas and env: `sudo -u x VAR=1 bash` -> [bash].
@@ -457,7 +456,7 @@ impl Execs {
         let l = labels.iter().filter_map(|l| l.as_str()).find(|l| SERVER_LABELS.contains(l))?;
         let by = sc.get("SPAWNED_BY").and_then(|s| s.get("exe")).and_then(|e| e.as_str()).unwrap_or("");
         let args = x.argv.get(1..).unwrap_or(&[]);
-        let text = INTERPRETERS.contains(&x.name.as_str()) && !matches!(program_of(&x.name, args), Program::File(_));
+        let text = INTERPRETERS.contains(&x.name.as_str()) && matches!(program_of(&x.name, args), Program::Text(_) | Program::Stdin);
         // the server's own start: its parent is the service manager, or a file that is the same
         let init = sc.get("SPAWNED_BY").and_then(|s| s.get("pid")).and_then(py_int) == Some(1) || x.ppid == 1;
         if (init || laurel_decode(by) == x.exe.as_bytes()) && !text && !x.is_shell() {
@@ -482,8 +481,7 @@ impl Execs {
         };
         let args = x.argv.get(1..).unwrap_or(&[]);
         // the text of `sh -c`: the whole pipeline is in it
-        if x.is_shell() && program_of(&x.name, args) == Program::Text {
-            let text = args.iter().find(|a| !a.starts_with('-')).map_or("", |s| s.as_str());
+        if let (true, Program::Text(Some(text))) = (x.is_shell(), program_of(&x.name, args)) {
             if let Some(c) = piped().captures(text) {
                 let tool = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str());
                 return Some(show("CommandLine", tool, None, None));
@@ -519,7 +517,7 @@ impl Execs {
         };
         let mut cand = vec![normalize_path(x.exe.as_bytes())];
         if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) {
-            if let Program::File(f) = program_of(&x.name, args) {
+            if let Program::File(f) | Program::Preload(f) = program_of(&x.name, args) {
                 cand.extend(abs(f));
             }
         }
@@ -555,11 +553,11 @@ impl Execs {
         let mut out = Vec::new();
         // `which`, `lsb_release`: an installed script is called by its own name
         let script = match program_of(&x.name, args) {
-            Program::File(f) if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) => installed_script(f).map(|n| (stem(n), f)),
+            Program::File(f) | Program::Preload(f) if x.is_shell() || INTERPRETERS.contains(&x.name.as_str()) => installed_script(f).map(|n| (stem(n), f)),
             _ => None,
         };
         let (name, args) = match script {
-            Some((n, f)) => (n, &args[args.iter().position(|a| a == f).map_or(0, |i| i + 1)..]),
+            Some((n, f)) => (n, &args[args.iter().position(|a| a.as_bytes().as_ptr_range().contains(&f.as_ptr())).map_or(0, |i| i + 1)..]),
             None => (x.name.as_str(), args),
         };
         let Some(l) = discovery::label(name, args) else { return out };

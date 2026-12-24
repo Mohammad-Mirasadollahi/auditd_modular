@@ -120,6 +120,9 @@ fn program_object(r: &Ran, packaged: bool) -> Map<String, Value> {
     o.insert("Path".into(), Value::from(laurel_encode(r.path.as_bytes())));
     o.insert("Kind".into(), Value::from(r.kind));
     o.insert("Packaged".into(), Value::from(packaged));
+    if r.preload {
+        o.insert("Preload".into(), Value::from(true));
+    }
     o
 }
 
@@ -167,7 +170,7 @@ impl Detector {
         }).unwrap_or_default();
         Some(match argv.iter().position(|a| a.starts_with(MARK)) {
             // without a command line an interpreter says nothing about its script
-            _ if argv.is_empty() => Ran { path: exe.clone(), exe, kind: "file", cmd: String::new(), id: String::new() },
+            _ if argv.is_empty() => Ran { path: exe.clone(), exe, kind: "file", preload: false, cmd: String::new(), id: String::new() },
             Some(n) => exec::ran_as_far(&exe, &argv, n, None, ""),
             None => ran(&exe, &argv, None, ""),
         })
@@ -538,6 +541,19 @@ mod tests {
         let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/python3.14", "key": "tactic_discovery_policy"}});
         let r = d.runs(ev.as_object().unwrap(), 11.0).unwrap();
         assert_eq!((r.path.as_str(), r.kind, r.id.as_str()), ("/root/scan.py", "script", "10.0:1"));
+        // the script, not a file of a package that is the value of an option; one of a package behind such a value; and other code beside one
+        let (python, perl, node) = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/node");
+        for (exe, argv, path, preload) in [
+            (python, json!(["python3", "-X", "/usr/bin/dpkg", "scan.py"]), Some("/root/scan.py"), false), (perl, json!(["perl", "-I", "/usr/bin/dpkg", "a.pl"]), Some("/root/a.pl"), true),
+            (node, json!(["node", "--title", "/usr/bin/dpkg", "a.js"]), Some("/root/a.js"), false), ("/usr/bin/bash", json!(["bash", "-eo", "/usr/bin/dpkg", "a.sh"]), Some("/root/a.sh"), false),
+            (perl, json!(["perl", "-S", "dpkg"]), Some(".../dpkg"), false), (python, json!(["python3", "-W", "ignore", "/usr/bin/dpkg"]), None, false),
+            (node, json!(["node", "--require=/tmp/x.js", "/usr/bin/dpkg"]), Some("/usr/bin/dpkg"), true), (perl, json!(["perl", "-I/tmp/x", "-MEvil", "/usr/bin/dpkg"]), Some("/usr/bin/dpkg"), true),
+        ] {
+            d.event(1, &exec(exe, argv.clone()), "10.5:1");
+            let f = d.event(106, json!({"SYSCALL": {"pid": 77, "exe": exe, "key": "tactic_discovery_policy"}}).as_object().unwrap(), "10.6:3");
+            let told = f.iter().find(|x| x.det == UNPACKAGED_DET).map(|x| &x.objects[0].1);
+            assert_eq!((told.map(|o| o["Path"].as_str().unwrap()), told.map_or(false, |o| o.contains_key("Preload"))), (path, preload), "{}", argv);
+        }
         // another program in that pid, and no command line
         let ev = json!({"SYSCALL": {"pid": 77, "exe": "/usr/bin/cat"}});
         assert_eq!(d.runs(ev.as_object().unwrap(), 11.0).unwrap().path, "/usr/bin/cat");

@@ -50,7 +50,7 @@ pub(crate) fn program(p: &Proc) -> (Ran, String) {
         let own = if p.live { changed(&format!("/proc/{}/exe", p.pid)) } else { format!("{:?}", p.file) };
         match r.kind {
             "file" => format!("{} {}", exe, own),
-            "script" => format!("{} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path))),
+            "script" if !r.preload => format!("{} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path))),
             _ => format!("{} {} {}", exe, own, r.cmd),
         }
     };
@@ -103,7 +103,7 @@ fn known_by(p: &Proc, r: &Ran, packages: &mut Packages) -> (String, &'static str
             let f = if p.live { format!("/proc/{}/exe", p.pid) } else { inside(p, &r.exe) };
             content(f).map_or((format!("path:{}", r.exe), "unknown"), |h| (format!("file:{}", h), "file"))
         }
-        "script" => content(inside(p, &r.path)).map_or((format!("path:{}", r.path), "unknown"), |h| (format!("file:{}", h), "script")),
+        "script" if !r.preload => content(inside(p, &r.path)).map_or((format!("path:{}", r.path), "unknown"), |h| (format!("file:{}", h), "script")),
         _ => (format!("code:{}:{}", r.exe, r.cmd), "code"),
     }
 }
@@ -243,6 +243,23 @@ mod tests {
         me.at = At::Elsewhere;
         let (r, _) = program(&me);
         assert_eq!(known_by(&me, &r, &mut Packages::new()), ("path:/proc/self/exe".into(), "unknown"));
+    }
+
+    /// `perl -I/tmp -MNAME` with a script of a package is not that package's sender.
+    #[test]
+    fn code_beside_a_script() {
+        use auditd_modular::cmdline::Line;
+        let me = read_process(std::process::id() as i32).unwrap();
+        let of = |line: &[u8]| {
+            let p = Proc { exe: b"/usr/bin/perl".to_vec(), file: auditd_modular::process::id_of("/usr/bin/perl"), line: Some(Line::told(line, false)), first: None, ..me.clone() };
+            let (r, what) = program(&p);
+            (known_by(&p, &r, &mut Packages::new()), what)
+        };
+        let (alone, other) = (of(b"perl\0/usr/bin/perl\0"), of(b"perl\0-I/tmp\0-MNAME\0/usr/bin/perl\0"));
+        assert_eq!(other.0, ("code:/usr/bin/perl:perl -I/tmp -MNAME /usr/bin/perl".into(), "code"));
+        assert!(alone.1 != other.1 && alone.0 .1 != "code");
+        // without perl on this host nothing is of a package
+        assert!(alone.0 == ("package:/usr/bin/perl".into(), "package") || !std::path::Path::new("/usr/bin/perl").exists(), "{:?}", alone.0);
     }
 
     #[test]

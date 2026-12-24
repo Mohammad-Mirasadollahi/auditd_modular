@@ -105,11 +105,12 @@ impl Packages {
 
 impl Packages {
     /// The same for what a process runs. Text from the command line and standard input belong to no package; a script by a
-    /// relative name whose directory is not known neither: packages start theirs by the full path.
+    /// relative name whose directory is not known neither: packages start theirs by the full path. And an option that loads other code beside a
+    /// script makes it another program.
     pub fn ran(&mut self, r: &crate::program::Ran) -> Option<bool> {
         match r.kind {
             "inline" | "stdin" => Some(false),
-            "script" if !r.path.starts_with('/') => Some(false),
+            "script" if !r.path.starts_with('/') || r.preload => Some(false),
             _ => self.has(&r.path),
         }
     }
@@ -131,6 +132,9 @@ mod tests {
             assert_eq!(p.has(f), Some(w), "{}", f);
         }
         assert_eq!(p.has("one"), None);
+        // a script of a package, and other code beside it
+        let ran = |args: &str| crate::program::ran("/usr/bin/perl", &args.split(' ').map(String::from).collect::<Vec<_>>(), None, "");
+        assert_eq!(["perl -w /usr/bin/one", "perl -I/tmp /usr/bin/one", "perl -MCarp /usr/bin/one", "perl /tmp/one"].map(|a| p.ran(&ran(a))), [Some(true), Some(false), Some(false), Some(false)]);
         // another thread has the same list, not a second one
         let mut q = Packages::at(&d);
         assert_eq!(q.has("/opt/three"), Some(true));
