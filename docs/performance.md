@@ -386,6 +386,12 @@ event): `BPF` `op=UNLOAD` (EventID 122; the `LOAD` event with the same `prog-id`
 promiscuous mode, when a packet socket is closed (EventID 136; its beginning names the process). A program that just ends
 always gave both that way.
 
+**A program under strace.** `strace` reads the arguments of its tracee with `process_vm_readv`, several times for each system call. Every read was an event:
+208 287 in 27 s for one traced program, 7 586 in the busiest second, 383 MB of the 500 MB that the final log keeps (lab, 2026-12-24; no record was lost, but
+that is over the ceiling of most hosts). A rule leaves out the reads of the program file `/usr/bin/strace`; its attach is still recorded. Other programs that read the
+memory of processes all the time are not left out: samplers such as py-spy, or MPI libraries that copy messages with this call (inferred). A
+host with these needs such a rule for their program file, before DET-008 in `25-evasion-advanced.rules`.
+
 **Keeping it right.** A rule added later for a skipped syscall would be dead: the skip rule comes first. So
 `deploy.sh` runs the generator after every load (and loads again when the list changed), and the integrity check
 (`auditd-modular-integrity`) reports `ALERT ... skip rule hides: <syscalls>` when a loaded rule names a syscall that

@@ -7,6 +7,10 @@
 
 # DET-008 Cross-process memory access — T1055 https://attack.mitre.org/techniques/T1055/
 # process_vm_readv(2) https://man7.org/linux/man-pages/man2/process_vm_readv.2.html
+# strace(1) https://man7.org/linux/man-pages/man1/strace.1.html reads the arguments of nearly every system call of its tracee with it (lab: 208 287
+# events in 27 s, 383 MB of the 500 MB that the final log keeps). Its attach is recorded (DET-005), as for the other requests of a tracer. The
+# program file is compared, not the name: a copy of strace, or any other program that reads memory, is recorded.
+-a never,exit -F arch=b64 -S process_vm_readv -F exe=/usr/bin/strace
 -a always,exit -F arch=b64 -S process_vm_writev,process_vm_readv -k tactic_evasion_mem_access
 -a always,exit -F arch=b32 -S process_vm_writev,process_vm_readv -k tactic_evasion_mem_access
 

@@ -970,7 +970,7 @@
     },
     {
      "name": "DET-008",
-     "value": "Cross-process memory access (Lab tested (#15))"
+     "value": "Cross-process memory access (Lab tested (#15, #76))"
     },
     {
      "name": "DET-168",
@@ -1001,7 +1001,7 @@
     },
     {
      "name": "DET-008",
-     "value": "Cross-process memory access (Lab tested (#15))"
+     "value": "Cross-process memory access (Lab tested (#15, #76))"
     }
    ],
    "links": [
@@ -1024,7 +1024,7 @@
     },
     {
      "name": "DET-008",
-     "value": "Cross-process memory access (Lab tested (#15))"
+     "value": "Cross-process memory access (Lab tested (#15, #76))"
     },
     {
      "name": "DET-084",
@@ -1051,7 +1051,7 @@
     },
     {
      "name": "DET-008",
-     "value": "Cross-process memory access (Lab tested (#15))"
+     "value": "Cross-process memory access (Lab tested (#15, #76))"
     }
    ],
    "links": [

@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# Test 76: ptrace writes into another process (DET-089, EventID 8).
+# Test 76: ptrace writes into another process (DET-089, EventID 8); what is recorded of a tracer (DET-005, DET-008).
 # Sourced by tests/acceptance/run.sh (uses its helpers and counters); not run on its own.
 t76() { elog=/var/log/auditd-modular/audit.log
         [ -f "$elog" ] && systemctl is-active --quiet auditd-modular-enrich || { echo "SKIP  #76 enricher not installed"; return; }
@@ -24,14 +24,18 @@ assert libc.ptrace(5, pid, rsp, word) == 0            # PTRACE_POKEDATA (the sam
 assert libc.ptrace(13, pid, None, regs) == 0          # PTRACE_SETREGS (the same registers)
 assert libc.ptrace(17, pid, None, None) == 0          # PTRACE_DETACH
 os.kill(pid, 9); os.waitpid(pid, 0)
-print(pid, hex(rsp), os.getpid())') || { echo "FAIL  #76 injection test program failed: its 6 checks count as failed"; FAIL=$((FAIL + 6)); return; }
+print(pid, hex(rsp), os.getpid())') || { echo "FAIL  #76 injection test program failed: its 8 checks count as failed"; FAIL=$((FAIL + 8)); return; }
         strace -f -o /dev/null ls /usr/bin >/dev/null 2>&1
+        # the same program in another file: the reads of its tracee's memory are recorded
+        copy=/var/tmp/$TAG-t76-copy; cp "$(command -v strace)" "$copy"; "$copy" -o /dev/null /bin/true >/dev/null 2>&1; rm -f "$copy"
         sleep 4
         newlines "$elog" "$ei" "$es" | pyc python3 -I -c '
 import json, sys
 cap, child, rsp, me = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
-mine, st = [], []
+mine, st, reads = [], [], {}
 for ln in sys.stdin:
+    if "\"SYSCALL\":\"process_vm_readv\"" in ln:
+        e = json.loads(ln); x = e["SYSCALL"].get("exe"); reads.setdefault(x, []).append(e["EVENT"]["EventID"])
     if "\"SYSCALL\":\"ptrace\"" not in ln:
         continue
     e = json.loads(ln); sc = e["SYSCALL"]
@@ -52,8 +56,10 @@ r = [(len(at) == 1 and at[0]["EVENT"]["EventID"] == 10 and at[0]["EVENT"].get("D
       "PTRACE_SETREGS: EventID 8, target"),
      (pk and "T1055.008" in pk[0]["EVENT"].get("MITRE", []), "MITRE T1055.008"),
      (not any(req(e) in (2, 12, 17) for e in mine), "reads and detach not recorded (PEEKDATA, GETREGS, DETACH)"),
-     (0 < len(st) <= 4, "strace of a short command: only its attach recorded (%d records)" % len(st))]
+     (0 < len(st) <= 4, "strace of a short command: only its attach recorded (%d records)" % len(st)),
+     ("/usr/bin/strace" not in reads, "and none of its reads (process_vm_readv)"),
+     (set(reads.get(sys.argv[5], [])) == {10}, "a copy of strace: its reads are EventID 10 (%d records)" % len(reads.get(sys.argv[5], [])))]
 for ok, x in r:
     print(("PASS" if ok else "FAIL") + "  #76 " + x)
-sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test76.json" $out
-        tally 76 6; }
+sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test76.json" $out "$copy"
+        tally 76 8; }
