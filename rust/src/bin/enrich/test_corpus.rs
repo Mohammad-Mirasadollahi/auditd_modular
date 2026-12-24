@@ -127,6 +127,9 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
         format!(" {}", open),
         // created files (module 36): a file, a hidden name (DET-117), a directory, read only, a file relative to CWD
         CREATED.into(),
+        // ... by a program that another one became, whose name has a quote, braces and a backslash
+        CREATED.replace(r#""SPAWNED_BY":{"EVENT_ID":"100.000:1","pid":500,"comm":"bash","exe":"/usr/bin/bash"}"#,
+                        r#""SPAWNED_BY":{"EVENT_ID":"100.000:2","pid":501,"comm":"a\"}\\{b","exe":"/tmp/a\"}\\{b"}"#),
         CREATED.replace("/tmp/amod-none", "/tmp/.amod-none"),
         CREATED.replace("\"SYSCALL\":\"openat\"", "\"SYSCALL\":\"mkdir\"").replace("0o100644", "0o40700"),
         CREATED.replace("0x241", "0x0"),

@@ -3,7 +3,7 @@
 
 use auditd_modular::now_s;
 use auditd_modular::pick::{fields, pick, text_end};
-use memchr::{memchr, memchr2, memmem::Finder};
+use memchr::{memchr, memchr2, memchr3, memmem::Finder};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
 use crate::file_drop::{dropped_executable, file_object, DROP_KEY, FILE_DROP_DET};
@@ -98,7 +98,16 @@ struct Process<'h> {
 fn process(b: &[u8], at: usize, more: bool) -> Option<Process<'_>> {
     let id = plain(b).filter(|id| !id.is_empty())?;
     let rest = &b[id.len() + 1..];
-    let n = memchr2(b'{', b'}', rest).filter(|n| rest[*n] == b'}' && (more || *n == 0))?;
+    let mut n = 0;
+    loop {
+        n += memchr3(b'"', b'{', b'}', &rest[n..])?;
+        match rest[n] {
+            // a brace inside a text is not the end: a program can have one in its name
+            b'"' if more => n = text_end(rest, n)?,
+            b'}' if more || n == 0 => break,
+            _ => return None,
+        }
+    }
     Some(Process { id, more: &rest[..n], end: at + id.len() + 1 + n })
 }
 
@@ -331,7 +340,7 @@ mod tests {
         let r = |p: &str| Regex::new(&format!("(?-u){}", p)).unwrap();
         let id = r(r#"^\{"ID":"([^"\\]+)""#);
         let key = r(r#""key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)""#);
-        let spawned = r(r#""SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"([^{}]*)\}"#);
+        let spawned = r(r#""SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"((?:[^{}"]|"(?:[^"\\]|\\.)*")*)\}"#);
         let ppid = r(r#""PPID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
         let pid = r(r#""PID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
         let (ppidnum, pidnum) = (r(r#""ppid":(\d+)"#), r(r#""pid":(\d+)"#));
