@@ -59,18 +59,21 @@ const fn word(b: &[u8; 4]) -> u32 {
 
 /// Classic BPF for the audit multicast socket (the program sees the netlink message: 16-byte header, then the record
 /// text, which ends at the message length): a SYSCALL record whose text ends with key="tactic_c2_network_out" (the key
-/// is its last field), and every SOCKADDR record. The port of a SOCKADDR is read in user space (sockaddr_server): the
-/// kernel records saddr with the length the program passed (move_addr_to_kernel, up to 128 bytes), so its offset from
-/// the end of the text is not fixed, and a sendto with a longer address length hid the sender from a filter that
-/// assumed 16 or 28 bytes (review 2026-12-17).
+/// is its last field), and a SOCKADDR record of port 53. The address is found from the start of the text ("audit(", ten digits,
+/// ".", three digits, ":", the number of the event, "): saddr=", the family, the port): the kernel records saddr with the length the
+/// program passed (move_addr_to_kernel, up to 128 bytes), so its offset from the end is not fixed, and a sendto with a longer address
+/// length hid the sender from a filter that assumed 16 or 28 bytes (review 2026-12-17). A text of another form passes; user space
+/// reads the port again (sockaddr_server).
 /// nlmsg_type is in host order (little-endian on x86): SYSCALL 1300 reads as 0x1405, SOCKADDR 1306 as 0x1a05.
 pub(crate) fn audit_filter() -> Vec<SockFilter> {
     let f = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
     let t = |v: u16| u16::from_be_bytes(v.to_ne_bytes()) as u32;
-    vec![
+    /// where the number of the event begins
+    const NUMBER: u32 = 16 + "audit(1797449879.123:".len() as u32;
+    let mut v = vec![
         f(0x28, 0, 0, 4),                    // 0  ldh [4] nlmsg_type
         f(0x15, 1, 0, t(AUDIT_SYSCALL)),     // 1  SYSCALL -> 3
-        f(0x15, 11, 12, t(AUDIT_SOCKADDR)),  // 2  SOCKADDR -> accept, else reject
+        f(0x15, 13, 12, t(AUDIT_SOCKADDR)),  // 2  SOCKADDR -> 16, else reject
         f(0x80, 0, 0, 0),                    // 3  ld len
         f(0x14, 0, 0, 16),                   // 4  A -= 16: the last 16 bytes
         f(0x07, 0, 0, 0),                    // 5  tax
@@ -84,7 +87,23 @@ pub(crate) fn audit_filter() -> Vec<SockFilter> {
         f(0x15, 0, 1, word(b"out\"")),      // 13 -> accept, else reject
         f(0x06, 0, 0, 0x40000),              // 14 accept
         f(0x06, 0, 0, 0),                    // 15 reject
-    ]
+    ];
+    // x = the digits of the number: where its ")" is
+    const MOST: u32 = 10;
+    for n in 1..=MOST {
+        v.push(f(0x30, 0, 0, NUMBER + n));                        // ldb
+        v.push(f(0x15, 0, 2, b')' as u32));                       // no: the next one
+        v.push(f(0x01, 0, 0, n));                                 // ldx #n
+        v.push(f(0x05, 0, 0, (MOST - n) * 4 + 1));                // -> the address
+    }
+    v.push(f(0x06, 0, 0, 0x40000));                               // not found: accept
+    v.push(f(0x40, 0, 0, NUMBER + "): sad".len() as u32));        // ld [x+]
+    v.push(f(0x15, 0, 3, word(b"dr=0")));                         // something else is there: accept
+    v.push(f(0x40, 0, 0, NUMBER + "): saddr=0200".len() as u32)); // ld [x+] the port
+    v.push(f(0x15, 1, 0, word(b"0035")));                         // 53: accept
+    v.push(f(0x06, 0, 0, 0));
+    v.push(f(0x06, 0, 0, 0x40000));
+    v
 }
 
 #[repr(C)]
@@ -120,12 +139,6 @@ pub(crate) fn packet_socket() -> std::io::Result<PacketSocket> {
     let rcv: i32 = 8 << 20;
     unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &rcv as *const _ as *const libc::c_void, 4) };
     Ok(s)
-}
-
-/// Waits up to `ms` for a packet; true when one is there.
-pub(crate) fn readable(s: &PacketSocket, ms: i32) -> bool {
-    let mut p = libc::pollfd { fd: s.0, events: libc::POLLIN, revents: 0 };
-    unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
 /// Packets the kernel dropped for this socket since the last call (PACKET_STATISTICS).
@@ -165,6 +178,8 @@ mod tests {
                 0x80 => a = pkt.len() as u32,
                 0x14 => a = a.wrapping_sub(i.k),
                 0x07 => x = a,
+                0x01 => x = i.k,
+                0x05 => pc += i.k as usize,
                 0x15 => pc += if a == i.k { i.jt } else { i.jf } as usize,
                 0x45 => pc += if a & i.k != 0 { i.jt } else { i.jf } as usize,
                 0x06 => return i.k,
@@ -177,7 +192,9 @@ mod tests {
     fn filters() {
         for f in [dns_filter(), audit_filter()] {
             for (i, x) in f.iter().enumerate() {
-                if x.code & 0x07 == 0x05 {
+                if x.code == 0x05 {
+                    assert!(i + 1 + (x.k as usize) < f.len(), "{}", i);
+                } else if x.code & 0x07 == 0x05 {
                     assert!(i + 1 + (x.jt as usize) < f.len() && i + 1 + (x.jf as usize) < f.len(), "{}", i);
                 }
             }
@@ -247,12 +264,21 @@ mod tests {
         assert!(ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=44 success=yes exit=29 a0=3 pid=7 subj=unconfined key=\"tactic_c2_network_out\"")));
         assert!(!ok(&rec(AUDIT_SYSCALL, "audit(1.2:3): arch=c000003e syscall=59 key=\"tactic_exec\"")));
         assert!(!ok(&rec(AUDIT_SYSCALL, "x")));
-        // every SOCKADDR passes, whatever its length (sendto with addrlen 128 records 256 hex digits); the port is read
-        // in user space (sockaddr_server)
-        assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1797454666.712:532703): saddr=02000035010101010000000000000000")));
-        assert!(ok(&rec(AUDIT_SOCKADDR, "audit(1.2:3): saddr=0A000035000000000000000000000000000000000000000100000000")));
-        let long = format!("audit(1.2:3): saddr=0200003501010101{}", "0".repeat(256 - 16));
-        assert!(ok(&rec(AUDIT_SOCKADDR, &long)));
+        // the port, whatever the length of the address (sendto with addrlen 128 records 256 hex digits) and the number
+        let addr = |number: &str, saddr: &str| ok(&rec(AUDIT_SOCKADDR, &format!("audit(1797454666.712:{}): saddr={}", number, saddr)));
+        let long = "0".repeat(256 - 16);
+        for number in ["7", "42", "532703", "999999999", "4294967295"] {
+            assert!(addr(number, "02000035010101010000000000000000") && addr(number, "0A00003500000000000000000000000000000000000000010000000"));
+            assert!(addr(number, &format!("0200003501010101{}", long)));
+            for other in ["020001BB010101010000000000000000", "0A0001BB00000035", "01002F746D702F78", "0200350001010101", "0200"] {
+                assert!(!addr(number, other), "{} {}", number, other);
+            }
+            assert!(!addr(number, &format!("020001BB01010101{}", long)));
+        }
+        // of another form: user space looks
+        for other in ["audit(1.2:3): saddr=020001BB01010101", "audit(1797454666.712:53): fam=inet saddr=020001BB01010101", "audit(1797454666.712:12345678901): saddr=020001BB01010101"] {
+            assert!(ok(&rec(AUDIT_SOCKADDR, other)), "{}", other);
+        }
         assert!(!ok(&rec(1320, "audit(1.2:3): ")));
         assert!(!ok(&rec(1302, "audit(1.2:3): item=0 name=\"x\" saddr=02000035010101010000000000000000")));
     }

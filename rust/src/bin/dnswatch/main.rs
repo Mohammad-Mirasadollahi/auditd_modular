@@ -8,11 +8,12 @@
 //! each query a process sends (an outgoing packet to port 53) it finds the sending process:
 //!   1. the socket, while it is still open: one lookup in the kernel's socket table (sock_diag(7), UDP, by the
 //!      packet's addresses and ports) gives its inode and owner uid;
-//!   2. the audit trail (the audit multicast group, read as it is written; a second kernel filter passes only the
+//!   2. the audit trail (the audit multicast group, read when a query was seen; a second kernel filter passes only the
 //!      connect/send record of module 50 and its address record for port 53): pid, exe and comm of the send, and the
 //!      inode of the socket it used (descriptor a0, read while it is open): an exact match by inode;
-//!   3. else /proc/PID/fd of the recent senders, then of the processes of that uid, then of all: the process that
-//!      holds "socket:[inode]" (only while the socket exists);
+//!   3. else /proc/PID/fd: the process that holds "socket:[inode]" (only while the socket exists; one search for all queries that
+//!      wait, at most a fifth of a processor): after 3 ms, or 1 ms when the answer is there, of the last processes that were found
+//!      so and the newest of that uid, after 20 ms of all;
 //!   4. a socket closed before any of these: the one process that sent to that server within 0.5 s (audit-near), or
 //!      the nearest of several (audit-ambiguous).
 //! Then exe, comm and cmdline of that process.
@@ -20,7 +21,8 @@
 //!   auditd-modular-dnswatch QUERY pid=.. ppid=.. uid=.. type=A status=NOERROR answers=2 server=127.0.0.53 sport=..
 //!     latency_ms=.. owner=found exe=".." comm=".." name=".." results=".." cmdline=..
 //! (the values a remote server or a process controls come last and are written as audit writes untrusted text).
-//! No answer within 3 s: status=TIMEOUT. A process not found: pid=-1 owner=gone.
+//! No answer within 3 s, or before the same socket sent another query with the same number: status=TIMEOUT. A process not found: pid=-1 owner=gone. An answer that is faster than the audit
+//! record of its query waits for it, up to 20 ms; latency_ms is the time of the answer.
 //! Queries of the local stub resolver itself (systemd-resolved forwarding a query it was asked) are not recorded:
 //! the process that asked it is (--keep-resolver records them too).
 //!
@@ -47,15 +49,14 @@ mod output;
 mod owner;
 mod query;
 
-use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
-use auditd_modular::{install_signals, stop_signal};
-use crate::audit_trail::{audit_senders, sender_by_inode, Senders};
-use crate::bpf::{packet_drops, packet_socket, readable};
+use auditd_modular::{install_signals, ring, stop_signal};
+use crate::audit_trail::Trail;
+use crate::bpf::{packet_drops, packet_socket};
 use crate::dns::{Flow, l4_of, malformed_query, parse_dns};
 use crate::output::{emit, PRINT};
-use crate::owner::{Owner, owner_of, pid_of_socket, tcp_lookup, udp_lookup};
-use crate::query::{AUDIT_WAIT, is_resolver, Limit, Pending, record, resolve, resolver_uids, settle};
+use crate::owner::System;
+use crate::query::Queries;
 
 const TAG: &str = "auditd-modular-dnswatch";
 const NETLINK_SOCK_DIAG: i32 = 4;
@@ -65,9 +66,14 @@ const ETH_P_IP: u16 = 0x0800;
 const ETH_P_IPV6: u16 = 0x86dd;
 const PACKET_OUTGOING: u8 = 4;
 const PACKET_HOST: u8 = 0;
-const ANSWER_WAIT: Duration = Duration::from_secs(3);
 const MAX_PER_SEC: usize = 200;
 const MAX_PENDING: usize = 10_000;
+/// The kernel's count of dropped packets is asked for after packets came, at most so often
+const COUNT: Duration = Duration::from_millis(500);
+/// With nothing to wait for (a stop signal that comes just before the wait is seen after it)
+const IDLE: Duration = Duration::from_secs(5);
+/// Packets that are read before anything else gets its turn
+const BATCH: usize = 64;
 const RESOLVER_EXE: &[u8] = b"/usr/lib/systemd/systemd-resolved";
 /// The system user of systemd-resolved (its unit file: User=systemd-resolve)
 const RESOLVER_USER: &str = "systemd-resolve";
@@ -84,132 +90,63 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let senders: Senders = Default::default();
-    {
-        let s = senders.clone();
-        std::thread::spawn(move || audit_senders(s));
-    }
+    auditd_modular::small_heap();
     emit(&format!("INFO started version={}", auditd_modular::version()));
-    let mut pending: HashMap<Flow, Pending> = HashMap::new();
-    let mut recent: VecDeque<i32> = VecDeque::new();
-    let mut lim = Limit { sec: Instant::now(), n: 0, dropped: 0, last_alert: None };
-    let mut last_sweep = Instant::now();
-    let mut resolvers = resolver_uids();
-    let mut last_resolvers = Instant::now();
+    let (mut trail, warn) = Trail::open();
+    if let Some(w) = warn {
+        emit(&w);
+    }
+    let mut host = System::default();
+    let mut queries = Queries::default();
+    queries.keep_resolver = keep_resolver;
+    // packets came since the kernel's count was read
+    let mut came = false;
+    let mut counted = Instant::now();
     let mut buf = vec![0u8; 65536];
-    let (mut lookups, mut found, mut skipped, mut socket_seen) = (0u64, 0u64, 0u64, 0u64);
     while stop_signal() == 0 {
-        let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
-        let mut sl = std::mem::size_of::<libc::sockaddr_ll>() as u32;
-        // 10 ms while queries wait to be settled (this loop settles them), else 200 ms
-        let ready = readable(&sock, if pending.values().any(|p| p.wait.is_some()) { 10 } else { 200 });
-        let n = if !ready { -1 } else { unsafe {
-            libc::recvfrom(sock.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT,
-                           &mut sll as *mut _ as *mut libc::sockaddr, &mut sl)
-        } };
-        if n > 0 {
-            let t0 = Instant::now();
+        let now = Instant::now();
+        let due = [queries.next(), trail.next(now), came.then(|| counted + COUNT), queries.limit.next(now)].into_iter().flatten().min()
+            .map_or(IDLE, |t| t.saturating_duration_since(now)).min(IDLE);
+        let ready = ring::wait(&[sock.0, trail.fd(queries.wait())], &mut [], due.as_micros().div_ceil(1000) as i32);
+        for _ in 0..if ready[0] { BATCH } else { 0 } {
+            let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            let mut sl = std::mem::size_of::<libc::sockaddr_ll>() as u32;
+            let n = unsafe {
+                libc::recvfrom(sock.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT,
+                               &mut sll as *mut _ as *mut libc::sockaddr, &mut sl)
+            };
+            if n < 0 {
+                let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if e != libc::EAGAIN && e != libc::EINTR {
+                    eprintln!("{}: recv: {}", TAG, std::io::Error::from_raw_os_error(e));
+                    std::process::exit(1);
+                }
+                break;
+            }
+            came = true;
+            let now = Instant::now();
             let proto = u16::from_be(sll.sll_protocol);
-            if let Some((src, sport, dst, dport, payload, is_tcp)) = l4_of(proto, &buf[..n as usize]) {
-                // a query that cannot be read is still recorded (MALFORMED): data can leave in any packet to port 53
-                let outgoing_query = dport == 53 && sll.sll_pkttype == PACKET_OUTGOING;
-                if let Some(m) = parse_dns(payload).or_else(|| if outgoing_query { malformed_query(payload) } else { None }) {
-                    if !m.response && dport == 53 && sll.sll_pkttype == PACKET_OUTGOING {
-                        // a query sent from this host: its socket now, while it is open; its process from the audit
-                        // trail or the recent senders, else a little later (settle)
-                        lookups += 1;
-                        let mut wait = None;
-                        let sk = if is_tcp { tcp_lookup(&src, sport, &dst) } else { udp_lookup(&src, sport, &dst) };
-                        socket_seen += sk.is_some() as u64;
-                        let owner = match sk {
-                            Some((ino, uid)) => match sender_by_inode(&senders, ino) {
-                                Some(o) => Some(o),
-                                None => match pid_of_socket(ino, uid, &recent, false) {
-                                    Some(pid) => Some(owner_of(pid, uid)),
-                                    None => {
-                                        wait = Some((ino, uid));
-                                        None
-                                    }
-                                },
-                            },
-                            None => None,
-                        };
-                        let owner = owner.unwrap_or_else(|| Owner {
-                            pid: -1, ppid: -1, uid: wait.map_or(-1, |w| w.1 as i64), how: "gone", ..Default::default()
-                        });
-                        if owner.pid >= 0 {
-                            found += 1;
-                        }
-                        if wait.is_none() && !keep_resolver && is_resolver(&owner, &resolvers) {
-                            skipped += 1;
-                        } else if pending.len() < MAX_PENDING {
-                            let f = Flow { client: src, cport: sport, server: dst, id: m.id };
-                            pending.insert(f, Pending { at: t0, wait, ino: sk.map(|x| x.0), name: m.name, qtype: m.qtype,
-                                                       malformed: m.malformed, sport, owner, tcp: is_tcp });
-                        } else {
-                            lim.dropped += 1;
-                        }
-                    } else if m.response && sport == 53 && sll.sll_pkttype == PACKET_HOST {
-                        let f = Flow { client: dst, cport: dport, server: src, id: m.id };
-                        if let Some(mut p) = pending.remove(&f) {
-                            if p.wait.is_some() && settle(&mut p, &f, &senders, &mut recent) {
-                                found += 1;
-                            }
-                            resolve(&mut p, &f, &senders, keep_resolver);
-                            if keep_resolver || !is_resolver(&p.owner, &resolvers) {
-                                if lim.allow() {
-                                    emit(&record(&p, &f, Some(&m)));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else if n < 0 && ready {
-            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if e != libc::EAGAIN && e != libc::EINTR {
-                eprintln!("{}: recv: {}", TAG, std::io::Error::from_raw_os_error(e));
-                std::process::exit(1);
+            let Some((src, sport, dst, dport, payload, is_tcp)) = l4_of(proto, &buf[..n as usize]) else { continue };
+            // a query that cannot be read is still recorded (MALFORMED): data can leave in any packet to port 53
+            let outgoing_query = dport == 53 && sll.sll_pkttype == PACKET_OUTGOING;
+            let Some(m) = parse_dns(payload).or_else(|| if outgoing_query { malformed_query(payload) } else { None }) else { continue };
+            if !m.response && outgoing_query {
+                queries.query(Flow { client: src, cport: sport, server: dst, id: m.id }, m, is_tcp, &mut trail, &mut host, now);
+            } else if m.response && sport == 53 && sll.sll_pkttype == PACKET_HOST {
+                queries.answer(&Flow { client: dst, cport: dport, server: src, id: m.id }, m, &mut trail, &mut host, now);
             }
         }
-        // queries whose process is still to be found, once their audit record had time to arrive
-        if pending.values().any(|p| p.wait.is_some()) {
-            let due: Vec<Flow> = pending.iter().filter(|(_, p)| p.wait.is_some() && p.at.elapsed() >= AUDIT_WAIT)
-                .map(|(f, _)| f.clone()).collect();
-            for f in due {
-                let p = pending.get_mut(&f).unwrap();
-                if settle(p, &f, &senders, &mut recent) {
-                    found += 1;
-                }
-                if !keep_resolver && is_resolver(&p.owner, &resolvers) {
-                    pending.remove(&f);
-                    skipped += 1;
-                }
-            }
+        let now = Instant::now();
+        if ready[1] {
+            trail.read(&host, now);
         }
-        if last_sweep.elapsed() >= Duration::from_millis(500) {
-            last_sweep = Instant::now();
-            let old: Vec<Flow> = pending.iter().filter(|(_, p)| p.at.elapsed() >= ANSWER_WAIT).map(|(f, _)| f.clone()).collect();
-            for f in old {
-                if let Some(mut p) = pending.remove(&f) {
-                    if p.wait.is_some() && settle(&mut p, &f, &senders, &mut recent) {
-                        found += 1;
-                    }
-                    resolve(&mut p, &f, &senders, keep_resolver);
-                    if keep_resolver || !is_resolver(&p.owner, &resolvers) {
-                        if lim.allow() {
-                            emit(&record(&p, &f, None));
-                        }
-                    }
-                }
-            }
-            lim.report(packet_drops(&sock));
-            if last_resolvers.elapsed() >= Duration::from_secs(60) {
-                resolvers = resolver_uids();
-                last_resolvers = Instant::now();
-            }
+        queries.look(&trail, &mut host, now);
+        if came && now >= counted + COUNT || queries.limit.next(now).map_or(false, |t| now >= t) {
+            (came, counted) = (false, now);
+            queries.limit.report(packet_drops(&sock), &mut host, now);
         }
     }
+    queries.stop(&trail, &mut host, Instant::now());
     emit(&format!("INFO stopping signal={} queries={} socket_open={} found={} resolver_skipped={}",
-                  stop_signal(), lookups, socket_seen, found, skipped));
+                  stop_signal(), queries.seen, queries.with_socket, queries.found, queries.skipped));
 }
