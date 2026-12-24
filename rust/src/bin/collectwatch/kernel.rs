@@ -87,16 +87,31 @@ impl Line {
 /// The lines of this watcher's own probes. A comm or a file name can hold any character but a newline breaks a line: what follows it is
 /// skipped, and whatever a name claims is checked against the file itself before it is used.
 pub(crate) fn parse(data: &[u8]) -> Vec<Line> {
-    static R: std::sync::OnceLock<(Regex, Regex)> = std::sync::OnceLock::new();
-    let (line, field) = R.get_or_init(|| {
-        (Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (c_\w+): \([^)]*\) (.*)$").unwrap(),
-         Regex::new(r#"(?-u)(\w+)=(?:"(.*?)"(?: |$)|(\S*))"#).unwrap())
-    });
-    line.captures_iter(data).filter_map(|c| {
+    static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let head = R.get_or_init(|| Regex::new(r"(?-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (c_\w+): \([^)]*\) ").unwrap());
+    data.split(|b| *b == b'\n').filter_map(|l| {
+        // (what the pattern tries costs by the length: 20 us for a whole line with its names)
+        let c = head.captures(&l[..l.len().min(256)])?;
         let s = |i: usize| std::str::from_utf8(&c[i]).ok();
-        let fields = field.captures_iter(&c[3]).map(|f| (String::from_utf8_lossy(&f[1]).into_owned(), f.get(2).or(f.get(3)).map_or(Vec::new(), |v| v.as_bytes().to_vec()))).collect();
-        Some(Line { tid: s(1)?.parse().ok()?, event: s(2)?.into(), fields })
+        Some(Line { tid: s(1)?.parse().ok()?, event: s(2)?.into(), fields: fields(&l[c[0].len()..]) })
     }).collect()
+}
+
+/// `key=value key="a text"`: a text ends at the first quote with a space or nothing behind it.
+fn fields(mut l: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    while let Some(at) = memchr::memchr(b'=', l) {
+        let key = &l[l[..at].iter().rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).map_or(0, |i| i + 1)..at];
+        l = &l[at + 1..];
+        if key.is_empty() {
+            continue;
+        }
+        let text = l.strip_prefix(b"\"").and_then(|t| memchr::memchr_iter(b'"', t).find(|i| matches!(t.get(i + 1), None | Some(b' '))).map(|n| &t[..n]));
+        let n = text.map_or_else(|| l.iter().position(|b| matches!(b, b' ' | 9..=13)).unwrap_or(l.len()), |t| t.len() + 2);
+        out.push((String::from_utf8_lossy(key).into_owned(), text.unwrap_or(&l[..n]).to_vec()));
+        l = &l[n..];
+    }
+    out
 }
 
 /// A file one thread opened or wrote.
@@ -371,6 +386,42 @@ mod tests {
         assert_eq!((l[0].tid, l[0].event.as_str(), l[0].num("rdev"), l[0].num("mode"), l[0].num("none")), (128457, "c_dev", 7340033, 0x400001d, 0));
         assert_eq!((l[1].text("n0"), l[1].text("n1"), l[1].text("n2"), l[1].num("sz")), (&b"a b"[..], &b""[..], &b"/"[..], 12));
         assert_eq!(l[2].num("index") as i64, -1);
+    }
+
+    /// What the patterns say that this was written as at first, for all kinds of names.
+    #[test]
+    fn lines_with_any_name() {
+        let line = Regex::new(r"(?m-u)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +\d+\.\d+: (c_\w+): \([^)]*\) (.*)$").unwrap();
+        let field = Regex::new(r#"(?-u)(\w+)=(?:"(.*?)"(?: |$)|(\S*))"#).unwrap();
+        let by_patterns = |data: &[u8]| -> Vec<Line> {
+            line.captures_iter(data).map(|c| Line {
+                tid: std::str::from_utf8(&c[1]).unwrap().parse().unwrap(), event: String::from_utf8(c[2].to_vec()).unwrap(),
+                fields: field.captures_iter(&c[3]).map(|f| (String::from_utf8(f[1].to_vec()).unwrap(), f.get(2).or(f.get(3)).map_or(Vec::new(), |v| v.as_bytes().to_vec()))).collect(),
+            }).collect()
+        };
+        let parts: [&[u8]; 24] = [b"\"", b"\" ", b" ", b"=", b"a=", b"n0=\"", b"x", b"_9", b"-7 [001] ..... 1.5: c_dev: (f+0x0/0x1) ", b"-", b"[000]", b": ", b"c_out", b"(", b")", b"\\",
+                                 b"\xff\xfe", b"\t", b"\x0b", b"\r", "\u{e9}".as_bytes(), b"b=1 ", b"=\"\" ", b"/"];
+        // a sequence without an end, the same each time
+        let mut n = 1u64;
+        let mut some = |max: u64| -> Vec<u8> {
+            let mut next = |m: u64| { n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (n >> 33) % m };
+            (0..next(max)).flat_map(|_| parts[next(24) as usize]).copied().collect()
+        };
+        let (mut data, mut kept) = (Vec::new(), 0);
+        for i in 0..20_000 {
+            let mut comm = some(4);
+            comm.truncate(15);
+            data.clear();
+            data.extend_from_slice(b"  ");
+            data.extend_from_slice(&comm);
+            data.extend_from_slice([&b"-42 [001] d..1. 99.000001: c_out: (__fput+0x0/0x2d0) sz=5 n0=\""[..], b"-43 ( 40) [000] ..... 1.5: c_dhcp: (f+0x0/0x10 <- g) k="][i % 2]);
+            data.extend_from_slice(&some(12));
+            data.extend_from_slice(b"\" n1=\"/\"\n");
+            let (a, b) = (parse(&data), by_patterns(&data));
+            assert_eq!(a, b, "{:?}", String::from_utf8_lossy(&data));
+            kept += a.len();
+        }
+        assert!(kept > 19_000, "{}", kept);
     }
 
     #[test]

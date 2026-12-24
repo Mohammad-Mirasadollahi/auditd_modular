@@ -53,6 +53,9 @@ use kernel::{File, Kernel, Line};
 
 const TAG: &str = "auditd-modular-collectwatch";
 const LOOK: Duration = Duration::from_secs(1);
+/// When more big files than this were written in a second, the lines are read this often: the files are judged at the next look anyway
+const MANY: usize = 20;
+const GATHER: Duration = Duration::from_millis(50);
 const QUIET: Duration = Duration::from_secs(600);
 /// A DHCP server answers all day
 const QUIET_SERVER: Duration = Duration::from_secs(86400);
@@ -306,8 +309,10 @@ impl Watch {
             };
             out.extend(self.tell(&what, &object, w, &p));
         }
+        // (a program that writes many files is looked for once)
         for (l, at) in std::mem::take(&mut self.out) {
-            out.extend(self.archive(&l, at));
+            let w = *who.entry((l.tid, None)).or_insert_with(|| self.worker(l.tid, None));
+            out.extend(w.and_then(|(pid, parent)| self.archive(&l, at, pid, parent)));
         }
         out
     }
@@ -317,8 +322,7 @@ impl Watch {
     }
 
     /// A big file was written: is it made of private files, and what is it?
-    fn archive(&mut self, l: &Line, at: f64) -> Option<String> {
-        let (pid, parent) = self.worker(l.tid, None)?;
+    fn archive(&mut self, l: &Line, at: f64, pid: i32, parent: i32) -> Option<String> {
         let size = l.num("sz");
         // a process without a birth is older than the watcher: what ran beside it is not known, what it read itself is
         let since = self.born.get(&pid).copied().unwrap_or(at);
@@ -406,6 +410,8 @@ fn main() {
     let mut rest: Vec<u8> = Vec::new();
     let mut next = Instant::now() + LOOK;
     let (mut dropped, mut lost, mut checked, mut followed) = (0u64, 0u64, Instant::now(), Instant::now());
+    // big files written in the last second and in this one
+    let mut written = [0; 2];
     while stop_signal() == 0 {
         let mut n_sec = 0;
         let mut say = |out: Vec<String>, dropped: &mut u64| for r in out {
@@ -413,6 +419,9 @@ fn main() {
             if n_sec > MAX_PER_SEC { *dropped += 1 } else { emit(&r) }
         };
         while stop_signal() == 0 && Instant::now() < next {
+            if written.iter().any(|n| *n > MANY) {
+                std::thread::sleep(GATHER.min(next.saturating_duration_since(Instant::now())));
+            }
             let left = next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
             let (acts, full) = k.wait(left);
             let n = if !acts { 0 } else { read_ready(k.pipe, &mut buf, 0).unwrap_or_else(|_| {
@@ -428,6 +437,7 @@ fn main() {
             if rest.len() > 65536 {
                 rest.clear();
             }
+            written[1] += lines.iter().filter(|l| l.event == "c_out").count();
             // who began and what ran first, then what they did
             if full || !lines.is_empty() {
                 w.hear(k.heard());
@@ -435,6 +445,7 @@ fn main() {
             say(lines.into_iter().filter_map(|l| w.line(l, t)).collect(), &mut dropped);
         }
         next = Instant::now() + LOOK;
+        written = [written[1], 0];
         let (r, s, o) = k.sample();
         w.hear(k.heard());
         let me = std::process::id() as i32;
