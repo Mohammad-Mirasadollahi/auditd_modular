@@ -441,7 +441,7 @@ impl Procs {
             if let (Had::Started(b), Some(l)) = (self.had(p.pid, u64::MAX), &p.line) {
                 p.first = match (&b.then, self.read_then(b)) {
                     (Some(t), _) if p.file.map_or(false, |f| f.1 == t.file.1) => b.first_line(l),
-                    (None, Some(t)) if t.file == p.file => t.line.clone().filter(|f| !f.is_empty() && f != l),
+                    (None, Some(t)) if t.file == p.file => t.line.clone().filter(|f| !f.is_empty() && f != l && !(f.is_cut() && f.looks_like(l))),
                     _ => None,
                 };
             }
@@ -1086,6 +1086,11 @@ mod tests {
                     assert!(t.first.is_none() && t.line.replace(Line::told(b"sh\0/tmp/first.sh\0", false)).is_some());
                     p.known.clear();
                     assert_eq!(p.look(pid).first.unwrap().text(), b"sh /tmp/first.sh");
+                    // not another one, but less of it
+                    let now = read_process(pid).unwrap().line.unwrap();
+                    p.execs.get_mut(&pid).unwrap().then.as_mut().unwrap().line = Some(Line::told(&now.text()[..2], true));
+                    p.known.clear();
+                    assert!(p.look(pid).first.is_none());
                 }
                 let q = p.at(pid, 25);
                 // it runs another program, and nobody has heard of it yet

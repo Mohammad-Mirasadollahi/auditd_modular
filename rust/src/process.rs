@@ -271,7 +271,7 @@ impl Proc {
     pub fn same(&self) -> u64 {
         match &self.line {
             None if !self.live => number((&self.exe, self.pid)),
-            Some(l) if !self.live && l.is_cut() => number((&self.exe, l, self.uid, number(self.pid) % 16)),
+            Some(l) if l.is_cut() => number((&self.exe, l, self.uid, number(self.pid) % 16)),
             l => number((&self.exe, l, self.uid)),
         }
     }
@@ -313,7 +313,7 @@ mod tests {
         let p = |pid, live, line| Proc { pid, live, line, exe: b"/usr/bin/python3".to_vec(), ..crate::procs::nobody(pid) }.same();
         let all = |live, cut: Option<bool>| (1000..2000).map(|pid| p(pid, live, cut.map(|c| Line::told(long.as_bytes(), c)))).collect::<std::collections::HashSet<_>>().len();
         // the whole line is known; nothing is; the beginning
-        assert_eq!((all(true, Some(false)), all(false, Some(false)), all(false, None), all(false, Some(true))), (1, 1, 1000, 16));
+        assert_eq!((all(true, Some(false)), all(false, Some(false)), all(false, None), all(false, Some(true)), all(true, Some(true))), (1, 1, 1000, 16, 16));
     }
 
     #[test]
