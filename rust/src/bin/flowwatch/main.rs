@@ -194,7 +194,7 @@ fn main() {
     PRINT.store(args.iter().any(|a| a == "--print"), Relaxed);
     install_signals();
     let mut source = if args.iter().any(|a| a == "--socket-table") { Source::Table(diag::Diag::default()) } else {
-        match Kernel::open(kernel::connections(false)) {
+        match Kernel::open() {
             Ok(k) => Source::Trace(k),
             Err(e) => {
                 emit(&format!("WARN only TCP connections of a second or longer are counted: no probes on tracepoints: {}", audit_text(e.to_string().as_bytes())));

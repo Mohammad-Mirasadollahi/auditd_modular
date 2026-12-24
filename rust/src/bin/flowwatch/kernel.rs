@@ -37,11 +37,12 @@ const INET: u64 = 2;
 const INET6: u64 = 10;
 
 /// (event, definition, must be there). An IPv6 address cannot be read by name (a struct): it is at byte 56 of struct sock_common on every
-/// 64-bit kernel that has these probes (inferred from include/net/sock.h).
+/// 64-bit kernel that has these probes (inferred from include/net/sock.h). "opened" is an fprobe: the answer of the other host comes in an interrupt, and there
+/// the kernel leaves out a kprobe when it interrupted the handler of another one (kernel/kprobes.c, "nmissed"; lab: 8 of 1161 connections).
 const PROBES: &[(&str, &str)] = &[
     ("sent", "t:{} sock_send_length fam=sk->__sk_common.skc_family:u16 proto=sk->sk_protocol:u16 da=sk->__sk_common.skc_daddr:x32 pp=sk->__sk_common.skc_portpair:x32 hi=+56(sk):x64 lo=+64(sk):x64 n=ret:s32 flags=flags:x32"),
     ("received", "t:{} sock_recv_length fam=sk->__sk_common.skc_family:u16 proto=sk->sk_protocol:u16 da=sk->__sk_common.skc_daddr:x32 pp=sk->__sk_common.skc_portpair:x32 hi=+56(sk):x64 lo=+64(sk):x64 n=ret:s32 flags=flags:x32"),
-    ("opened", "p:{} tcp_finish_connect fam=sk->__sk_common.skc_family:u16 da=sk->__sk_common.skc_daddr:x32 pp=sk->__sk_common.skc_portpair:x32 lo=+64(sk):x64"),
+    ("opened", "f:{} tcp_finish_connect fam=sk->__sk_common.skc_family:u16 da=sk->__sk_common.skc_daddr:x32 pp=sk->__sk_common.skc_portpair:x32 lo=+64(sk):x64"),
 ];
 
 /// (event, the kernel function that sends such a datagram, whether the address in the call is an IPv6 one)
@@ -260,7 +261,7 @@ type Conn = (IpAddr, u16, u16);
 
 /// The connections of the host at one moment.
 #[derive(Default)]
-pub(crate) struct Before {
+struct Before {
     ways: HashMap<Conn, Way>,
     /// Some: a connection that is not in `ways` may have been opened here without a notice of it. If its own port is none of these, it was
     listening: Option<HashSet<u16>>,
@@ -451,12 +452,12 @@ pub(crate) struct Kernel {
 }
 
 impl Kernel {
-    pub(crate) fn open(before: Before) -> std::io::Result<Kernel> {
-        Kernel::open_as(GROUP, INSTANCE, before, 8)
+    pub(crate) fn open() -> std::io::Result<Kernel> {
+        Kernel::open_as(GROUP, INSTANCE, 8)
     }
 
     /// `part`: a table begins with one of so many parts of its places.
-    fn open_as(group: &'static str, instance: &'static str, before: Before, part: usize) -> std::io::Result<Kernel> {
+    fn open_as(group: &'static str, instance: &'static str, part: usize) -> std::io::Result<Kernel> {
         let t = Tracefs::open("dynamic_events", group, instance)?;
         let r = (|| {
             let (mut missing, mut on) = (Vec::new(), BTreeMap::new());
@@ -493,7 +494,8 @@ impl Kernel {
             Ok((missing, on, tables, starts))
         })();
         match r {
-            Ok((missing, on, tables, starts)) => Ok(Kernel { t, sums: Sums { before, ..Sums::default() }, on, tables, dropped: HashMap::new(), still: HashMap::new(), cleared: HashMap::new(), asked: None, blind: false, refused: None, lost: 0, missing, starts }),
+            // the connections that are there are read last: one that is opened from here on is in the tables
+            Ok((missing, on, tables, starts)) => Ok(Kernel { t, sums: Sums { before: connections(false), ..Sums::default() }, on, tables, dropped: HashMap::new(), still: HashMap::new(), cleared: HashMap::new(), asked: None, blind: false, refused: None, lost: 0, missing, starts }),
             Err(e) => {
                 t.close();
                 Err(e)
@@ -575,7 +577,7 @@ impl Kernel {
 /// The TCP connections of every network namespace now, and whether they were accepted: their own port is one that something
 /// listens on. (A connection opened from a listening port looks accepted; those made later are known from the kernel.) `more`: there are others
 /// that the kernel did not tell.
-pub(crate) fn connections(more: bool) -> Before {
+fn connections(more: bool) -> Before {
     let mut spaces = HashSet::new();
     let mut out = HashMap::new();
     let mut servers = HashSet::new();
@@ -634,7 +636,7 @@ mod tests {
         if !auditd_modular::tracefs::testable() {
             return;
         }
-        let mut k = Kernel::open_as("amod_test_many", "amod-test-many", Before::default(), 128).unwrap();
+        let mut k = Kernel::open_as("amod_test_many", "amod-test-many", 128).unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let open = |l: &TcpListener, n: usize| (0..n).map(|_| (TcpStream::connect(l.local_addr().unwrap()).unwrap(), l.accept().unwrap().0)).collect::<Vec<_>>();
             // the way of what the server's side of one connection receives
@@ -666,6 +668,42 @@ mod tests {
         assert!(r.is_ok());
     }
 
+    /// On the running kernel, when the test may (root): who opened a connection is known also of those made while the watcher starts.
+    #[test]
+    fn connections_made_during_the_start() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        if !auditd_modular::tracefs::testable() {
+            return;
+        }
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (to, started) = (l.local_addr().unwrap(), AtomicBool::new(false));
+        let (k, mut all) = std::thread::scope(|s| {
+            let made = s.spawn(|| {
+                let mut all = Vec::new();
+                while !started.load(Relaxed) {
+                    all.push((TcpStream::connect(to).unwrap(), l.accept().unwrap().0));
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                all
+            });
+            let k = Kernel::open_as("amod_test_start", "amod-test-start", 8);
+            started.store(true, Relaxed);
+            (k, made.join().unwrap())
+        });
+        let mut k = k.unwrap();
+        for (c, a) in &mut all {
+            c.write_all(&[1; 100]).unwrap();
+            a.read_exact(&mut [0; 100]).unwrap();
+        }
+        let m = k.sample().unwrap();
+        k.close();
+        let of = |here: bool, way: Way| m.iter().filter(|m| if here { m.rport } else { m.lport } == to.port() && m.way == way).count();
+        assert!(all.len() > 10, "{}", all.len());
+        assert_eq!([of(true, Way::Out), of(true, Way::In), of(false, Way::In), of(false, Way::Out)], [all.len(), 0, all.len(), 0]);
+    }
+
     /// On the running kernel, when the test may (root).
     #[test]
     fn what_this_kernel_counts() {
@@ -675,7 +713,7 @@ mod tests {
         if !auditd_modular::tracefs::testable() {
             return;
         }
-        let mut k = Kernel::open_as("amod_test_flow", "amod-test-flow", Before::default(), 8).unwrap();
+        let mut k = Kernel::open_as("amod_test_flow", "amod-test-flow", 8).unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(k.missing.is_empty(), "{:?}", k.missing);
             let mine = |k: &mut Kernel, port: u16| -> Vec<(u16, u16, Way, u64, u64)> {
