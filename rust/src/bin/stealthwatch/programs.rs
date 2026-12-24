@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use auditd_modular::identity::{in_system, open};
 use auditd_modular::package::Packages;
 use auditd_modular::process::{id_of, kernel_id, text, At, Proc};
+use auditd_modular::starts::now;
 use auditd_modular::whose::{listed, whose, Whose};
 use crate::content::{self, Content, Print};
 use crate::installed::Installed;
@@ -177,7 +178,8 @@ impl Programs {
             if original.is_none() && born > m.mtime() + 86400 && self.installed.time(m.mtime(), m.mtime_nsec()) {
                 signs.push("borrowed_time");
             }
-            if let Some(k) = id.and_then(|id| self.made.lock().unwrap().maker(id, &path)).filter(|k| k.how != "copied") {
+            let began = m.created().ok().and_then(|t| t.elapsed().ok()).map_or(0, |age| now().saturating_sub(age.as_nanos() as u64));
+            if let Some(k) = id.and_then(|id| self.made.lock().unwrap().maker(id, &path, began)).filter(|k| k.how != "copied") {
                 signs.push(match k.how { "decoded" => "made_decoded", "compiled" => "made_compiled", "received" => "made_received", "itself" => "made_itself", _ => "made_dropped" });
                 more += &format!(" maker={} maker_pid={}", text(&k.exe), k.pid);
             }
@@ -255,14 +257,15 @@ mod tests {
         let made = Arc::new(Mutex::new(Made::default()));
         let mut w = Programs::new(vec![], made.clone());
         let sleep = ["/usr/bin/gnusleep", "/usr/bin/sleep"].iter().find_map(|p| std::fs::canonicalize(p).ok()).unwrap();
-        let mut go = |name: &str, decoded: bool| {
+        // decoded: so many nanoseconds ago
+        let mut go = |name: &str, decoded: Option<u64>| {
             let f = d.join(name);
             if !f.exists() {
                 std::fs::copy(&sleep, &f).unwrap();
             }
-            if decoded {
+            if let Some(ago) = decoded {
                 let by = Proc { exe: b"/usr/bin/base64".to_vec(), ..auditd_modular::procs::nobody(1) };
-                made.lock().unwrap().writes(kernel_id(&f).unwrap(), &by, Whose::Packaged, auditd_modular::starts::now());
+                made.lock().unwrap().writes(kernel_id(&f).unwrap(), &by, Whose::Packaged, now() - ago);
             }
             let mut c = std::process::Command::new(&f).arg("5").spawn().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -272,10 +275,12 @@ mod tests {
             r
         };
         // a multi-call program refuses another name: then there is no process, and nothing to test here
-        if let Some(r) = go("kworker", true) {
+        if let Some(r) = go("kworker", Some(0)) {
             assert!(r.contains("signs=renamed_copy,made_decoded kind=file") && r.contains(" original=") && r.contains(" maker=\"/usr/bin/base64\" maker_pid=1 "), "{}", r);
-            assert!(go("kworker", true).is_none(), "told twice");
-            assert!(go("photo.jpg", false).unwrap().contains("signs=false_type,renamed_copy kind"));
+            assert!(go("kworker", Some(0)).is_none(), "told twice");
+            assert!(go("photo.jpg", None).unwrap().contains("signs=false_type,renamed_copy kind"));
+            // what was decoded then had this number, and is deleted
+            assert!(go("ksoftirqd", Some(1_000_000_000)).unwrap().contains("signs=renamed_copy kind"));
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

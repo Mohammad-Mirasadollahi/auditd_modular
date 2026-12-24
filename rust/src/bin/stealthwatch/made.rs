@@ -31,6 +31,10 @@ pub(crate) struct Maker {
 
 const SHOWN: usize = 1024;
 
+/// A file that began so much later than a write is not the one that was written: the kernel gave it the number of one that was deleted. (The time
+/// that a file system notes can be a tick of the kernel's clock early, never late)
+const LATER: u64 = 20_000_000;
+
 fn path(exe: &str) -> u64 {
     number(exe.trim_end_matches(" (deleted)"))
 }
@@ -108,10 +112,10 @@ impl Made {
         self.files.insert(file, (at, Maker { how, pid: p.pid, exe: p.exe[..p.exe.len().min(SHOWN + 1)].to_vec(), path: path(&exe) }));
     }
 
-    /// Who made the program that runs `from` a path now.
-    pub(crate) fn maker(&self, file: (u32, u64), from: &str) -> Option<Maker> {
+    /// Who made the program that runs `from` a path now; `born`: when its file began, 0 when no one knows.
+    pub(crate) fn maker(&self, file: (u32, u64), from: &str, born: u64) -> Option<Maker> {
         let (t, m) = self.files.get(&file)?;
-        if t + KEEP < now() {
+        if t + KEEP < now() || born > t + LATER {
             return None;
         }
         // a program that puts another in its own place
@@ -128,7 +132,7 @@ mod tests {
     fn how_a_program_was_made() {
         let p = |pid: i32, exe: &str| Proc { exe: exe.as_bytes().to_vec(), ..nobody(pid) };
         let mut m = Made::default();
-        let how = |m: &mut Made, p: &Proc, w| { m.writes((1, 7), p, w, now()); m.maker((1, 7), "/tmp/new").unwrap().how };
+        let how = |m: &mut Made, p: &Proc, w| { m.writes((1, 7), p, w, now()); m.maker((1, 7), "/tmp/new", 0).unwrap().how };
         assert_eq!(how(&mut m, &p(1, "/usr/bin/base64"), Whose::Packaged), "decoded");
         m.reads(2, 20);
         // the beginning of this very program is told after what it did
@@ -145,7 +149,12 @@ mod tests {
         assert_eq!(how(&mut m, &p(6, "/tmp/new (deleted)"), Whose::Foreign), "itself");
         let long = format!("/tmp/{}x", "a/".repeat(2000));
         m.writes((1, 9), &p(7, &long), Whose::Foreign, now());
-        assert_eq!((m.maker((1, 9), &long).unwrap().how, m.maker((1, 9), &long[..3000]).unwrap()), ("itself", Maker { how: "dropped", pid: 7, exe: long.as_bytes()[..SHOWN + 1].to_vec(), path: path(&long) }));
-        assert_eq!(m.maker((1, 8), "/tmp/new"), None);
+        assert_eq!((m.maker((1, 9), &long, 0).unwrap().how, m.maker((1, 9), &long[..3000], 0).unwrap()), ("itself", Maker { how: "dropped", pid: 7, exe: long.as_bytes()[..SHOWN + 1].to_vec(), path: path(&long) }));
+        assert_eq!(m.maker((1, 8), "/tmp/new", 0), None);
+        // written right after it began; one that began later has the number of a file that was deleted
+        let t = now();
+        m.writes((1, 9), &p(8, "/usr/bin/base64"), Whose::Packaged, t);
+        assert!(m.maker((1, 9), "/tmp/new", t - 1000).is_some() && m.maker((1, 9), "/tmp/new", t + LATER).is_some());
+        assert_eq!(m.maker((1, 9), "/tmp/new", t + 2 * LATER), None);
     }
 }
