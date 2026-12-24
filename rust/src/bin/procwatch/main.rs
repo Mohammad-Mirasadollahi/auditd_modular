@@ -17,8 +17,8 @@
 //!
 //! uid, comm and cmdline are read from /proc when the process executes a program (PROC_EVENT_EXEC) and when the
 //! watcher starts: after the kill the process is gone. A forked child that never executed a program is reported
-//! with its parent's (info=parent). When more than 20 programs start in a second, they are read together every 50 ms: a program
-//! killed before that has its number only (info=gone); the record of its start has the rest.
+//! with its parent's (info=parent). When more than 20 programs start in a second and no signal ended a process in the last 10 s, they are
+//! read together every 50 ms: a program killed before that has its number only (info=gone); the record of its start has the rest.
 //!
 //! Inbound connections (DET-082, EventID 3): a second thread asks the kernel's socket diagnostics (NETLINK_SOCK_DIAG,
 //! linux/sock_diag.h, linux/inet_diag.h) for every TCP socket in state LISTEN or ESTABLISHED, at most once a second and only when the
@@ -84,11 +84,32 @@ const TAG: &str = "auditd-modular-procwatch";
 /// one of them, and each wake for it, costs more than what it did (lab)
 const MANY: u32 = 20;
 const GATHER: Duration = Duration::from_millis(50);
+/// They do not gather for so long after a signal ended a process: who tries an attack until it works lets one program crash after the other, and
+/// each record is to have its name
+const NAMES: Duration = Duration::from_secs(10);
 /// Processes that ended by themselves are not told: the table is compared with /proc after this long, or when it grew by so many
 const PRUNE: Duration = Duration::from_secs(10);
 /// Where the kernel has only so many pids, one is given again within seconds, perhaps to a child that starts no program of its own
 const FEW_PIDS: i32 = 65536;
 const GROWN: usize = 4096;
+
+/// When the events gather
+struct Burst {
+    second: Instant,
+    /// programs started in this second, and whether the one before had many
+    starts: u32,
+    many: bool,
+    killed: Option<Instant>,
+}
+
+impl Burst {
+    fn gathers(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.second) >= Duration::from_secs(1) {
+            (self.many, self.second, self.starts) = (self.starts > MANY, now, 0);
+        }
+        (self.many || self.starts > MANY) && self.killed.map_or(true, |t| now.saturating_duration_since(t) >= NAMES)
+    }
+}
 
 fn main() {
     auditd_modular::version_flag("auditd-modular-procwatch");
@@ -117,9 +138,7 @@ fn main() {
     let mut last_scan = Instant::now();
     let mut stale = false;
     let mut data = vec![0u8; 65536];
-    // programs started in this second; whether their events gather
-    let mut rate = (Instant::now(), 0u32);
-    let mut gather = false;
+    let mut burst = Burst { second: Instant::now(), starts: 0, many: false, killed: None };
     // when the table was compared with /proc, how large it was, and who was missing there
     let mut pruned = (Instant::now(), table.len());
     let mut gone: HashSet<i32> = HashSet::new();
@@ -156,10 +175,7 @@ fn main() {
             gone = table.keys().filter(|p| !now.is_empty() && !now.contains(p)).copied().collect();
             pruned = (Instant::now(), table.len());
         }
-        if rate.0.elapsed() >= Duration::from_secs(1) {
-            gather = rate.1 > MANY;
-            rate = (Instant::now(), 0);
-        }
+        let gather = burst.gathers(Instant::now());
         let n = match if gather || stopping.is_some() { sock.recv_now(&mut data) } else { sock.recv(&mut data) } {
             Ok(n) => n,
             Err(e) => match e.raw_os_error() {
@@ -194,8 +210,7 @@ fn main() {
                 if what == PROC_EVENT_EXEC && ev + 24 <= d.len() {
                     let tgid = i32at(d, ev + 20);
                     changed(Some(tgid));
-                    rate.1 += 1;
-                    gather |= rate.1 > MANY;
+                    burst.starts += 1;
                     gone.remove(&tgid);
                     // one that is gone already is not the program that this process ran before, nor its parent
                     table.insert(tgid, read_proc(tgid).map_or(Info { uid: -1, comm: Vec::new(), cmd: Vec::new(), src: "gone" }, |i| Info { src: "exec", ..i }));
@@ -210,6 +225,7 @@ fn main() {
                         let info = table.remove(&tgid);
                         let sig = code & 0x7f;
                         if sig != 0 {
+                            burst.killed = Some(Instant::now());
                             let (info, src) = match info {
                                 Some(i) => {
                                     let s = i.src;
@@ -238,4 +254,31 @@ fn main() {
         }
     }
     emit(&format!("INFO stopping signal={}", stop_signal()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_gather_while_many_programs_start_and_none_is_killed() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut b = Burst { second: t, starts: MANY, many: false, killed: None };
+        assert!(!b.gathers(at(10)));
+        b.starts += 1;
+        assert!(b.gathers(at(20)));
+        // also in the next second, until it had few
+        assert!(b.gathers(at(1000)) && b.starts == 0 && b.gathers(at(1900)) && !b.gathers(at(2000)));
+        // a signal ended a process: each program is read at once, however many there are
+        b.starts = 10 * MANY;
+        b.killed = Some(at(2100));
+        assert!(!b.gathers(at(2200)));
+        for s in 3..12 {
+            b.starts = 10 * MANY;
+            assert!(!b.gathers(at(s * 1000)));
+        }
+        b.starts = 10 * MANY;
+        assert!(b.gathers(at(12_100)));
+    }
 }
