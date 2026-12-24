@@ -54,6 +54,73 @@ fn fast_path_equals_reference_path() {
     }
 }
 
+/// The script of a shell with a long command line whose start is not known: it is told as long as it is in what the event shows, and
+/// no other argument is taken for it.
+#[test]
+fn the_script_of_a_long_command_line() {
+    let script = format!("/tmp/amod-long-{}", std::process::id());
+    std::fs::write(&script, "read x\n").unwrap();
+    let (long, many) = ("x".repeat(120_000), vec!["/usr/bin/lsb_release"; 1000]);
+    let unknown = "<<< Skipped >>>";
+    for (options, more, path) in [(vec!["-e"; 40], vec![&long[..]; 3], &script[..]), (vec!["-e"; 40], many.clone(), &script), (vec!["-e"; 4000], many, unknown),
+                                  (vec!["-e"; 100_000], vec![], unknown)] {
+        let mut c = std::process::Command::new("sh").args(&options).arg(&script).args(&more).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        // spawn() can return before the kernel has put the new command line in place
+        while std::fs::read(format!("/proc/{}/cmdline", c.id())).unwrap().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let exe = std::fs::read_link(format!("/proc/{}/exe", c.id())).unwrap();
+        let line = |of: &str| {
+            CREATED.replace("tactic_exec_file_drop", "tactic_discovery_policy").replace("\"ID\":\"100.000:20\"", &format!("\"ID\":\"{:.3}:20\"", auditd_modular::now_s()))
+                .replace("\"pid\":501", &format!("\"pid\":{}", c.id())).replace("\"comm\":\"cp\",\"exe\":\"/usr/bin/cp\"", &format!("\"comm\":\"sh\",\"exe\":\"{}\"", exe.display()))
+                .replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", &format!("\"PID\":{{{}}}", of))
+        };
+        let mut out = Vec::new();
+        for of in ["\"EVENT_ID\":\"100.000:2\"", "\"START_TIME\":\"1.0\""] {
+            let (mut fast, mut slow) = (Enricher::new(1000, 64, 60.0), Enricher::new(1000, 64, 60.0));
+            let ln = line(of);
+            out.push((fast_line(&mut fast, ln.as_bytes()), slow_line(&mut slow, ln.as_bytes())));
+        }
+        c.kill().unwrap();
+        c.wait().unwrap();
+        for (a, b) in out {
+            assert_eq!(String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+            let v: Value = serde_json::from_slice(&a).unwrap();
+            let line = v["SYSCALL"]["PID"]["ARGV_STR"].as_str().unwrap();
+            assert!(line.len() < 10_100 && line.contains("<<< Skipped") && line.contains(&script) == (path == script), "{}", line);
+            assert_eq!(v["EVENT"]["Program"]["Path"].as_str(), Some(path), "{}", v["EVENT"]);
+        }
+    }
+    std::fs::remove_file(&script).unwrap();
+}
+
+/// Of a long list Laurel leaves out arguments in the middle and says so, or the last ones and says nothing: a later event has a mark there.
+#[test]
+fn what_laurel_left_out_of_a_program_start() {
+    let start = String::from_utf8(corpus().swap_remove(0)).unwrap();
+    let exec = &start[start.find("\"EXECVE\":{").unwrap()..];
+    let exec = &exec[..exec.find('}').unwrap() + 1];
+    let id = serde_json::from_str::<Value>(&start).unwrap()["ID"].as_str().unwrap().to_string();
+    for (record, argv) in [
+        (r#"{"argc":2,"ARGV":["bash","a"]}"#, serde_json::json!(["bash", "a"])),
+        (r#"{"argc":9,"ARGV":["bash",{"skipped_args":7,"skipped_bytes":900},"a"]}"#, serde_json::json!(["bash", "<<< Skipped: args=7, bytes=900 >>>", "a"])),
+        (r#"{"argc":9,"ARGV":["bash","a"]}"#, serde_json::json!(["bash", "a", "<<< Skipped: args=7 >>>"])),
+        (r#"{"argc":9,"ARGV":["bash",{"skipped_args":2,"skipped_bytes":900},"a"]}"#, serde_json::json!(["bash", "<<< Skipped: args=2, bytes=900 >>>", "a", "<<< Skipped: args=5 >>>"])),
+        (r#"{"ARGV":["bash","a"]}"#, serde_json::json!(["bash", "a"])),
+        (r#"{"argc":2,"ARGV":["bash",5]}"#, Value::Null),
+        (r#"{"argc":2,"ARGV":["bash",{"x":5}]}"#, Value::Null),
+    ] {
+        let start = start.replace(exec, &format!("\"EXECVE\":{}", record));
+        let later = CREATED.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", &format!("\"PID\":{{\"EVENT_ID\":\"{}\"}}", id));
+        for how in [fast_line, slow_line] {
+            let mut en = Enricher::new(1000, 64, 0.0);
+            how(&mut en, start.as_bytes());
+            let v: Value = serde_json::from_slice(&how(&mut en, later.as_bytes())).unwrap();
+            assert_eq!(v["SYSCALL"]["PID"]["ARGV"], argv, "{}", record);
+        }
+    }
+}
+
 #[test]
 fn enrichment_adds_parent_command_line() {
     let mut en = Enricher::new(1000, 64, 0.0);

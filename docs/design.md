@@ -187,7 +187,7 @@ Laurel reads `/etc/laurel/config.toml` only at start: after a config change run 
 | `SYSCALL.ARGV` | Syscall arguments a0–a3 as **hex strings** |
 | `SYSCALL.SPAWNED_BY` | Parent: `EVENT_ID` (or `START_TIME` for processes started before auditing), `pid`, `comm`, `exe` |
 | `SYSCALL.PPID.EVENT_ID` | Event in which the parent (`ppid`) was last exec'd (lab-observed); join key to its `EXECVE` |
-| `SYSCALL.PPID.ARGV`, `.ARGV_STR` | Enricher: parent command line (Sysmon `ParentCommandLine`) |
+| `SYSCALL.PPID.ARGV`, `.ARGV_STR` | Enricher: parent command line (Sysmon `ParentCommandLine`). Of one over 10 000 bytes, here and in the next rows, a mark stands for what is left out: `<<< Skipped: bytes=N >>>` inside an argument, `<<< Skipped: args=N, bytes=N >>>` for some of them |
 | `EVENT.EventID`, `.EventName`, `.DET`, `.MITRE` | Enricher: Sysmon-style event type, second field of every event ([event-ids.md](event-ids.md)) |
 | `SYSCALL.SPAWNED_BY.ARGV`, `.ARGV_STR` | Enricher: only when `SPAWNED_BY` differs from `PPID` (the image replaced by an exec without fork) |
 | `SYSCALL.PID.ARGV`, `.ARGV_STR` | Enricher, non-exec events: command line of the acting process (who connected, wrote, deleted) |
@@ -236,8 +236,19 @@ follows Laurel's log and fills it in:
    skipped) and `reason=restart` is written. A state file written as a whole is on disk before the rename that
    publishes it. A write error on the output stops the enricher (exit 1, systemd restarts it) before the position is
    saved: nothing is skipped. A loss held back by the 10 s rate limit is reported when the 10 s are over.
-1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 20 000 and 48 MB, least recently used dropped first,
-   very long ones before all others when they fill more than half of it; all are kept across restarts).
+1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 20 000 and 48 MB, least recently used dropped first; all
+   are kept across restarts). It repeats at most 10 000 bytes of a command line: so much Laurel logs of the arguments of an
+   exec event (`execve-argv-limit-bytes`), but a single one of 128 kB it passes on as it is, and `/proc` (step 3) gives
+   256 kB. Repeated in every event of the process and of its children, that filled the log, and the events were longer than
+   the Splunk add-on reads (65 536 characters). The exec event that `EVENT_ID` names has all that Laurel logged.
+   - The longest arguments lose their middle first (`<<< Skipped: bytes=N >>>`), so each is still at its place, above all
+     the script of an interpreter. When 300 bytes of each are still too many, arguments in the middle of the line are left
+     out: `<<< Skipped: args=N, bytes=N >>>`, as Laurel writes it.
+   - Where Laurel left some out of the exec event, the same mark is there. When these were the last ones, its event says
+     so only by an `EXECVE.argc` that is larger than the list: `<<< Skipped: args=N >>>` at the end.
+   - `<<< Skipped >>>` at the end: `/proc` had more than 256 kB, and how much nobody asked.
+   - An event has each command line as a list and as a text, so one with three of 10 000 bytes (its own, that of the
+     parent and that of the program that started it) still has some 83 000 characters.
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
    which the process was last exec'd (lab-observed; laurel(8) says only "the first event ID referring to the parent
    process or its start time"), and every successful exec is logged (module 10), so most lookups hit.

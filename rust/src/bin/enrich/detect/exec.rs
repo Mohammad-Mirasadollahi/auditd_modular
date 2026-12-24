@@ -22,7 +22,8 @@ use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use regex::Regex;
 use serde_json::{Map, Value};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
-use auditd_modular::program::{base, normalize_path, program, program_of, ran, stem, Program, Ran, INTERPRETERS, SHELLS};
+use auditd_modular::program::{base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, SHELLS};
+use crate::argv_cache::MARK;
 use crate::json::py_int;
 use super::agent::AgentOwner;
 use super::discovery::{self, installed_script};
@@ -105,6 +106,8 @@ struct Exec {
     exe: String,
     name: String,
     argv: Vec<String>,
+    /// so many of them stand behind the ones that Laurel left out of a long command line
+    behind: Option<usize>,
     /// SPAWNED_BY: the program that started this one
     parent: String,
 }
@@ -118,18 +121,36 @@ impl Exec {
         let n = |k: &str| sc.get(k).and_then(py_int);
         let set = |v: Option<i64>| v.filter(|x| *x != u32::MAX as i64 && *x >= 0);
         let exe = laurel_text(sc.get("exe")?.as_str()?);
-        let argv: Vec<String> = ev.get("EXECVE").and_then(|e| e.get("ARGV")).and_then(|a| a.as_array()).map(|a| {
-            a.iter().filter_map(|x| x.as_str()).map(laurel_text).collect()
-        }).unwrap_or_default();
+        let all = ev.get("EXECVE").and_then(|e| e.get("ARGV")).and_then(|a| a.as_array()).map_or(&[][..], |a| a);
+        let argv: Vec<String> = all.iter().filter_map(|x| x.as_str()).map(laurel_text).collect();
+        // Laurel has an object in their place, or nothing when they were the last ones: then there are fewer than it counted
+        let fewer = ev.get("EXECVE").and_then(|e| e.get("argc")).and_then(py_int).is_some_and(|n| n > all.len() as i64);
+        let behind = all.iter().position(|x| x.is_object()).map(|i| all.len() - 1 - i).or(fewer.then_some(0));
         let name = program(&exe, argv.first().map_or("", |s| s.as_str())).to_string();
         let parent = sc.get("SPAWNED_BY").and_then(|s| s.get("exe")).and_then(|e| e.as_str()).map(|e| stem(base(e)).to_string())
             .unwrap_or_default();
-        Some(Exec { pid: n("pid")?, ppid: n("ppid")?, uid: n("uid")?, auid: set(n("auid")), ses: set(n("ses")), exe, name, argv, parent })
+        Some(Exec { pid: n("pid")?, ppid: n("ppid")?, uid: n("uid")?, auid: set(n("auid")), ses: set(n("ses")), exe, name, argv, behind, parent })
+    }
+
+    fn ran(&self, cwd: Option<&[u8]>, id: &str) -> Ran {
+        match self.behind {
+            Some(n) => ran_as_far(&self.exe, &self.argv, self.argv.len().saturating_sub(n), cwd, id),
+            None => ran(&self.exe, &self.argv, cwd, id),
+        }
     }
 
     fn is_shell(&self) -> bool {
         SHELLS.contains(&self.name.as_str())
     }
+}
+
+/// What a program runs of whose arguments some were left out behind the first `n`. The script of an interpreter can be one of them: then
+/// the mark is its path, which no package has, and no argument behind it is taken for the script.
+pub(crate) fn ran_as_far(exe: &str, argv: &[String], n: usize, cwd: Option<&[u8]>, id: &str) -> Ran {
+    let mark = format!("{} >>>", MARK);
+    // twice, for an option can take the first one as its value
+    let (path, kind) = runs(exe, argv[..n].iter().chain([&mark, &mark]), cwd);
+    Ran { path: if path.ends_with(&mark) { mark } else { path }, kind, ..ran(exe, argv, None, id) }
 }
 
 /// The command behind sudo, doas and env: `sudo -u x VAR=1 bash` -> [bash].
@@ -369,7 +390,7 @@ impl Execs {
         let args = x.argv.get(1..).unwrap_or(&[]);
         let name = x.name.as_str();
         let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
-        self.ran.put(x.pid, t, ran(&x.exe, &x.argv, cwd.as_deref(), id));
+        self.ran.put(x.pid, t, x.ran(cwd.as_deref(), id));
 
         if let Some(m) = miner(&line) {
             // the search words of a grep are not a miner

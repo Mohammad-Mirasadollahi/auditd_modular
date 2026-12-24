@@ -38,7 +38,7 @@ and 125 (`NetworkBind`) the enricher adds two flat objects to `EVENT`, with Sysm
 | `Process.ProcessId` | `SYSCALL.pid` (thread group ID) | never |
 | `Process.ProcessGuid` | `SYSCALL.PID.EVENT_ID`: the `ID` of the process's exec event (EventID 1), as Sysmon's ProcessGuid joins events of one process | the process started before Laurel (then `ProcessStartTime` = `SYSCALL.PID.START_TIME`) |
 | `Process.Image` | `SYSCALL.exe`, the executable the kernel ran (not a name the process chose) | never |
-| `Process.CommandLine`, `CommandLineSource` | `exec`: its logged exec event; `proc`: `/proc/<pid>/cmdline` while it runs (a process started before Laurel, or forked without exec); `proctitle`: the event's own `PROCTITLE`, which the kernel cuts at 128 bytes (lab) | none of the three is available |
+| `Process.CommandLine`, `CommandLineSource` | `exec`: its logged exec event; `proc`: `/proc/<pid>/cmdline` while it runs (a process started before Laurel, or forked without exec); `proctitle`: the event's own `PROCTITLE`, which the kernel cuts at 128 bytes (lab). From the first two, at most 10 000 bytes, with a mark for what is left out of a longer one ([design](design.md#command-line-enricher-optional)) | none of the three is available |
 | `Process.Hashes` | `SHA256=` + Laurel's `EXE_HASH` | the file is larger than `exe-hash-size-limit` (10 MB), or was gone or not readable when Laurel hashed it |
 | `Process.User`, `LoginUser` | `SYSCALL.UID`, `SYSCALL.AUID` (names from Laurel; `LoginUser` is the user who logged in, kept across `sudo`/`su`) | Laurel could not translate them |
 | `Process.Service` | `SYSCALL.PID.systemd_service` | not a systemd service, or Laurel did not add it |
@@ -602,7 +602,7 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-119 | 3 | `Burst` | `Type` (`PortScan`, `HostSweep`), `Count`, `WindowSeconds`, `CountedBy` (`process`, `parent`), `ProcessId`, `Target` (address or network) |
 | DET-120 | 3 | `Directory` | `Service` (`LDAP`, `SMB`, `NFS`, `CloudMetadata`), `Target` |
 | DET-128 | 153 | `Process` | `ProcessId`, `ProcessGuid`, `Image`, `CommandLine`: from the program's exec event, also when the process was gone |
-| DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path`, `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`) |
+| DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path` (`<<< Skipped >>>`: a script among the arguments that were left out of a long command line), `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`) |
 | DET-130 | 154 (`HOST_INFO`) | `Discovery`, `Process` | `Information`: one kind; `Process` as for DET-128 |
 | DET-131 | 154 (`HOST_SURVEY`) | `Discovery`, `Process` | `Information`: the kinds; the process is the one that completed them |
 | DET-132 | 158 | `Network`, `Process` | [below](#bytes-sent-byte-count-watcher) |

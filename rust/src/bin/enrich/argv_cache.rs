@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
+use auditd_modular::{laurel_decode, laurel_encode, laurel_len};
 use serde_json::{Map, Value};
 use crate::fastmap::FastMap;
 use crate::json::js_str;
 
-/// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first (but see BIG).
+/// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first.
 /// The fragment (',"ARGV":[...],"ARGV_STR":"..."[,"ARGV_SOURCE":".."]') is built on first use and spliced into
 /// every event that refers to the process; once built, the list is dropped. Bounded by entries and by bytes.
 pub(crate) struct Entry {
@@ -25,9 +26,6 @@ pub(crate) struct ArgvCache {
     order: BTreeMap<u64, std::rc::Rc<str>>,
     seq: u64,
     pub(crate) bytes: usize,
-    /// what the big entries take of them, and a place in `order` that none of these is before
-    big: usize,
-    small: u64,
     /// entries put since the last save
     pub(crate) changes: u64,
     /// `seq` at the last save, and how much of this cache the rows of the saved file would take: 1 is all of it
@@ -39,10 +37,78 @@ const OVERHEAD: usize = 250;
 /// More arguments than that are kept as the fragment from the start: a list takes 65 bytes for each on top of its text, so
 /// thousands of one-letter arguments took ten times as much.
 const LONG: usize = 100;
-/// An entry over this part of the room is a big one. When the room is used up and the big ones have more than half of it, the
-/// oldest of them leaves, not the oldest of all. So an entry that is not big stays until 400 others came or were used, whatever
-/// these look like. 32 were enough without this: Laurel passes one argument of 128 kB on as it is, /proc gives 256 kB (procfs.rs).
-const BIG: usize = 800;
+/// So many bytes of a command line are repeated in other events: as many as Laurel logs of one with several arguments (10 000,
+/// execve-argv-limit-bytes in laurel/config.toml) and a mark. One argument of 128 kB it passes on as it is, and /proc gives 256 kB
+/// (procfs.rs): each event of such a process took 0.26 MB, so 2 000 of them turned the final log over (lab).
+const LINE: usize = 10_100;
+
+/// An argument that begins with this stands for others that were left out, as Laurel writes it (lab):
+/// `<<< Skipped: args=36675, bytes=110024 >>>`.
+pub(crate) const MARK: &str = "<<< Skipped";
+
+/// The arguments in `raw` (/proc/PID/cmdline) as Laurel writes them. When they are too many bytes, the longest ones lose their
+/// middle first: each is still at its place, above all the script of an interpreter. When that is not enough, those in the
+/// middle of the line are left out. `whole`: the line has no more than that.
+pub(crate) fn shown(raw: &[u8], whole: bool) -> Vec<String> {
+    const LEAST: usize = 300;
+    let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+    let more = format!("{} >>>", MARK);
+    let room = if whole { LINE } else { LINE - more.len() - 1 };
+    let mut most = Some(usize::MAX).filter(|_| args.len() < room);
+    if most.is_some() && raw.len() > room / 3 {
+        let len: Vec<usize> = args.iter().map(|a| laurel_len(a)).collect();
+        most = [usize::MAX, 9000, 4800, 2400, 1200, 600, LEAST].into_iter().find(|m| len.iter().map(|n| n.min(m) + 1).sum::<usize>() <= room);
+    }
+    let mut out: Vec<String>;
+    if let Some(n) = most {
+        out = args.iter().map(|a| part(a, n)).collect();
+    } else {
+        // as many as half of the room has place for, without the mark
+        let fit = |args: &mut dyn Iterator<Item = &&[u8]>| -> Vec<String> {
+            let mut n = 0;
+            args.map(|a| part(a, LEAST)).take_while(|a| { n += a.len() + 1; n <= room / 2 - 40 }).collect()
+        };
+        out = fit(&mut args.iter());
+        let rest = &args[out.len()..];
+        let end = fit(&mut rest.iter().rev());
+        // what is shown of an argument can be some bytes shorter than allowed, so that all of them have a place after all
+        let left_out = &rest[..rest.len() - end.len()];
+        if !left_out.is_empty() {
+            out.push(format!("{}: args={}, bytes={} >>>", MARK, left_out.len(), left_out.iter().map(|a| a.len() + 1).sum::<usize>()));
+        }
+        out.extend(end.into_iter().rev());
+    }
+    if !whole {
+        out.push(more);
+    }
+    out
+}
+
+/// An argument, or its beginning and its end when it is longer than that.
+fn part(a: &[u8], most: usize) -> String {
+    // the text is not shorter than the argument, so nothing else of a long one is shown; a character that is cut here is not either
+    let (front, end) = (&a[..a.len().min(most)], &a[a.len() - a.len().min(most)..]);
+    let (front, end) = (laurel_encode(front), laurel_encode(end));
+    if a.len() <= most && front.len() <= most {
+        return front;
+    }
+    let half = most / 2 - 20; // the mark needs some room
+    // not inside a character or a %xx of the encoding
+    let at = |t: &str, i: usize| {
+        let i = (0..=i).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0);
+        t.as_bytes()[i - 2..i].iter().rposition(|b| *b == b'%').map_or(i, |n| i - 2 + n)
+    };
+    let (x, y) = (&front[..at(&front, half)], &end[at(&end, end.len() - half)..]);
+    format!("{}{}: bytes={} >>>{}", x, MARK, a.len() - laurel_decode(x).len() - laurel_decode(y).len(), y)
+}
+
+/// The same for arguments that Laurel wrote, in an event or in the saved file.
+fn short(argv: Vec<String>) -> Vec<String> {
+    if argv.iter().map(|a| a.len() + 1).sum::<usize>() <= LINE {
+        return argv;
+    }
+    shown(&argv.iter().map(|a| laurel_decode(a)).collect::<Vec<_>>().join(&0), true)
+}
 
 fn list_size(a: &[String]) -> usize {
     // characters, not bytes, as the Python version counted them (same eviction order)
@@ -77,8 +143,7 @@ fn build_fragment(argv: &[String], src: &str) -> Vec<u8> {
 
 impl ArgvCache {
     pub(crate) fn new(limit: usize, max_bytes: usize) -> ArgvCache {
-        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, big: 0, small: 0, changes: 0,
-                    saved: 0, rows: 0.0 }
+        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, changes: 0, saved: 0, rows: 0.0 }
     }
 
     fn touch(&mut self, k: &str) {
@@ -90,27 +155,11 @@ impl ArgvCache {
         }
     }
 
-    fn is_big(&self, size: usize) -> bool {
-        size > self.max_bytes / BIG
-    }
-
-    /// An entry takes `to` bytes now, and took `from`.
-    fn resize(&mut self, from: usize, to: usize) {
-        let big = |n| if self.is_big(n) { n } else { 0 };
-        (self.big, self.bytes) = (self.big + big(to) - big(from), self.bytes + to - from);
-    }
-
     fn trim(&mut self) {
         while !self.d.is_empty() && (self.d.len() > self.limit || self.bytes > self.max_bytes) {
-            let mut oldest = self.order.iter().next();
-            if self.bytes > self.max_bytes && self.big > self.max_bytes / 2 {
-                oldest = self.order.range(self.small..).find(|(_, k)| self.is_big(esize(&self.d[&***k]))).or(oldest);
-            }
-            let &s = oldest.unwrap().0;
-            self.small = self.small.max(s);
-            let k = self.order.remove(&s).unwrap();
+            let (_, k) = self.order.pop_first().unwrap();
             if let Some(e) = self.d.remove(&*k) {
-                self.resize(esize(&e), 0);
+                self.bytes -= esize(&e);
             }
         }
     }
@@ -125,6 +174,7 @@ impl ArgvCache {
     }
 
     pub(crate) fn put(&mut self, k: &str, argv: Vec<String>, source: &str) {
+        let argv = short(argv);
         let frag = (argv.len() > LONG).then(|| build_fragment(&argv, source));
         self.insert(k, argv, source, frag);
     }
@@ -132,12 +182,12 @@ impl ArgvCache {
     /// `frag` is kept in place of the list.
     fn insert(&mut self, k: &str, argv: Vec<String>, source: &str, frag: Option<Vec<u8>>) {
         if let Some(old) = self.d.remove(k) {
-            self.resize(esize(&old), 0);
+            self.bytes -= esize(&old);
             self.order.remove(&old.seq);
         }
         self.seq += 1;
         let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag: frag.map(std::rc::Rc::new), seq: self.seq, row: 0.0 };
-        self.resize(0, esize(&e));
+        self.bytes += esize(&e);
         let key: std::rc::Rc<str> = k.into();
         self.order.insert(self.seq, key.clone());
         self.d.insert(key, e);
@@ -151,13 +201,11 @@ impl ArgvCache {
         if let Some(f) = &e.frag {
             return Some(f.clone());
         }
-        let (before, seq) = (esize(e), e.seq);
+        let before = esize(e);
         let f = std::rc::Rc::new(build_fragment(e.argv.as_ref().unwrap(), &e.source));
         e.frag = Some(f.clone());
         e.argv = None;
-        let after = esize(e);
-        self.resize(before, after);
-        self.small = self.small.min(seq); // it can be a big one now
+        self.bytes = self.bytes + esize(e) - before;
         self.trim();
         Some(f)
     }
@@ -308,7 +356,7 @@ impl ArgvCache {
         if let (Some(k), Some(argv), Some(src)) = (r.get(0).and_then(|v| v.as_str()), r.get(1).and_then(|v| v.as_array()),
                                                   r.get(2).and_then(|v| v.as_str())) {
             if argv.iter().all(|a| a.is_string()) {
-                let argv: Vec<String> = argv.iter().map(|a| a.as_str().unwrap().to_string()).collect();
+                let argv = short(argv.iter().map(|a| a.as_str().unwrap().to_string()).collect());
                 // The smaller of the two forms: then all that was in the cache at the stop fits again, whatever form it had. As
                 // lists, 10 645 of 17 189 command lines of a compiler did.
                 let frag = Some(build_fragment(&argv, src)).filter(|f| f.len() < list_size(&argv));
@@ -453,42 +501,25 @@ mod tests {
         assert!(c.fragment("k").is_none());
     }
 
-    /// Whatever the command lines look like, it takes as many of them to push an entry out as with the limits of 100 000 entries
-    /// and 128 MB before, when 406 lists of 5 000 arguments did it. Laurel passes on 10 000 bytes of each (laurel/config.toml) or
-    /// one argument of 128 kB (lab), /proc gives 256 kB (procfs.rs), and a control character is written with three.
+    /// Whatever the command lines look like, it takes 1 000 of them to push an entry out. With the limits of 100 000 entries and
+    /// 128 MB before, 406 lists of 5 000 arguments did it, and 32 with 48 MB while entries were as long as /proc gave them.
     #[test]
     fn a_few_long_command_lines_do_not_empty_the_cache() {
-        let shapes = [vec!["x".to_string(); 5000], vec!["\u{1}".to_string(); 5000], vec!["\u{1}".repeat(10_000)], vec!["x".repeat(100); 100],
-                      vec!["%01".repeat(128 << 10)], vec!["%01".repeat(128 << 10); 2]];
+        let shapes = [vec!["x".to_string(); 5000], vec!["\"".to_string(); 5000], vec!["\"".repeat(10_000)], vec!["x".repeat(100); 100],
+                      vec!["%01".repeat(128 << 10)], vec!["\\".repeat(128 << 10); 2], vec![String::new(); 10_000]];
         for (argv, used) in shapes.iter().flat_map(|a| [(a, false), (a, true)]) {
+            let argv = short(argv.clone()); // once is enough
             let mut c = ArgvCache::new(20_000, 48 << 20);
             c.put("first", vec!["sh".into()], "exec");
-            for i in 0..406 {
+            for i in 0..1000 {
                 c.put(&i.to_string(), argv.clone(), "exec");
                 if used {
                     c.fragment(&i.to_string());
                 }
             }
+            assert_eq!(c.bytes, c.d.values().map(esize).sum::<usize>());
             assert!(c.contains("first"), "{} arguments, referred to: {}, {} bytes", argv.len(), used, c.bytes);
         }
-        // the big ones leave in the order of their use, and half of the room is theirs: 399 that are just not big push nothing out
-        let mut c = ArgvCache::new(20_000, 48 << 20);
-        c.put("first", vec!["sh".into()], "exec");
-        c.put("grows", vec!["x".repeat(40_000)], "exec");
-        for i in 0..100 {
-            c.put(&format!("big{}", i), shapes[5].clone(), "proc");
-            assert!(c.contains("big0"));
-        }
-        assert!(!c.contains("big1") && c.contains("big99") && c.bytes > 47 << 20);
-        c.fragment("grows"); // twice the size: a big one now, and the oldest of them
-        c.put("big100", shapes[5].clone(), "proc");
-        assert!(!c.contains("grows"));
-        for i in 0..399 {
-            c.put(&i.to_string(), vec!["x".repeat((48 << 20) / BIG - 65 - OVERHEAD)], "exec");
-        }
-        assert!(["first", "0", "big99"].iter().all(|k| c.contains(k)));
-        let sizes: Vec<usize> = c.d.values().map(esize).collect();
-        assert_eq!((c.bytes, c.big), (sizes.iter().sum(), sizes.iter().filter(|n| c.is_big(**n)).sum()));
         // as a list or as the fragment: the same fields, the same row in the saved file
         let mut c = ArgvCache::new(9, 1 << 20);
         for n in [LONG, LONG + 1] {
@@ -501,6 +532,75 @@ mod tests {
             assert!(c.row("k", &mut row));
             assert_eq!(serde_json::from_slice::<Value>(&row).unwrap(), serde_json::json!(["k", argv, "proc"]));
         }
+    }
+
+    #[test]
+    fn a_long_command_line_is_shortened() {
+        let len = |a: &[String]| a.iter().map(|x| x.len() + 1).sum::<usize>();
+        let list = |a: &[&str]| -> Vec<String> { a.iter().map(|x| x.to_string()).collect() };
+        // all of it where Laurel logs all of it, and a list of Laurel's with the mark in it
+        let cut = [&vec!["x".to_string(); 2500][..], &["<<< Skipped: args=36675, bytes=110024 >>>".into()], &vec!["x".into(); 2500]].concat();
+        for a in [vec!["x".repeat(LINE - 1)], list(&["sh", "-c", &"y".repeat(LINE - 7)]), vec!["z".into(); LINE / 2], cut, vec![]] {
+            assert!(len(&a) <= LINE && short(a.clone()) == a);
+        }
+        // the longest arguments lose their middle, and no argument its place
+        for x in ["x", "\u{62e}", "%01", "%d8a", "\"", "\u{10ffff}"] {
+            for (before, after) in [(&["java", "-cp"][..], &["Main", "-v"][..]), (&["bash", "--rcfile"], &["/srv/tool.sh", "a b", ""]), (&["sh", "-c"], &[]), (&[], &[])] {
+                for (n, more) in [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (5, 7), (25, 0), (25, 1)] {
+                    let long = "a".repeat(more) + &x.repeat(20_000 / x.len());
+                    let a = [list(before), vec![long.clone(); n], list(after)].concat();
+                    let s = short(a.clone());
+                    let k = before.len();
+                    assert_eq!((s.len(), &s[..k], &s[k + n..]), (a.len(), &a[..k], &a[k + n..]), "{} {} {}", x, n, more);
+                    assert!(len(&s) <= LINE && len(&s) > LINE / 3, "{} {}: {}", x, n, len(&s));
+                    for y in &s[k..k + n] {
+                        let (p, q) = (y.find(MARK).unwrap(), y.find(" >>>").unwrap() + 4);
+                        assert!(long.starts_with(&y[..p]) && long.ends_with(&y[q..]) && p > 120 && y.len() - q > 120, "{} {} {}", x, n, y);
+                        let bytes = |x: &str| laurel_decode(x).len();
+                        assert_eq!(y[p..q], format!("<<< Skipped: bytes={} >>>", bytes(&long) - bytes(&y[..p]) - bytes(&y[q..])));
+                    }
+                    assert_eq!(short(s.clone()), s); // as it is after a restart
+                }
+            }
+        }
+        // too many arguments: the ones in the middle
+        for (n, x) in [(100_000, "-u"), (5_000, "-u"), (200, &"y".repeat(400)[..]), (30_000, "")] {
+            let mut a = vec!["python3".to_string()];
+            a.extend((0..n).map(|i| if x.is_empty() { String::new() } else { format!("{}{}", x, i) }));
+            a.push("/srv/tool.py".into());
+            let s = short(a.clone());
+            let m = s.iter().position(|x| x.starts_with(MARK)).unwrap();
+            assert!(len(&s) <= LINE && len(&s) > LINE - 800 && m > 9 && s.len() - m > 9, "{} {} {}", n, m, len(&s));
+            let whole = x.len() < 300;
+            assert!(!whole || a.starts_with(&s[..m]) && a.ends_with(&s[m + 1..]), "{} {}", n, m);
+            let left = &a[m..a.len() - (s.len() - m - 1)];
+            assert_eq!(s[m], format!("<<< Skipped: args={}, bytes={} >>>", left.len(), len(left)));
+            assert_eq!(short(s.clone()), s);
+        }
+        // some more than have a place with 300 bytes each: what is shown of one is a little less, so that nothing or little is left out
+        for (n, x, k) in (25..60).flat_map(|n| ["x", "%01", "\u{10ffff}"].map(|x| [296, 300, 304, 900].map(|k| (n, x, k)))).flatten() {
+            let a: Vec<String> = (0..n).map(|i| format!("{}{}", i, x.repeat(k / x.len()))).collect();
+            let s = short(a.clone());
+            let m = s.iter().position(|x| x.starts_with(MARK));
+            let end = m.map_or(0, |m| s.len() - m - 1);
+            let left = &a[m.unwrap_or(n)..n - end];
+            assert!(len(&s) <= LINE && s.len() == n - left.len() + usize::from(m.is_some()) && left.is_empty() == m.is_none(), "{} {} {}: {:?}", n, x, k, m);
+            assert!(m.map_or(true, |m| s[m] == format!("<<< Skipped: args={}, bytes={} >>>", left.len(), left.iter().map(|a| laurel_decode(a).len() + 1).sum::<usize>())));
+            let front = |i: usize| i.to_string() + x;
+            assert!(s[..m.unwrap_or(n)].iter().enumerate().all(|(i, y)| y.starts_with(&front(i))) && s[s.len() - end..].iter().enumerate().all(|(i, y)| y.starts_with(&front(n - end + i))));
+        }
+        // of a line that goes on nobody knows the end
+        for raw in [&b"sh\0-c\0read x"[..], &b"a\0".repeat(9000), &[b'y'; 50_000]] {
+            let s = shown(raw, false);
+            assert!(s.last().unwrap() == "<<< Skipped >>>" && s[0] == shown(raw, true)[0] && len(&s) <= LINE, "{}", s.len());
+            assert_eq!(short(s.clone()), s);
+        }
+        // from an event, from /proc and from the file of an older version
+        let (mut c, mut d) = (ArgvCache::new(9, 1 << 20), ArgvCache::new(9, 1 << 20));
+        c.put("k", vec!["x".repeat(131_000)], "exec");
+        d.load(&serde_json::json!([["k", ["x".repeat(131_000)], "exec"]]));
+        assert!(c.fields("k") == d.fields("k") && c.fragment("k").unwrap().len() < 2 * LINE + 100);
+        assert_eq!(short(vec!["x".repeat(131_000)]), shown(&[b'x'; 131_000], true));
     }
 
     #[test]

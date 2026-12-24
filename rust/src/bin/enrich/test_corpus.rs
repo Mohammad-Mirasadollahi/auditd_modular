@@ -31,6 +31,12 @@ fn connections() -> Vec<String> {
     v
 }
 
+/// The fields of EXECVE for this list of arguments (and what is behind it).
+fn with_argc(argv: &str) -> String {
+    let o: serde_json::Value = serde_json::from_str(&format!("{{\"ARGV\":{}}}", argv)).unwrap();
+    format!("\"argc\":{},\"ARGV\":{}", o["ARGV"].as_array().unwrap().len(), argv)
+}
+
 /// Events that the detections over program starts and files look for (detect/exec.rs, files.rs), each of them once.
 fn detected() -> Vec<String> {
     // a program start: process, parent, programs, arguments, more fields of SYSCALL
@@ -39,7 +45,7 @@ fn detected() -> Vec<String> {
         n += 1;
         PARENT.replace("100.000:1\"", &format!("200.{:03}:{}\"", n, n)).replace("\"pid\":500,", &format!("\"pid\":{},", pid))
             .replace("\"ppid\":1,", &format!("\"ppid\":{},", ppid)).replace("/usr/bin/bash", exe)
-            .replace("[\"bash\",\"-c\",\"echo \\\"hi\\\" \\\\ خ\\t\"]", argv)
+            .replace("\"argc\":3,\"ARGV\":[\"bash\",\"-c\",\"echo \\\"hi\\\" \\\\ خ\\t\"]", &with_argc(argv))
             .replace("\"UID\":\"root\"", &format!("\"SPAWNED_BY\":{{\"EVENT_ID\":\"200.000:0\",\"pid\":{},\"comm\":\"x\",\"exe\":\"{}\",\"pid\":{}}},{}\"UID\":\"root\"",
                                                  ppid, parent, ppid, more))
     };
@@ -84,7 +90,7 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
     let child = PARENT.replace("100.000:1\",\"SYSCALL", "100.000:2\",\"SYSCALL")
         .replace("\"PID\":{\"EVENT_ID\":\"100.000:1\"},\"PPID\":{\"START_TIME\":\"1.0\"}",
                  "\"PID\":{\"EVENT_ID\":\"100.000:2\"},\"PPID\":{\"EVENT_ID\":\"100.000:1\"}")
-        .replace("[\"bash\",\"-c\",\"echo \\\"hi\\\" \\\\ خ\\t\"]", "[\"ls\",\"-l\"]");
+        .replace("\"argc\":3,\"ARGV\":[\"bash\",\"-c\",\"echo \\\"hi\\\" \\\\ خ\\t\"]", &with_argc("[\"ls\",\"-l\"]"));
     let open = r#"{"ID":"100.000:3","SYSCALL":{"arch":"0xc000003e","syscall":257,"success":"yes","exit":3,"items":1,"ppid":500,"pid":501,"auid":1000,"uid":0,"comm":"ls","exe":"/usr/bin/ls","key":null,"ARGV":["0xffffff9c","0x55","0x0","0x0"],"ARCH":"x86_64","SYSCALL":"openat","PID":{"EVENT_ID":"100.000:2"},"PPID":{"EVENT_ID":"100.000:1"},"SPAWNED_BY":{"EVENT_ID":"100.000:1","pid":500,"comm":"bash"}},"PATH":[{"name":"/etc/shadow"}]}"#;
     let mut v: Vec<String> = vec![
         PARENT.into(), child.clone(), open.into(),

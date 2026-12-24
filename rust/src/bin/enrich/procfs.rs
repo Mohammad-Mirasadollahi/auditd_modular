@@ -2,12 +2,13 @@
 
 use std::fs::File;
 use std::io::Read;
-use auditd_modular::{laurel_decode, laurel_encode};
+use auditd_modular::laurel_decode;
 use serde_json::Value;
+use crate::argv_cache::shown;
 
-/// Laurel cuts the command lines that it logs shorter than this. Without a limit one process could fill the memory: its arguments
-/// can be 6 MB (execve(2) https://man7.org/linux/man-pages/man2/execve.2.html), and it can say that they are a terabyte that it
-/// never touched (prctl(2) PR_SET_MM_MAP https://man7.org/linux/man-pages/man2/prctl.2.html).
+/// So much of it is read, and 10 000 bytes are shown (argv_cache.rs). Without a limit one process could fill the memory: its arguments can be
+/// 6 MB (execve(2) https://man7.org/linux/man-pages/man2/execve.2.html), and it can say that they are a terabyte that it never
+/// touched (prctl(2) PR_SET_MM_MAP https://man7.org/linux/man-pages/man2/prctl.2.html).
 const MAX_LINE: u64 = 256 << 10;
 
 /// comm check: None = no check; Some(None) = a logged comm that is not a string (never matches).
@@ -40,15 +41,20 @@ pub(crate) fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
         }
     }
     let mut raw = Vec::new();
-    File::open(format!("/proc/{}/cmdline", pid)).ok()?.take(MAX_LINE).read_to_end(&mut raw).ok()?;
+    File::open(format!("/proc/{}/cmdline", pid)).ok()?.take(MAX_LINE + 1).read_to_end(&mut raw).ok()?;
     if raw.is_empty() {
         return None; // kernel threads and zombies have an empty cmdline
+    }
+    let whole = raw.len() as u64 <= MAX_LINE;
+    if !whole {
+        // only the beginning of the last argument is there
+        raw.truncate(memchr::memrchr(0, &raw).unwrap_or(raw.len()));
     }
     while raw.last() == Some(&0) {
         raw.pop();
     }
     // written as Laurel writes the command lines it logs, so a command line looks the same from both sources
-    Some(raw.split(|&b| b == 0).map(laurel_encode).collect())
+    Some(shown(&raw, whole))
 }
 
 pub(crate) fn event_time(eid: &str) -> f64 {
@@ -78,7 +84,9 @@ mod tests {
         c.kill().unwrap();
         c.wait().unwrap();
         let a = read.unwrap();
-        assert_eq!((a.len(), a.iter().map(|x| x.len() + 1).sum::<usize>() as u64), (6, MAX_LINE + 1));
+        // of the third one only the beginning is read
+        assert!(a[..3] == ["sh", "-c", "read x"] && a.len() == 6 && a[5] == "<<< Skipped >>>", "{:?}", a);
+        assert!(a[3..5].iter().all(|x| x.starts_with("aaa") && x.contains("<<< Skipped: bytes=") && x.ends_with("aaa")), "{:?}", a);
     }
 
     #[test]

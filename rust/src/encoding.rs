@@ -7,12 +7,16 @@ use memchr::memchr;
 /// (two lowercase hex digits); everything else, valid non-ASCII UTF-8 included, unchanged (lab, docs/config.md
 /// section 6).
 pub fn laurel_encode(raw: &[u8]) -> String {
+    fn hex(out: &mut String, b: u8) {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        out.extend(['%', DIGITS[usize::from(b >> 4)] as char, DIGITS[usize::from(b & 15)] as char]);
+    }
     fn push(out: &mut String, s: &str) {
         for c in s.chars() {
             match c {
                 '%' => out.push_str("%25"),
                 '+' => out.push_str("%2b"),
-                c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("%{:02x}", c as u32)),
+                c if (c as u32) < 0x20 || c as u32 == 0x7f => hex(out, c as u8),
                 // measured on Laurel 0.8.2 (echo with each of these in an argument): the byte order mark is
                 // written as %ef%bb%bf; U+2028, U+0085, U+200B, U+00AD, U+FFFE, U+202E and others stay as they are
                 '\u{feff}' => out.push_str("%ef%bb%bf"),
@@ -32,13 +36,26 @@ pub fn laurel_encode(raw: &[u8]) -> String {
                 let (ok, bad) = rest.split_at(e.valid_up_to());
                 push(&mut out, std::str::from_utf8(ok).unwrap());
                 let n = e.error_len().unwrap_or(bad.len());
-                for b in &bad[..n] {
-                    out.push_str(&format!("%{:02x}", b));
-                }
+                bad[..n].iter().for_each(|b| hex(&mut out, *b));
                 rest = &bad[n..];
             }
         }
     }
+}
+
+/// The length of what laurel_encode() makes of it.
+pub fn laurel_len(raw: &[u8]) -> usize {
+    let (mut n, mut rest) = (0, raw);
+    while !rest.is_empty() {
+        let (ok, bad) = match std::str::from_utf8(rest) {
+            Ok(_) => (rest.len(), 0),
+            Err(e) => (e.valid_up_to(), e.error_len().unwrap_or(rest.len() - e.valid_up_to())),
+        };
+        let marks = rest[..ok].windows(3).filter(|w| w == b"\xef\xbb\xbf").count();
+        n += ok + 2 * rest[..ok].iter().filter(|b| matches!(b, b'%' | b'+' | 0..=0x1f | 0x7f)).count() + 6 * marks + 3 * bad;
+        rest = &rest[ok + bad..];
+    }
+    n
 }
 
 /// Untrusted text in a USER record, as audit writes it: quoted when it is printable ASCII without space, " ' or
@@ -99,6 +116,19 @@ mod tests {
         assert_eq!(laurel_encode(b"g\xc3h"), "g%c3h");
         assert_eq!(laurel_encode("a\u{feff}b".as_bytes()), "a%ef%bb%bfb");
         assert_eq!(laurel_encode("\u{2028}\u{85}\u{200b}\u{ad}\u{fffe}\u{202e}".as_bytes()), "\u{2028}\u{85}\u{200b}\u{ad}\u{fffe}\u{202e}");
+    }
+
+    #[test]
+    fn the_length_of_encoded_text() {
+        let parts = [&b"plain text"[..], b"%", b"+", b"\0", b"\x1f", b"\x7f", b" ", "\u{e9}".as_bytes(), "\u{feff}".as_bytes(), "\u{10ffff}".as_bytes(), b"\xff", b"\xc3", b"\xe2\x82", b"\xef\xbb", b"\xbf"];
+        let mut x = 7u64;
+        for n in 0..20_000 {
+            let raw: Vec<u8> = (0..n % 9).flat_map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                parts[(x >> 33) as usize % parts.len()]
+            }).copied().collect();
+            assert_eq!(laurel_len(&raw), laurel_encode(&raw).len(), "{:?}", raw);
+        }
     }
 
     #[test]

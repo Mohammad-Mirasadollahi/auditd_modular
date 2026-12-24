@@ -574,10 +574,20 @@ saved command lines, one event a second, every third a program start, Laurel's l
 The whole file of saved command lines (10.7 MB) was written every five minutes; now new ones are added to it. After 14 hours the enricher
 held 138 MB, because its cache took 100 000 command lines or 128 MB; it takes 20 000 or 48 MB now. Events refer to programs that were
 used lately: in half an hour of the final log (13 769 program starts) 99.95 % of 170 525 references went back to the last 1 000 used
-command lines, and the furthest to the 5 695th. It still takes at least 400 program starts or forks to push one out, whatever these look like
-(calculated). Only command lines that take more than 63 kB of the cache push each other out sooner, once they fill more than half of it:
-Laurel passes on one argument of 128 kB as it is, and `/proc` gives up to 256 kB. Before, about 170 program starts with such an argument or
-14 forks of a program with 2 MB of arguments emptied the whole cache.
+command lines, and the furthest to the 5 695th. It takes at least 1 000 program starts or forks to push one out, whatever these look like
+(a unit test). Before, about 170 program starts with an argument of 128 kB or 14 forks of a program with 2 MB of arguments emptied the whole cache.
+
+**Long command lines.** Laurel leaves out the middle of a command line over 10 000 bytes, but passes on one argument of 128 kB as it is, and `/proc` gives
+the enricher up to 256 kB. All of that was repeated in every event of such a process and of its children. Now the enricher repeats at most 10 000 bytes
+([design.md](design.md#command-line-enricher-optional) says which); the exec event has the rest. Lab, 2026-12-24, made-up events of a program with one
+argument of 131 000 characters that deletes files:
+
+| | Before | After |
+| :--- | ---: | ---: |
+| Bytes of one event | 262 758 | 18 736 |
+| 2 000 events (the final log keeps 500 MB) | 526 MB | 37 MB |
+| CPU of the enricher for one event | 152 us | 27 us |
+| Memory after 1 500 starts of an interpreter with a script name of 100 000 characters | 201 MB | 42 MB |
 
 An event that comes to a quiet log is in the final log after 0.1 s, before after 0 to 0.2 s. The enricher was killed 120 times in the
 middle of its work, saving every 0.3 s instead of 30: no event was lost, no line was broken and no command line was missing.

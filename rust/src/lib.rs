@@ -11,7 +11,7 @@ mod sha256;
 mod signals;
 mod time;
 
-pub use encoding::{audit_text, laurel_decode, laurel_encode, laurel_text};
+pub use encoding::{audit_text, laurel_decode, laurel_encode, laurel_len, laurel_text};
 pub use netlink::{ack_status, audit_status, audit_user, nlmsg, AuditStatus, Netlink, AUDIT_GET, AUDIT_USER, NETLINK_AUDIT,
                   NLM_F_ACK, NLM_F_REQUEST};
 pub use signals::{install_reload_signal, install_signals, reload_pending, signal_fd, stop_signal, take_reload};

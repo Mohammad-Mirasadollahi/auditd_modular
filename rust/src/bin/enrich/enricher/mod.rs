@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use auditd_modular::config::Config;
 use auditd_modular::pick::Pick;
-use crate::argv_cache::ArgvCache;
+use crate::argv_cache::{ArgvCache, MARK};
 use crate::detect::{self, Detector};
 use crate::fastmap::FastMap;
 use crate::file_drop::{DropReader, TARGET_FIELDS};
@@ -167,18 +167,27 @@ impl Enricher {
         }
     }
 
+    /// The command line in an exec event. Of a long one Laurel leaves out arguments in the middle and has an object with their number
+    /// there, or it leaves out the last ones and has nothing there (lab): there is a mark at both places.
     fn own_argv(ev: &Map<String, Value>) -> Option<Vec<String>> {
-        for (rec, f) in [("EXECVE", "ARGV"), ("PROCTITLE", "ARGV")] {
-            if let Some(a) = ev.get(rec).and_then(|r| r.as_object()).and_then(|r| r.get(f)).and_then(|a| a.as_array()) {
-                // a list with anything but strings is not a command line (the Python version could not join it)
-                return if a.iter().all(|x| x.is_string()) {
-                    Some(a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
-                } else {
-                    None
-                };
-            }
+        let list = |rec: &str| ev.get(rec)?.get("ARGV")?.as_array();
+        let Some(all) = list("EXECVE") else {
+            return list("PROCTITLE")?.iter().map(|x| x.as_str().map(String::from)).collect();
+        };
+        let mut left_out = 0;
+        // a list with anything else is not a command line
+        let mut argv = all.iter().map(|x| {
+            x.as_str().map(String::from).or_else(|| {
+                let n = x.get("skipped_args")?.as_u64()?;
+                left_out += n;
+                Some(format!("{}: args={}, bytes={} >>>", MARK, n, x.get("skipped_bytes")?))
+            })
+        }).collect::<Option<Vec<_>>>()?;
+        let known = argv.len() as u64 - u64::from(left_out > 0) + left_out;
+        if let Some(n) = ev["EXECVE"].get("argc").and_then(|n| n.as_u64()).filter(|n| *n > known) {
+            argv.push(format!("{}: args={} >>>", MARK, n - known));
         }
-        None
+        Some(argv)
     }
 
     /// Cache key of the entry for an event ID, after reading /proc if needed; None when unknown.

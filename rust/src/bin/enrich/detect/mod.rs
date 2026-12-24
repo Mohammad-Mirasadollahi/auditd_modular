@@ -24,6 +24,7 @@ use crate::history::{watcher_event, HISTORY_ID};
 use auditd_modular::package::Packages;
 use auditd_modular::program::{ran, Ran};
 use auditd_modular::{laurel_encode, laurel_text};
+use crate::argv_cache::MARK;
 use crate::json::{js_val, py_int};
 use crate::procfs::event_time;
 
@@ -81,7 +82,7 @@ const HISTORY_SECONDS: f64 = 10.0;
 /// renamed (EventIDs 11, 29 and 100): the fast path decodes no others, so a detection that needs one more adds it here.
 pub(crate) const EXEC_FIELDS: &[&str] = &[
     "ID", "SYSCALL.success", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.auid", "SYSCALL.ses", "SYSCALL.exe", "SYSCALL.LABELS",
-    "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
+    "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.argc", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
 ];
 pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
 /// The same for a connection (EventID 3): of one that a rule drops no others are decoded (connection.rs).
@@ -164,8 +165,12 @@ impl Detector {
         let argv: Vec<String> = sc.get("PID").and_then(|p| p.get("ARGV")).and_then(|a| a.as_array()).map(|a| {
             a.iter().filter_map(|x| x.as_str()).map(laurel_text).collect()
         }).unwrap_or_default();
-        // without a command line an interpreter says nothing about its script
-        Some(if argv.is_empty() { Ran { path: exe.clone(), exe, kind: "file", cmd: String::new(), id: String::new() } } else { ran(&exe, &argv, None, "") })
+        Some(match argv.iter().position(|a| a.starts_with(MARK)) {
+            // without a command line an interpreter says nothing about its script
+            _ if argv.is_empty() => Ran { path: exe.clone(), exe, kind: "file", cmd: String::new(), id: String::new() },
+            Some(n) => exec::ran_as_far(&exe, &argv, n, None, ""),
+            None => ran(&exe, &argv, None, ""),
+        })
     }
 
     /// DET-129: one of the behaviours of discovery by a program that no installed package has.
@@ -256,7 +261,7 @@ impl Detector {
 
     /// DET-181: a program of no package that asks to be traced.
     fn traced(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
-        let r = self.runs(ev, t).filter(|_| stealth::traces_itself(ev))?;
+        let r = if stealth::traces_itself(ev) { self.runs(ev, t)? } else { return None };
         (self.packages.ran(&r) == Some(false)).then(|| Finding::new(stealth::TRACED_DET).with("Program", program_object(&r, false)))
     }
 
@@ -487,6 +492,41 @@ mod tests {
         assert_eq!(record_field(m, "exe").as_deref(), Some("/tmp/x"));
         assert_eq!(record_field(m, "cmdline").as_deref(), Some("/tmp/x -a"));
         assert_eq!(record_field(m, "ppid"), None);
+    }
+
+    /// Of a long command line some arguments are left out: what stands behind them is not taken for the script.
+    #[test]
+    fn a_script_in_the_middle_of_a_long_line() {
+        let mark = format!("{} >>>", MARK);
+        let left_out = format!("{}: args=9, bytes=9000 >>>", MARK);
+        // the arguments in front, the kind and the path; a directory of the system, where a host without dpkg has packaged files only
+        for (exe, front, kind, path) in [
+            ("/usr/bin/python3.14", &["python3", "-B"][..], "script", &mark[..]), ("/usr/bin/python3.14", &["python3", "-B", "/srv/a.py"], "script", "/srv/a.py"),
+            ("/usr/bin/bash", &["bash", "-e"], "script", &mark), ("/usr/bin/bash", &["bash", "-e", "-o"], "script", &mark), ("/usr/bin/bash", &["bash", "--"], "script", &mark),
+            ("/usr/bin/bash", &["bash", "--rcfile"], "script", &mark), ("/usr/bin/bash", &["bash", "-ec", "id"], "file", "/usr/bin/bash"), ("/usr/bin/bash", &["bash", "-s"], "file", "/usr/bin/bash"),
+            ("/usr/bin/python3.14", &["python3", "-c", "x"], "inline", "/usr/bin/python3.14"), ("/usr/bin/ls", &["ls", "-l"], "file", "/usr/bin/ls"),
+        ] {
+            let list = |x: Value| Value::from(front.iter().map(|a| json!(a)).chain([x, json!("/usr/bin/lsb_release")]).collect::<Vec<_>>());
+            let event = |argv: Option<Value>| {
+                let mut e = json!({"SYSCALL": {"pid": 77, "exe": exe, "key": "tactic_discovery_policy", "PID": {}}});
+                argv.map(|a| e["SYSCALL"]["PID"]["ARGV"] = a);
+                e.as_object().unwrap().clone()
+            };
+            let ran = |d: &mut Detector, e: &Map<String, Value>| {
+                let r = d.runs(e, 11.0).unwrap();
+                let told = d.event(106, e, "11.0:2").first().map(|f| f.objects[0].1["Path"].as_str().unwrap().to_string());
+                assert!(kind != "script" || told.as_deref() == Some(path), "{:?}: {:?}", front, told);
+                (r.path, r.kind)
+            };
+            // a process whose start is not known
+            assert_eq!(ran(&mut Detector::new(), &event(Some(list(json!(left_out))))), (path.to_string(), kind), "{:?}", front);
+            // its start is known: Laurel says how many it left out, or it left out the last ones
+            for execve in [json!({"argc": 20, "ARGV": list(json!({"skipped_args": 9, "skipped_bytes": 9000}))}), json!({"argc": 20, "ARGV": front})] {
+                let mut d = Detector::new();
+                d.event(1, &picked(&json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe}, "EXECVE": execve, "CWD": {"cwd": "/usr/bin"}}), EXEC_FIELDS), "10.0:1");
+                assert_eq!(ran(&mut d, &event(None)), (path.to_string(), kind), "{:?} {}", front, execve);
+            }
+        }
     }
 
     #[test]

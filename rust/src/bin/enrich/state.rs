@@ -292,15 +292,14 @@ mod tests {
             st.save(&mut c, (1, i), false, false);
             assert!(d.start(10).2.contains("daemon"), "after {} more", i + 1);
         }
-        // a long one among other long ones, which leave before the many short ones
+        // among long ones, which take the bytes and not the places
         let d = Dir::new("long");
         let (mut st, _, mut c) = d.start(1000);
-        (0..500).for_each(|i| put(&mut c, &format!("s{}", i)));
         let long = |n: usize| vec!["x".repeat(n)];
         c.put("daemon", long(3000), "exec");
-        for i in 0..100 {
+        for i in 0..300 {
             c.put(&format!("k{}", i), long(40_000), "exec");
-            assert!(c.d.contains_key("s0") && (i % 8 > 0 || c.contains("daemon")));
+            assert!(i % 8 > 0 || c.contains("daemon"));
             st.save(&mut c, (1, i), false, false);
             assert!(d.start(1000).2.contains("daemon"), "after {} more long ones", i + 1);
         }
