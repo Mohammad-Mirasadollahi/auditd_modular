@@ -63,5 +63,5 @@ for ok, what in r:
 if not ok6:
     print("      events:", [(e["ID"], e.get("EVENT")) for e in ev])
 sys.exit(sum(1 for ok, _ in r if not ok))' "$CAP/EVENT-test78.json" "$f" "${pid:-0}" "$TAG-t78" "$mod"
-        tally 78 6
-        rm -f "$f"; lsmod | awk -v m="$mod" '$1 == m { f = 1 } END { exit !f }' && modprobe -r "$mod"; }
+        rm -f "$f"; tally 78 6   # tally sets f
+        lsmod | awk -v m="$mod" '$1 == m { f = 1 } END { exit !f }' && modprobe -r "$mod"; }

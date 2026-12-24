@@ -110,6 +110,7 @@ for i in range(4000000, 4000400): os.path.exists("/proc/%d/status" % i)
 time.sleep(1)' "$TAG-98c"
   ps -e >/dev/null; pgrep -x nosuch >/dev/null
   d=$(mktemp -d /var/tmp/acc98.XXXXXX); cp "$(readlink -f /usr/bin/ps)" "$d/ps"; "$d/ps" -e >/dev/null; rm -rf "$d"
+  sleep 4      # the watcher reads the count of the numbers tried every 3 s
   corr_check 98 6 <<'P'
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
