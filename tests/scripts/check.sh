@@ -39,6 +39,10 @@ bad=$(grep -nE '^[^#]*(\[\[ |function [a-z_]+ *(\(\)|\{)|\$\x27|<<<|echo -e |set
       tests/acceptance/run.sh tests/acceptance/lib.sh tests/acceptance/cases/*.sh \
       | grep -v 'awk\|python' || true)
 [ -z "$bad" ]; res $? "no bash-only constructs in the scripts${bad:+: $bad}"
+# variables that bash sets itself, where it is /bin/sh: LINES, for one, is the height of the terminal after each command
+bad=$(grep -nE '^([^#]*[^A-Za-z0-9_$#])?(LINES|COLUMNS|RANDOM|SRANDOM|SECONDS|EPOCH[A-Z]+|UID|EUID|PPID|GROUPS|DIRSTACK|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|SHLVL|LINENO|REPLY|OPTARG|BASH[A-Z_]*)=' \
+      scripts/*.sh scripts/deploy/*.sh tests/acceptance/run.sh tests/acceptance/lib.sh tests/acceptance/cases/*.sh || true)
+[ -z "$bad" ]; res $? "no variable that bash overwrites${bad:+: $bad}"
 # text that a wrong encoding broke
 bad=$(grep -lE $(printf '\303\242\342\202\254') scripts/*.sh scripts/deploy/*.sh tests/acceptance/run.sh \
       tests/acceptance/lib.sh tests/acceptance/cases/*.sh README.md docs/*.md 2>/dev/null || true)

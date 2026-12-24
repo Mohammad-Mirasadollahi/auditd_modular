@@ -5,3 +5,8 @@ After=auditd.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/auditd-modular-integrity
+# Its line in the journal and in syslog, in case auditd is down (systemd.exec(5)); run by hand, it calls logger(1) for that
+SyslogIdentifier=auditd-modular-integrity
+SyslogFacility=authpriv
+SyslogLevel=warning
+Environment=STDOUT_IS_SYSLOG=1
