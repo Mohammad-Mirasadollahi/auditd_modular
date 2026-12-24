@@ -98,6 +98,12 @@ report("DET-127 techniques", [], bool(g) and all({"T1083", "T1552.001"} <= set(e
 P
 }
 
+# dir_main <python file> [arg...]: `python3 /var/tmp` runs /var/tmp/__main__.py, and a package has that directory in its list.
+# A file of that name that is there already is left alone; the checkers look for it, and then say nothing about this part.
+dir_main() { m=/var/tmp/__main__.py; f=$1; shift
+  [ ! -e "$m" ] && [ ! -L "$m" ] || { echo "NOTE  $m is there already: \`python3 /var/tmp\` not tested"; return; }
+  cp "$f" "$m"; python3 -B /var/tmp "$@"; rm -f "$m"; }
+
 # 98: the list of processes read without ps
 t98() { corr_start 98 || return
   systemctl is-active --quiet auditd-modular-enumwatch || { echo "SKIP  #98 discovery watcher not running"; return; }
@@ -115,9 +121,11 @@ time.sleep(1)' "$TAG-98c"
   printf 'import os\nos.listdir("/proc")\n' > "$o/x.py"; printf 'opendir(my $d, "/proc"); readdir($d);\n' > "$o/x.pl"
   python3 -X /usr/bin/zgrep "$o/x.py" "$TAG-98X"; perl -I /usr/bin/zgrep "$o/x.pl" "$TAG-98I"
   # a script of a package, and a module of one's own that an option loads beside it
-  printf 'package List; opendir(my $d, "/proc"); readdir($d); 1;\n' > "$o/List.pm"; perl "-I$o" -MList /usr/bin/shasum "$TAG-98L" 2>/dev/null; rm -rf "$o"
+  printf 'package List; opendir(my $d, "/proc"); readdir($d); 1;\n' > "$o/List.pm"; perl "-I$o" -MList /usr/bin/shasum "$TAG-98L" 2>/dev/null
+  # a directory in the place of the script
+  dir_main "$o/x.py" "$TAG-98Y"; rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 9 <<'P'
+  corr_check 98 10 <<'P'
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 report("DET-128 list of processes", t("-98a"), len(t("-98a")) == 1 and "DET-128" in dets(t("-98a")[0]) and "T1057" in t("-98a")[0]["EVENT"]["MITRE"])
@@ -131,6 +139,9 @@ report("a copy of ps is reported", c, len(c) == 1 and "DET-129" in dets(c[0]))
 for o, s in (("X", "/x.py"), ("I", "/x.pl")):
     r = t("-98" + o); report("DET-129 script behind -%s and a file of a package" % o, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
 r = t("-98L"); report("DET-129 module of an option beside a script of a package", r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"].get("Preload") is True)
+import os.path
+r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
+    or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
 P
 }
 

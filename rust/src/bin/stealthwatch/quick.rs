@@ -78,7 +78,7 @@ impl Quick {
                 }
                 match program_of(&name, args.get(1..).unwrap_or(&[])) {
                     // (of php a file can be followed by the code that runs in its place)
-                    Program::File(f) => f.starts_with('/') && !(t.cut && name == "php") && self.packages.has(f) == Some(true),
+                    Program::File(f) => f.starts_with('/') && !(t.cut && name == "php") && self.packages.script(f) == Some(true),
                     // code that perl or python was given can change the command line that others see of it: the first one has to be kept
                     _ if !SHELLS.contains(&name.as_str()) => false,
                     Program::Text(_) => true,

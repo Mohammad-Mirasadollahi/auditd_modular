@@ -57,11 +57,7 @@ pub fn runs<A: Word>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: Option<&
             // a longer one is no path (open(2), ENAMETOOLONG), and what a process runs is remembered: with arguments of 128 kB, 4 500 starts
             // filled the memory that the enricher may have
             let f = &f[..f.len().min(libc::PATH_MAX as usize)];
-            let path = match cwd {
-                Some(d) if !f.starts_with(b"/") => String::from_utf8_lossy(&normalize_path(&[d, b"/", f].concat())).into_owned(),
-                _ => String::from_utf8_lossy(f).into_owned(),
-            };
-            (path, "script", preload)
+            (String::from_utf8_lossy(&absolute(f, cwd)).into_owned(), "script", preload)
         };
         match program_in(name, argv) {
             Program::File(f) => return script(f.as_ref(), cwd, false),
@@ -76,6 +72,15 @@ pub fn runs<A: Word>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: Option<&
         }
     }
     (exe.into(), "file", false)
+}
+
+/// The path of a file by its name in the directory `cwd` (when that is known). Behind a name ".." says nothing before someone has looked where that
+/// one leads: such a path stays as it is, and no package has one like that.
+pub(crate) fn absolute(name: &[u8], cwd: Option<&[u8]>) -> Vec<u8> {
+    let Some(d) = cwd.filter(|_| !name.starts_with(b"/")) else { return name.to_vec() };
+    let path = [d, b"/", name].concat();
+    let mut parts = name.split(|b| *b == b'/').filter(|p| !p.is_empty() && *p != b".").skip_while(|p| *p == b"..");
+    if parts.any(|p| p == b"..") { path } else { normalize_path(&path) }
 }
 
 /// The name of the program: that of the file the kernel ran; for a program with many names in one file (busybox), the

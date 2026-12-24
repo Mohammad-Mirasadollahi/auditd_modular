@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 # Tests 111-115: what is done to stay unseen (ATT&CK TA0005), DET-156 to DET-182, with a program of our own (tests/acceptance/stealth.c),
 # a script of our own (stealth.py) and renamed copies of installed programs. Sourced by tests/acceptance/run.sh (uses its helpers and
-# counters, and corr_start, corr_check of correlated.sh, coll_cat of collect.sh); not run on its own. Nothing leaves the host.
+# counters, and corr_start, corr_check of correlated.sh, dir_main of discovery.sh, coll_cat of collect.sh); not run on its own.
+# Nothing leaves the host.
 
 st_start() { # st_start <N>: sets d (a private directory with the test's program)
   systemctl is-active --quiet auditd-modular-stealthwatch || { echo "SKIP  #$1 stealthwatch not installed"; return 1; }
@@ -168,10 +169,12 @@ t115() { st_start 115 || return
   st login; "$d/tool" traced
   # the same by a script, behind an option whose value is a file of a package
   echo 'import ctypes; ctypes.CDLL(None).ptrace(0, 0, None, None)' > "$d/traced.py"; python3 -X /usr/bin/zgrep "$d/traced.py"
+  # in a directory that a package has in its list
+  dir_main "$d/traced.py" "$TAG-115dir"
   # a second Laurel, waiting for a pipe, ends as after a failed check of its own (abort(3)); SIGSEGV from outside it survives once
   mkfifo "$d/f"; (exec /usr/local/sbin/laurel -c "$d/f") & cp=$!; sleep 1; kill -ABRT $cp; wait $cp 2> /dev/null
   sleep 6
-  st_check 115 12 <<P
+  st_check 115 13 <<P
 FW, TAGC = "$fw", "$TAG"
 key = lambda k, w: [e for e in evs if k in dets(e) and w in json.dumps(e)]
 mit = lambda g, t: bool(g) and t in g[0]["EVENT"].get("MITRE", [])
@@ -187,6 +190,8 @@ lg = lambda a: [e for e in evs if "DET-180" in dets(e) and a in json.dumps(e)]
 report("DET-180 root with a password, a service's account", lg("192.0.2.51") + lg("192.0.2.52"), mit(lg("192.0.2.51"), "T1078.001") and mit(lg("192.0.2.52"), "T1078.001") and not lg("192.0.2.53"))
 g = key("DET-181", D + "/tool"); report("DET-181 program that traces itself", g, mit(g, "T1622"))
 g = key("DET-181", D + "/traced.py"); report("DET-181 script behind -X and a file of a package", g, bool(g) and g[0]["EVENT"]["Program"]["Path"] == D + "/traced.py")
+import os.path
+g = key("DET-181", TAGC + "-115dir"); report("DET-181 a directory in the place of the script", g, os.path.exists("/var/tmp/__main__.py") or bool(g) and g[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
 g = key("DET-182", "/usr/local/sbin/laurel"); report("DET-182 security program crashed", g, mit(g, "T1211"))
 P
 }

@@ -8,6 +8,7 @@
 //! Sources: dpkg(1) FILES https://man7.org/linux/man-pages/man1/dpkg.1.html, dpkg-query(1)
 //! https://man7.org/linux/man-pages/man1/dpkg-query.1.html (--search), merged /usr https://wiki.debian.org/UsrMerge.
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -95,12 +96,21 @@ impl Packages {
         }
         self.refresh();
         if self.files.is_empty() {
-            return Some(SYSTEM_DIRS.iter().any(|d| path.starts_with(d)));
+            return Some(!path.contains("/../") && SYSTEM_DIRS.iter().any(|d| path.starts_with(d)));
         }
         // "/usr/bin/x (deleted)": replaced by an upgrade while it runs
         let p = path.strip_suffix(" (deleted)").unwrap_or(path);
         Some(self.files.binary_search(&item(plain(p).as_bytes())).is_ok())
     }
+}
+
+/// A server that does not answer is not asked (statx(2), AT_STATX_DONT_SYNC).
+fn is_directory(path: &str) -> bool {
+    let Ok(p) = std::ffi::CString::new(path) else { return false };
+    let mut x: libc::statx = unsafe { std::mem::zeroed() };
+    let flags = libc::AT_STATX_DONT_SYNC | libc::AT_NO_AUTOMOUNT;
+    let done = unsafe { libc::statx(libc::AT_FDCWD, p.as_ptr(), flags, libc::STATX_TYPE, &mut x) } == 0;
+    done && x.stx_mode as u32 & libc::S_IFMT == libc::S_IFDIR
 }
 
 impl Packages {
@@ -111,8 +121,39 @@ impl Packages {
         match r.kind {
             "inline" | "stdin" => Some(false),
             "script" if !r.path.starts_with('/') || r.preload => Some(false),
+            "script" => self.script(&r.path),
             _ => self.has(&r.path),
         }
+    }
+
+    /// The same as has() for a file that an interpreter was given. It can be a directory: Python runs `__main__.py` in it, and Node.js what package.json
+    /// names or index.js. https://docs.python.org/3/using/cmdline.html#cmdoption-arg-script, https://nodejs.org/api/modules.html#folders-as-modules
+    pub fn script(&mut self, path: &str) -> Option<bool> {
+        let Some(path) = self.plain_way(path) else { return Some(false) };
+        let has = self.has(&path);
+        if has == Some(true) && is_directory(&path) {
+            return Some(["__main__.py", "package.json", "index.js"].iter().any(|f| self.has(&format!("{}/{}", path, f)) == Some(true)));
+        }
+        has
+    }
+
+    /// The path without "//", "/./" and the last "/". Before ".." is only a directory of a package skipped: another one can be a link, and then ".." leads
+    /// elsewhere. None: it stays unknown where the path leads.
+    fn plain_way<'a>(&mut self, path: &'a str) -> Option<Cow<'a, str>> {
+        if !path.contains("//") && !path.contains("/.") && (!path.ends_with('/') || path == "/") {
+            return Some(path.into());
+        }
+        let mut way = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+            if part != ".." {
+                way.push('/');
+                way.push_str(part);
+            } else if !way.is_empty() {
+                let real = (way == "/usr" || self.has(&way) == Some(true)) && std::fs::symlink_metadata(&way).is_ok_and(|m| m.is_dir());
+                way.truncate(way.rfind('/').filter(|_| real)?);
+            }
+        }
+        Some(if way.is_empty() { "/".into() } else { way.into() })
     }
 }
 
@@ -142,5 +183,32 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
         let mut p = Packages::at("/nonexistent"); // no dpkg: the directory answers
         assert_eq!((p.has("/usr/bin/one"), p.has("/usr/local/bin/one"), p.has("/tmp/one")), (Some(true), Some(false), Some(false)));
+        assert_eq!(p.has("/usr/bin/../../tmp/x"), Some(false));
+    }
+
+    /// `list`: the paths of a package.
+    fn with(name: &str, list: &str) -> Packages {
+        let d = std::env::temp_dir().join(format!("amod-pkg-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.list"), list).unwrap();
+        let mut p = Packages::at(&d);
+        p.refresh();
+        std::fs::remove_dir_all(&d).unwrap();
+        p
+    }
+
+    /// The lists have directories too: /usr/share, and /tmp.
+    #[test]
+    fn a_directory_in_the_place_of_a_script() {
+        let mut p = with("dir", "/.\n/tmp\n/var/tmp\n/usr\n/usr/share\n/usr/lib\n/usr/lib/__main__.py\n/usr/bin/python3.14\n/usr/bin/one\n");
+        let mut of = |line: &str| p.ran(&crate::program::ran("/usr/bin/python3.14", &line.split(' ').map(String::from).collect::<Vec<_>>(), Some(b"/var/tmp"), "")).unwrap();
+        for line in ["python3 /tmp", "python3 /var/tmp", "python3 /tmp/", "python3 .", "python3 /usr/share", "python3 //usr//share/.", "python3 /tmp/x.zip", "python3 /tmp/../tmp"] {
+            assert!(!of(line), "{}", line);
+        }
+        for line in ["python3 /usr/bin/one", "python3 /usr/lib", "python3 /usr/lib/", "python3 //usr/bin/one", "python3 /usr/share/../bin/one", "python3 ../../usr/bin/one"] {
+            assert!(of(line), "{}", line);
+        }
+        // what is no directory of a package can be a link: /tmp/x/../usr/bin/one
+        assert!(!of("python3 /usr/local/../bin/one") && !of("python3 link/../../../usr/bin/one") && !of("python3 /usr/bin/one/../one"));
     }
 }
