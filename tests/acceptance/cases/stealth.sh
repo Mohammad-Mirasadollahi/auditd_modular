@@ -80,8 +80,8 @@ t112() { st_start 112 || return
   printf 'int amod(void){return 1;}' > "$d/l.c"; cc -shared -fPIC -o "$d/lib.so" "$d/l.c"
   LD_PRELOAD="$d/lib.so" /usr/bin/python3 -I -c 'import time; time.sleep(1)' & LD_PRELOAD="$d/lib.so" "$(command -v gnusleep || command -v sleep)" 9 &
   "$t" delay & dp=$!; sp=$(st sleeper)
-  # typed at the prompt of a shell, in a terminal of its own; hangs up after some seconds
-  { sleep 2; echo 'sleep 640'; sleep 6; } | timeout 9 script -qec 'bash --norc -i' /dev/null > /dev/null 2>&1 &
+  # typed at the prompt of a shell, in a terminal of its own; hangs up after some seconds. HOME: not into root's own history
+  { sleep 2; echo 'sleep 640'; sleep 6; } | HOME="$d" timeout 9 script -qec 'bash --norc -i' /dev/null > /dev/null 2>&1 &
   sleep 16; kill $dp $sp 2> /dev/null
   st_check 112 13 <<'P'
 P1 = lambda det, f, sign, *t: report("%s %s" % (det, sign), of(det, f, sign), has(of(det, f, sign), 167, sign, *t))
