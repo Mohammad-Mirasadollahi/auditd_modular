@@ -297,7 +297,7 @@ Second host: Ubuntu 26.04 LTS, kernel 7.0, x86_64, AppArmor, auditd 4.1.2, Laure
 | CPU, all modules (steady state) | auditd ≈ 1.1%, Laurel ≈ 1.8% of one core |
 | Fork tracking cost (module 11) | +0.4 percentage points per daemon |
 | Laurel output | ≈ 8–9 events/s, ≈ 1.1 GB/day before tuning (mostly the SIEM's own activity) |
-| Enricher | ≈ 30–40 MB RAM (the cgroup also counts the page cache of its log: the current file and the one before, up to 100 MB); ≈ 6–7% of a core at 3 000 events/s with event IDs (4–6% without); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
+| Enricher | ≈ 30–40 MB RAM (the cgroup also counts the page cache of its log: the current file and the one before, up to 100 MB); ≈ 5% of a core at 3 000 events/s, 18 µs for each ([performance](performance.md#processor-time-of-the-enricher-per-event)); output 1.5–1.9× the size of Laurel's log on the lab host, whose shell command lines are long (an AI coding agent's 3 KB wrappers); +500 MB disk at 10 × 50 MB |
 | Reboot | Rules and Laurel return automatically (`ExecStartPost=augenrules --load`) |
 
 Noise sources seen (tuning candidates): the SIEM's own FIFOs, binds and localhost traffic; sshd and cron

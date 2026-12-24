@@ -505,28 +505,95 @@ A host that builds software or unpacks archives in `/tmp` creates many more file
 `auditd-modular-capacity --top` and exclude the builder (`[[exclude]]` on `SYSCALL.exe`, EventID 11) or narrow
 the module.
 
+## Watchers: processor time and memory
+Lab, 2026-12-24 (2 vCPU, kernel 7.0, about 250 processes): the watchers and the enricher of the version before this one and those of now, all of them started anew
+right before, with the same loads (the host was restarted between the two; a system call takes as long as before). At rest, the mean of 60 s after the start and 60 s after the loads; the memory is that after the loads:
+
+| Daemon | % of one core, before | now | Wakes a second, before | now | Memory in MB, before | now |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Enricher | 0.09 | 0.03 | 5.3 | 0.9 | 50 | 25 |
+| Processes | 1.31 | 0.15 | 12.9 | 2.6 | 4 | 4 |
+| Byte counts | 0.73 | 0.08 | 7.0 | 1.0 | 10 | 6 |
+| Stealth | 0.56 | 0.12 | 12.8 | 1.8 | 14 | 9 |
+| Collection | 0.56 | 0.08 | 12.7 | 1.1 | 13 | 9 |
+| Shell | 0.41 | 0.05 | 3.6 | 0.6 | 4 | 3 |
+| Discovery | 0.19 | 0.07 | 9.2 | 1.5 | 7 | 8 |
+| DNS | 0.04 | 0.01 | 5.3 | 0.5 | 3 | 3 |
+| Capacity | 0.04 | 0.02 | 3.0 | 1.4 | 5 | 5 |
+| **All** | **3.94** | **0.59** | **72.0** | **11.4** | **110** | **72** |
+
+Not in that memory: the tables that the kernel keeps for four of the watchers (hist triggers), some 250 bytes for each place, in no control group and never
+swapped. All places were there from the start, 223 232 of them (54 MB); now a table begins with an eighth (27 904, 7 MB) and gets all of them once it
+was half full, until an hour without need. In the second in which a table grows (30 to 80 ms) what goes past the first places is not counted, and an `ALERT` says so.
+
+Under load, microseconds of processor time for each event, what is used at rest subtracted (one round of the version before, the median of three of now):
+
+| Event | Watchers and enricher, before | now | With kernel threads, auditd and Laurel, before | now |
+| :--- | ---: | ---: | ---: | ---: |
+| program start (`/bin/true`) | 1113 | 175 | 1859 | 1149 |
+| start of a program of no package | 1500 | 798 | 2539 | 2107 |
+| process without a program | 242 | 40 | 820 | 729 |
+| thread | 36 | 10 | 59 | 53 |
+| TCP connection over loopback, both sides | 310 | 77 | 751 | 599 |
+| file created, written and deleted | 422 | 177 | 1442 | 1205 |
+| process killed | 575 | 319 | 1634 | 1512 |
+| datagram with an address in the call | 199 | 96 | 916 | 735 |
+
+What is left is mostly the audit records themselves (kernel, auditd, Laurel, enricher), which no watcher makes cheaper. The share of auditd and Laurel differs by a
+quarter from round to round, and it is larger for each event when fewer come: a daemon that wakes for a single event has everything to fetch again (inferred).
+A killed process costs the process watcher 140 us, most of it for its record and its line in the journal. The cost of a DNS query is [below](#dns-watcher-eventid-22).
+
+**How a program start is told.** Four watchers (byte counts, collection, discovery, stealth) must know which program did something, also when it is gone by then.
+Until 2026-12-23 each read the starting program in `/proc`. Now the kernel's own event for the start (a probe on `sched_process_exec`) has what they need: parent,
+user, login user, session, file, directory and the first 256 bytes of the command line (93 % of them are shorter). The events are read together, when something is to
+be told or their buffer is half full, so a program that lives for a millisecond is known as well as one that stays. One event takes some 18 us of the start itself,
+in each of the four. Each watcher asks for itself: one service for all would be one place whose failure ends all four. Before Linux 6.5, or without type information
+in the kernel (BTF), the event has the path only, and `/proc` is read after it, at most 100 times a second. A buffer holds some 290 starts for each processor. When a
+watcher was held up for longer, it compares what it knows of the living processes with `/proc`; one that started and ended meanwhile is counted as lost only.
+
+**New processes and threads** are events in the same buffers, some 40 bytes each, and are read with the starts. Until 2026-12-23 a line for each new process
+woke three watchers each time.
+
+**Memory is bounded.** Any user can start programs with long command lines, and four watchers kept each argument of the last 4 096 to 16 384 programs, up to 5 MB for
+one line. In the lab some hundred starts of a program with 40 000 short options (120 kB, a unit test) left 849 MB in the stealth watcher and 608 MB in the discovery
+watcher, nearly all of it in the swap of the host: `MemoryMax` does not count that. Now 1 024 bytes of a line are kept, as many as a record shows, with a number that
+tells it from others; the programs that a watcher remembers take 12 MB at most, and what was told already is kept as a number. Ten programs with 4.6 MB of arguments
+together: 14.8 MB more in the byte count watcher and 13.1 MB in the collection watcher before, 0.1 and 0.2 MB now.
+
+To tell long lines apart they are read, up to 8 MB of one. A process can say that its arguments are a terabyte that it never touched (prctl(2) PR_SET_MM_MAP
+https://man7.org/linux/man-pages/man2/prctl.2.html); a look at it costs 13 ms, and as much at each of its forks. So a watcher reads 16 MB of long lines in a
+second at most, and after that only the first 68 kB of each: 60 forks of such a process cost the collection watcher 807 ms before and 130 ms now.
+
+Beside `MemoryMax` each service has `MemorySwapMax=64M` (it counts on hosts with cgroup v2, systemd.resource-control(5)
+https://man7.org/linux/man-pages/man5/systemd.resource-control.5.html). One that needs more than both is ended by the kernel and started again by systemd after a second (a
+`SERVICE_STOP` with `res=failed`), and the host keeps its memory. The largest need at the start is that of the stealth watcher, 38 MB for a moment (it reads
+up to 32 MB of a program that no package owns to judge its content); the others need less than 4 MB.
+
+**Trace buffers** have 1 MB for all processors of a host together, and between 64 and 256 kB for each. Each of 64 processors had 256 kB in each of five
+instances before.
+
 ## Process watcher: executables deleted or replaced (EventID 25)
-Every 5 s the process watcher reads `/proc/PID/exe` of every process (one `open`, `readlinkat` and `fstatat` each). With the checks of 2026-12-22 (connections and relations of programs, processor time) it used 8 s of processor time in 352 s on the lab, 2.3 % of a core with about 240 processes, most of it the search for hidden processes; the discovery watcher with its four act probes 1 s in the same time.
-Lab, 2026-12-16, 229 processes: the whole watcher (killed processes, inbound connections every second, this scan)
-used 0.82 s of CPU in 60 s, about 1.4 % of one CPU; before this scan it used about 0.5 s a minute
-(17.7 s in 33 min, with acceptance tests running). The cost grows with the number of processes.
+Each program file that runs is asked every 4 s how many names it has: one `stat` for a file, however many processes run it (lab: 235 files, 288
+processes). Which process runs which file is read from `/proc/PID/exe` when the kernel tells of a program start in that process, and for all processes every 30 s.
 
 ## Process watcher: host state every two seconds (EventIDs 150-152)
-Lab (2026-12-21, about 250 processes, rules loaded): the thread uses about 1.6 % of one core, the whole watcher about 2.2 %
-and 3.5 MB of memory. Most of it is the search for hidden processes: one `getpgid` for each possible pid (4 194 304)
-spread over 15 minutes; all at once (`--hidden-scan`) it takes 4 s.
-
-**Less work at rest (lab, 2026-12-23, about 250 processes).** The whole watcher used 3.2 % of one core before and 1.2 to 1.5 % after:
-- The pids above the last one given (`/proc/loadavg`) are asked once in two hours, those below still in 15 minutes.
-- `/proc/PID/exe` is read again when the kernel tells of a new program in that process, and for all every 30 s, not every 2 s.
-- The table of TCP sockets is read when the kernel accepted a connection (`PassiveOpens`) and once more after that. A new connection on a
+One thread looks every two seconds, and most looks find nothing new. The whole watcher (killed processes, inbound connections, program files, these checks) used 3.2 %
+of one core with about 250 processes until 2026-12-23, and 0.15 % now:
+- **Hidden processes.** `getpgid` was called for each possible pid (4 194 304) within 15 minutes. Now two numbers are compared every 30 s: the threads that the
+  kernel counts (`/proc/loadavg`) and those of the listed processes (3 ms for 250 processes; at most one part in 5 000 of the time). Three times a
+  thread too few start a pass over every pid. For a rootkit that changes that number too, a slow pass takes two hours for the pids up to the last one
+  given and 24 hours for those above it; 15 minutes and two hours where the numbers cannot be compared (inside a container, or no
+  quiet moment for five minutes). `--hidden-scan` asks for all at once, in 4 s.
+- **Accepted connections.** The table of TCP sockets is read when the kernel accepted a connection (`PassiveOpens`), and once more when fewer were found than were counted. A new connection on a
   port without a listener is looked at a second time: a listener made while the table is read is missing in it (1 of 100 connections
-  that came at once after their listener was not told; after the change 0 of 300).
-- A socket on the standard input of a shell is asked for its protocol (`system.sockprotoname`) first; for a Unix socket the kernel no longer walks
+  that came at once after their listener was not told; after the change 0 of 300). The owner is looked for in the process that had the last connection
+  of that port first, then in its children and brothers, then in all others, for at most 75 ms a second.
+- **Processor time** (DET-098) of every process is read every 10 s only while the host is busy, else once a minute.
+- **Shells on a connection.** A socket on the standard input of a shell is asked for its protocol (`system.sockprotoname`) first; for a Unix socket the kernel no longer walks
   its connection table. With 5 000 connections open the watcher used 10.9 % before that and 0.8 to 1.0 % after, and the discovery watcher, which
-  hears those walks, 3.1 % and less than 0.3 %.
-- An interpreter that has run for a minute is looked at every 6 s, not every 2 s. With 3 000 idle Python processes: 15 % before, 7.8 % after.
-- The end of a thread that is not the main one stays in the kernel (a socket filter).
+  hears those walks, 3.1 % and less than 0.3 %. An interpreter that has run for a minute is looked at every 6 s, not every 2 s.
+- **Program starts.** When there are more than 20 in a second they are read together every 50 ms, but not in the 10 s after a signal ended a process.
+  A program killed before it was read has only its number in the record (`info=gone`); the record of its start has the rest. The end of a thread that is not the main one stays in the kernel (a socket filter).
 
 ## Processor time of the enricher per event
 Lab, 2026-12-23 (2 vCPU, kernel 7.0): `auditd-modular-enrich --once` with the shipped config file, user and system time per
@@ -599,12 +666,22 @@ An event that comes to a quiet log is in the final log after 0.1 s, before after
 middle of its work, saving every 0.3 s instead of 30: no event was lost, no line was broken and no command line was missing.
 
 ## Discovery watcher (EventIDs 153, 154)
-Lab (2026-12-22, two CPUs, tests running): 0.09 s of CPU in about 45 s (0.2 % of one core), 7 MB of memory, most of it the hashes of
-148 330 package paths. In 40 s of ordinary work the probed functions were called by this project's own programs, git and the
-virtual machine's agent only; walks through directories are counted in the kernel. No record but those of the tests.
-A thread that passed 100 lookups is left out in the kernel until its ten seconds end (2026-12-23): a scan of 90 000 paths a second cost 36 % of
-one core and lost events before, and nothing measurable after; the program that scans runs at 6 instead of 12 us a path.
-Under a load of 600 program starts in 6.7 s, half of them Python (whose command line is read at each start), it used 0.15 s of CPU.
+The probed functions are called seldom: in 40 s of ordinary work by this project's own programs, git and the virtual machine's agent only. Walks through
+directories are counted in the kernel. A program that does the same all the time costs once:
+- What a thread does five times within ten seconds is left out in the kernel for the next ten seconds, and for ten minutes when its program is of a package (a
+  monitoring agent that lists the processes). It is heard again within 0.2 s when the thread runs another program.
+- Processes looked up by name are counted by thread in the kernel, and the counts are read every three seconds. When each lookup was a line of its own, a scan of
+  90 000 paths a second cost 36 % of one core and lost events.
+- Opens of the files that nearly every program reads (`/etc/passwd`) wait in the kernel for three seconds, or until something else is to be done. The same
+  queue tells the starts of programs (3 us for each), so each open counts for the program that the process ran then. The start of a program from elsewhere
+  than the installed ones wakes the watcher, which reads the queue at that moment, at most 50 times in ten seconds.
+- Which socket is one of an SSH agent is looked for once for a socket, not at each connection to a database. A connection to another user's socket
+  cost 4 764 us, and 94 now.
+
+## Shell watcher (EventIDs 134, 155)
+It looked at every process each second, for a bash under another name. Now the kernel tells which programs start with a terminal or get one, and all processes are
+looked at every 30 s (3 ms). The probe on the end of a process passes only the shells that it knows, so 100 scripts with `bash` cost nothing (lab: 40 ms and 99 wakes before). In a home directory that did
+not change, a history file that was not there is not looked for again.
 
 ## Byte count watcher (EventIDs 158, 159)
 The kernel does the adding, so the cost is in the program that sends. Lab (2026-12-22, two virtual CPUs, kernel 7.0), CPU time of one
@@ -612,44 +689,52 @@ call with 100 bytes over loopback, median of 7 x 10 000, mean of two rounds with
 
 | Call | Without | With |
 | :--- | ---: | ---: |
-| UDP `send`, connected | 7.8 us | 11.7 us |
 | UDP `sendto` | 13.3 us | 16.6 us |
 | TCP `send` and `recv` together | 16.5 us | 20.6 us |
 | Unix socket `send` and `recv` together (not counted, only looked at) | 8.0 us | 10.2 us |
 
-The `sendto` row includes its audit event (module 50 records each one) in both columns. About 2 microseconds for each send or receive, twice that for a datagram. It does not depend on the size: 100 MB in pieces of 64 kB cost
+A datagram of a connected socket was looked at for an address that it does not have (a page fault). Lab, 2026-12-23, `send` of one datagram:
+
+| Socket | Without | Before | Now |
+| :--- | ---: | ---: | ---: |
+| IPv4 | 6.9 us | 8.8 us | 7.4 us |
+| IPv6 | 8.5 us | 12.1 us | 8.9 us |
+
+The `sendto` row includes its audit event (module 50 records each one) in both columns. The cost does not depend on the size: 100 MB in pieces of 64 kB cost
 3 ms (calculated). A server that makes 100 000 small sends and receives a second pays about a fifth of a core; leave this watcher out there.
-The watcher itself: 0.5 % of one core and 5 MB of memory in ordinary use. 24 000 sockets with one datagram each, within 8 s: 1.5 s of CPU, and all
+24 000 sockets with one datagram each, within 8 s: 1.5 s of CPU for the watcher, and all
 6 000 000 bytes counted although the kernel's tables were emptied on the way. In an hour of ordinary work: 2 `FLOW` records.
 
-**Connections that ended.** The kernel sorts and prints every row of its tables at each look, once a second. Until 1.5.0 a table was
-cleared only when it was half full (8 192 rows), so a host paid for its past connections all the time, also at rest. Now a table is
-cleared when 64 of its rows did not move, at most every 5 seconds. Lab (2026-12-22, two virtual CPUs, kernel 7.0), % of one core:
+**Connections that ended.** The kernel sorts and prints every row of a table each time it is read, once a second. Until 1.5.0 a table was
+cleared only when it was half full (8 192 rows), so a host paid for its past connections all the time, also at rest (31 to 40 % of a core after thousands of short
+connections). Now a table is cleared when 64 of its rows did not move, at most every 5 seconds, and one that counted nothing since the last look is not
+read at all.
 
-| State | 1.5.0 | Now |
-| :--- | ---: | ---: |
-| at rest, after thousands of short connections | 31-40 % | 0.4-0.6 % |
-| mixed load of 1 280 operations a second, for 5 minutes (1.5.0) and 75 seconds (now) | 28 % | 3.9 % |
-
-What moves while the kernel clears a table (2 to 18 ms) is not counted. Under about 500 new connections, 150 DNS queries and 400 small sends a second
+What moves while the kernel clears a table (2 to 18 ms; 30 to 80 ms when it gets another number of places) is not counted. Under about 500 new connections, 150 DNS queries and 400 small sends a second
 (22 s, two rounds): one connection 0.06 % and 0.10 % too few (1.5.0: exact), 4 000 short connections 0.17 % and 0.19 % too few (1.5.0: 0.14 % and
-0.09 %), and no connection with the wrong direction.
+0.09 %).
+
+**Who opened a connection** is told by a probe on `tcp_finish_connect`. The answer of the other host comes in an interrupt, and the kernel leaves out a kprobe that
+interrupts the handler of another one: 8 of 1 161 connections of a quiet host, and 4 of 49 while both processors opened files all the time, were told as accepted
+(`dir=in`) and so were no part of a large upload or a new sender (DET-133, DET-134). Since 2026-12-23 it is an fprobe, which missed none of those 49. One opened
+while the watcher starts has the right direction as well.
 
 ## DNS watcher (EventID 22)
-The DNS watcher receives only the DNS packets it needs (a kernel filter passes a query when it is sent and an answer
-when it is received, UDP port 53) and only two kinds of audit record (a second filter on the audit multicast socket:
-the module 50 send record and its port 53 address record). It finds a socket with one lookup in the kernel's socket
-table, not a walk over every UDP socket, and keeps its netlink sockets open. Lab, 2026-12-16, 2 vCPU, 20 s each:
+A kernel filter passes only the DNS packets it needs (a query when it is sent, an answer when it is received, port 53), and a second one on the audit
+multicast socket only two kinds of audit record (the module 50 send record and its port 53 address record). It finds a socket with one lookup in
+the kernel's socket table, not a walk over every socket. Lab, 2026-12-16, 2 vCPU, 20 s each:
 
-| Load | Before (first version) | Now |
+| Load | First version | 2026-12-16 |
 | :--- | ---: | ---: |
 | 85 program starts a second, no DNS | 1.25 % | 0 % |
-| 91 DNS queries a second to the local resolver (a new socket for each) | 7.7 % | 3.65 % (≈ 0.4 ms per query) |
+| 91 DNS queries a second to the local resolver (a new socket for each) | 7.7 % | 3.65 % (0.4 ms per query) |
 
-Before the audit filter it received every audit record of the host (≈ 230 000 `recvfrom` in 10 s); now ≈ 17 system
-calls a query. Most of the rest is in the kernel: the audit rules are checked for the watcher's own system calls too
-(about a fifth of its CPU), as for every program; the project does not exclude its own daemons from audit. A host
-making a few queries a second spends well under 1 %. Each query adds the audit record of its send (module 50) and its `USER` record to
+Since 2026-12-23 it does not wake for each packet and each audit record: the trail is read once a query was seen, otherwise at most 50 times a second, and queries that come together are looked up together. Both versions
+beside each other, 620 queries at 20 and 50 a second, each from a socket of its own (lab, 2026-12-24): a query cost 1 530 us before (620 to 2 580 from round to round) and
+420 us now (360 to 530), a TCP connection that has nothing to do with DNS 37 and 20 us. What is left at such a connection is the kernel's: it copies each audit record for the multicast group (some 3 us) and shows each packet of the host to
+the filter (0.2 to 0.5 us).
+
+A host that makes a few queries a second spends well under 1 %. Each query adds the audit record of its send (module 50) and its `USER` record to
 the log; the watcher writes at most 200 records a second.
 
 ## Challenge suite
@@ -741,11 +826,12 @@ close, median of 7 x 10 000, mean of two rounds with the service stopped and run
 | `/dev/null` | 10.4 us | 15.6 us |
 
 So 5 to 9 microseconds for each open: 1 000 opens a second cost less than 1 % of a core, a server that opens 100 000 files a second pays more than
-half a core and should do without this watcher. The watcher itself: 0.3 to 0.8 % of one core and 5 to 19 MB of memory.
+half a core and should do without this watcher.
 
 Since 2026-12-23 the names of a written file are read only when 64 KB or more were written to it. Lab, all watchers running, median of five
 rounds, before and after: open and close of a public file 12.6 and 9.7 us (part of it from the stealth watcher), a file opened, written and closed
-20.5 and 17.3 us.
+20.5 and 17.3 us. Such a file wakes the watcher, which looks once a second whether it was made of private files. When there are more than 20 in a second
+they are read together every 50 ms, some 0.08 ms of processor time for each (lab, 60 files a second).
 
 ## Stealth watcher (EventIDs 166 to 170)
 Its probes run in the program that writes, sleeps, opens or starts something. Lab (2026-12-22, two virtual CPUs, kernel 7.0, all other watchers running), CPU time of
@@ -759,17 +845,12 @@ one call, median of 7 rounds, mean of two runs with the service stopped and runn
 | start and end of `/bin/true` | 2.11 ms | 2.14 ms |
 
 So half a microsecond for each write: 10 000 writes a second cost 0.5 % of a core, a server that makes 200 000 a second pays 10 % and should do without
-this watcher. The watcher itself: 0.5 to 0.8 % of one core at rest with 240 processes, 4.7 to 6.9 % with 3 000 more (every process is looked at each five
-seconds, so it grows with their number) and 10 to 34 MB of memory; at the start, while it reads the lists of installed files, its control group reached 59 MB
-(limit 64 MB, not reached any more; before 2026-12-23 it was, 308 times).
-
-## Programs that start, and threads
-Four watchers (byte counts, collection, discovery, stealth) read the program that starts, each for itself: one service for all would be one place whose failure ends all
-four. Lab, 2026-12-23, 100 starts of `/bin/true` a second, microseconds of processor time per start, before and after: stealth 967 and 430 to 585,
-discovery 201 and 71 to 97, collection 355 and 330 to 373, byte counts 345 and 308 to 356; the last two did not change. The start itself took 3.6 ms before and 3.0 to 3.2 ms after (median).
-New threads are kept in a table of the kernel, read every five seconds or when a thread is not found in `/proc`; a line for each woke the three watchers
-each time. 300 threads a second cost the collection watcher 52 us each before and 2 to 29 after, the byte counts 49 and 3 to 12. A thread that starts
-and ends between the reading and the clearing of that table is not named; what it did is still told.
+this watcher. The watcher itself:
+- Most programs that start are of the host's packages; that is told from the kernel's record of the start, without a look at the process. What only gives a
+  meaning to something else (connections, opened programs, new processes) waits in a buffer of its own and is read once a second.
+- Every five seconds it looks at the processes that are new or run another program, once a minute at all. (With 3 000 more processes it used 4.7 to 6.9 % of a
+  core when it looked at all of them each time.)
+- It needs 3 to 8 MB of memory, and 38 MB for a moment at the start (see above). Before 2026-12-23 it had 35 to 58 MB and reached its limit of 64 MB again and again.
 
 ## Run it
 ```sh

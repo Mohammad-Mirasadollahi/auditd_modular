@@ -1012,10 +1012,11 @@ D-Bus or Varlink: `resolvectl query`). A query on IPv6 with extension headers, o
 **Cost** (lab, 2 vCPU): two kernel filters keep the watcher away from what it does not need: the packet filter passes
 only the copy of a query that is sent and of an answer that is received (on loopback each packet is seen twice), and
 the audit-trail filter passes only the module 50 send record and the port 53 address record, so the host's other
-audit records are not copied to it. No measurable CPU without queries, also while the host runs 85 programs a
-second (before the filter: 1.25 % of one core); ≈ 0.4 ms of CPU per query (3.65 % of one core at 91 queries a second,
-a test program that opens a socket per query; 7.7 % before these changes). Each query also gives the audit record
-of its send (module 50) and the `USER` record.
+audit records do not reach it (the kernel still makes one copy of each record for its group, some 3 µs). No measurable CPU
+without queries, also while the host runs 85 programs a second. A query with its answer costs 420 µs of CPU (1 530 µs before
+2026-12-23; a test program that opens a socket for each query), a TCP connection to another port 20 µs (37 µs before):
+its records are read when a query needs them, otherwise at most 50 times a second, so that the kernel's buffer does not
+overflow. Each query also gives the audit record of its send (module 50) and the `USER` record.
 
 **Volume and limits.** At most 200 records a second, counted when the query is seen; the rest (the resolver's own are not told apart from
 others there), and packets the kernel dropped (queue 8 MiB), are
@@ -1194,11 +1195,9 @@ Limits:
   The line itself is recorded for the users of `--tty-audit`.
 
 ## Cost
-On the lab host the enricher uses ≈ 6–7% of a core at 3 000 events/s with `EVENT` (4–6% before); offline,
-1.5× the CPU of the version without it (2.54 s instead of 1.71 s for 129 707 events), ≈ 6 µs per event.
-Events with `EVENT.Process`/`EVENT.Network` (3, 125) are parsed instead of patched: ≈ 0.1 ms each (lab, offline:
-+0.91 s for 9 735 network events), so ≈ 1 % of a core at 100 connections/s. Same result either way (0 differences on
-42 682 events).
+An event costs the enricher 18 µs of one core on the lab host (five log files as Laurel wrote them, 2026-12-23), so about 5 % of a core at
+3 000 events/s. A program start takes some 40 µs, a connection to another host 44 µs, the end of a process or a deleted file 6 µs; the
+table is in [performance](performance.md#processor-time-of-the-enricher-per-event). While no event comes it does nothing.
 
 ## Limits
 - `EVENT` exists only in the enricher's log. A host without the enricher has no EventID.
