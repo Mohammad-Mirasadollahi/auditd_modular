@@ -143,7 +143,8 @@ impl Exec {
             let env = ev.get("EXECVE").and_then(|e| e.get("ENV")).and_then(|e| e.as_object()).into_iter().flatten();
             let mut env: Vec<(&[u8], Vec<u8>)> = env.filter_map(|(k, v)| Some((k.as_bytes(), laurel_decode(v.as_str()?)))).collect();
             if self.argv.first().is_some_and(|a| !a.contains('/')) {
-                // the first one is what execve(2) was called with
+                // the first one is what execve(2) was called with. (python looks for its bare name in PATH itself, which is not here: when
+                // `exec -a python3 /usr/bin/python3` makes the two differ, only a watcher sees it)
                 let path = ev.get("PATH").and_then(|p| p.get(0)).and_then(|p| p.get("name")).and_then(|n| n.as_str());
                 env.extend(path.map(|p| (environ::CALLED, laurel_decode(p))));
             }

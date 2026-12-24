@@ -347,20 +347,21 @@ pub fn read(pid: i32, exe: &[u8], first: &str, cwd: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// The file that a name finds in `path`, when that is none in a directory of the system. Such a directory can be on a file system that gives no answer:
-/// another thread asks, only one at a time, and while it waits the first of them has to do.
+/// another thread asks, only one at a time, and while it waits the first of them has to do. One that does not begin with "/" can have it when nobody
+/// knows here where the process is.
 fn through_path(pid: i32, name: &str, path: &[u8], cwd: Option<&[u8]>) -> Option<Vec<u8>> {
     static ASKS: AtomicBool = AtomicBool::new(false);
     const TIMEOUT: Duration = Duration::from_millis(200);
     let there = move |p: &[u8]| {
+        if !p.starts_with(b"/") {
+            return true;
+        }
         let p = [format!("/proc/{}/root", pid).as_bytes(), p].concat();
         std::fs::metadata(std::ffi::OsStr::from_bytes(&p)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     };
     let mut before = Vec::new();
     for d in path.split(|c| *c == b':') {
         let p = absolute(&[if d.is_empty() { b"." } else { d }, b"/", name.as_bytes()].concat(), cwd);
-        if !p.starts_with(b"/") {
-            continue;
-        }
         if !std::str::from_utf8(&p).is_ok_and(in_system) {
             before.push(p);
         } else if there(&p) {
@@ -495,22 +496,26 @@ mod tests {
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::os::unix::fs::symlink(&python, d.join("bin/python3")).unwrap();
         let bin = d.join("bin").to_str().unwrap().to_string();
-        let of = |path: &str, first: &str, more: &[(&str, &str)]| {
+        let with = |cwd: Option<&[u8]>, path: &str, first: &str, more: &[(&str, &str)]| {
             use std::os::unix::process::CommandExt;
             let mut c = std::process::Command::new(&python).arg0(first).args(["-c", "input()"]).env_clear().env("PATH", path).env("OTHER", "x").envs(more.iter().copied()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
             let pid = c.id() as i32;
             while std::fs::read_link(format!("/proc/{}/exe", pid)).map_or(true, |e| e.as_os_str() != python.as_str()) || std::fs::read(format!("/proc/{}/cmdline", pid)).map_or(true, |c| c.is_empty()) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let got = read(pid, python.as_bytes(), first, Some(b"/"));
+            let got = read(pid, python.as_bytes(), first, cwd);
             let _ = c.kill();
             let _ = c.wait();
             String::from_utf8(got).unwrap().replace('\0', "|")
         };
+        let of = |path: &str, first: &str, more: &[(&str, &str)]| with(Some(b"/"), path, first, more);
         assert_eq!(of("/usr/bin", "python3", &[("PYTHONPATH", "/tmp"), ("PERL5LIB", "/x")]), "PYTHONPATH=/tmp|");
         assert_eq!(of(&format!("{}:/usr/bin", bin), "python3", &[]), format!("=/{}/python3|", bin.trim_start_matches('/')));
         assert_eq!(of(&format!("/no such:/usr/bin:{}", bin), "python3", &[]), "");
         assert_eq!(of(&format!("{}:/usr/bin", bin), "/usr/bin/python3", &[]), "");
+        // a directory that only the process knows; one that it does not get to
+        assert_eq!((of("v/bin:/usr/bin", "python3", &[]), with(None, "v/bin:/usr/bin", "python3", &[]), with(None, "/usr/bin:v/bin", "python3", &[])), (String::new(), "=v/bin/python3|".into(), String::new()));
+        assert_eq!(with(None, &format!("{}::/usr/bin", bin), "python3", &[]), format!("=/{}/python3|", bin.trim_start_matches('/')));
         assert_eq!(of("/usr/bin", "python3", &[("PYTHONPATH", &"x".repeat(5000))]), "...=...|");
         std::fs::remove_dir_all(&d).unwrap();
         assert!(read(i32::MAX, python.as_bytes(), "python3", None).is_empty() && read(std::process::id() as i32, b"/usr/bin/ls", "ls", None).is_empty());

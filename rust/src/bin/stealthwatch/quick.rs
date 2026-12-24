@@ -202,6 +202,8 @@ mod tests {
         let line = ["python3", &script, "-e"];
         assert!(says(&[], &line) && says(&[("PYTHONPATH", "/usr/share")], &line) && says(&[("PYTHONPATH", "/tmp"), ("PERL5LIB", "/tmp")], &["python3", "-E", &script, "-e"]));
         assert!(!says(&[("PYTHONPATH", "/tmp")], &line) && !says(&[("PYTHONPATH", "lib")], &line) && !says(&[], &["/tmp/v/bin/python3", &script, "-e"]));
+        // where it looks for its own name: nobody knows here in which directory it is
+        assert!(!says(&[("PATH", "v/bin:/usr/bin")], &line) && says(&[("PATH", "/usr/bin:v/bin")], &line) && says(&[("PATH", "v/bin:/usr/bin")], &["/usr/bin/python3", &script, "-e"]));
         // the process runs another program by now
         let mut b = began(&python, &python, &format!("python3\0{}\0-e\0", script), false);
         b.pid = std::process::id() as i32;

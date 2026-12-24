@@ -131,12 +131,14 @@ time.sleep(1)' "$TAG-98c"
   echo 'home = /usr/bin' > "$o/v/pyvenv.cfg"; ln -s "$py" "$o/v/bin/python3"
   echo 'import os; os.listdir("/proc")' > "$o/v/lib/${py##*/}/site-packages/x.pth"
   ( PATH="$o/v/bin:$PATH"; export PATH; python3 "$own" -e /dev/null "$TAG-98V" )
+  # ... and only PATH leads there: the exec event does not say so, the watcher reads it from the process
+  PATH="$o/v/bin:$PATH" bash -c 'exec -a python3 "$@"' x "$py" "$own" -e /dev/null "$TAG-98P"
   # a directory in the place of the script; the loader in front of the interpreter
   dir_main "$o/x.py" "$TAG-98Y"
   "$(python3 -I -c 'import re; print(re.search(r"/\S*/ld[-.]\S*", open("/proc/self/maps").read()).group())')" "$py" "$o/x.py" "$TAG-98D"
   rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 13 <<'P'
+  corr_check 98 14 <<'P'
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 report("DET-128 list of processes", t("-98a"), len(t("-98a")) == 1 and "DET-128" in dets(t("-98a")[0]) and "T1057" in t("-98a")[0]["EVENT"]["MITRE"])
@@ -151,6 +153,7 @@ for o, s in (("X", "/x.py"), ("I", "/x.pl")):
     r = t("-98" + o); report("DET-129 script behind -%s and a file of a package" % o, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
 for o, s in (("L", "module of an option"), ("E", "module of PERL5LIB"), ("V", "virtual environment")):
     r = t("-98" + o); report("DET-129 %s beside a script of a package" % s, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"].get("Preload") is True)
+r = t("-98P"); report("DET-128 by a virtual environment that only PATH leads to", r, len(r) == 1 and "DET-128" in dets(r[0]))
 import os.path
 r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
     or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
