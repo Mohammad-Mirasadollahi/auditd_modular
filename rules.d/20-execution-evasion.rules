@@ -48,8 +48,11 @@
 
 # DET-006 eBPF program load — T1205.002 (partial) https://attack.mitre.org/techniques/T1205/002/
 # bpf(2) https://man7.org/linux/man-pages/man2/bpf.2.html
--a always,exit -F arch=b64 -S bpf -k tactic_evasion_ebpf
--a always,exit -F arch=b32 -S bpf -k tactic_evasion_ebpf
+# Every command but the reading of what is there: the entries of a map that is open already (1 BPF_MAP_LOOKUP_ELEM, 4 BPF_MAP_GET_NEXT_KEY,
+# 24 BPF_MAP_LOOKUP_BATCH) and type information (19 BPF_BTF_GET_FD_BY_ID, 23 BPF_BTF_GET_NEXT_ID;
+# https://github.com/torvalds/linux/blob/master/include/uapi/linux/bpf.h). An agent that works with eBPF reads its maps all the time.
+-a always,exit -F arch=b64 -S bpf -F a0!=1 -F a0!=4 -F a0!=24 -F a0!=19 -F a0!=23 -k tactic_evasion_ebpf
+-a always,exit -F arch=b32 -S bpf -F a0!=1 -F a0!=4 -F a0!=24 -F a0!=19 -F a0!=23 -k tactic_evasion_ebpf
 
 # DET-007 Audit / Laurel tampering — T1685.004 https://attack.mitre.org/techniques/T1685/004/
 # T1685.004 names /etc/audit/audit.rules and audit.conf; auditctl(8) https://man7.org/linux/man-pages/man8/auditctl.8.html

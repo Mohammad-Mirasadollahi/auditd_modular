@@ -39,7 +39,8 @@
 # DET-023 Delete / rename / truncate by sessions — T1070.004 https://attack.mitre.org/techniques/T1070/004/
 # unlink(2) https://man7.org/linux/man-pages/man2/unlink.2.html ; rename(2) https://man7.org/linux/man-pages/man2/rename.2.html
 # truncate(2) https://man7.org/linux/man-pages/man2/truncate.2.html
--a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 -F auid!=unset -k tactic_evasion_file_delete
--a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2 -F auid!=unset -k tactic_evasion_file_delete
+# A name that is not there (ENOENT) changed nothing on the disk: `rm -f` and most programs that clean up try many. Every other failure is recorded.
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 -F auid!=unset -F exit!=-ENOENT -k tactic_evasion_file_delete
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2 -F auid!=unset -F exit!=-ENOENT -k tactic_evasion_file_delete
 -a always,exit -F arch=b64 -S truncate,ftruncate -F auid!=unset -k tactic_evasion_file_truncate
 -a always,exit -F arch=b32 -S truncate,truncate64,ftruncate,ftruncate64 -F auid!=unset -k tactic_evasion_file_truncate
