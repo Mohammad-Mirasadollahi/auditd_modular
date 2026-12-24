@@ -94,6 +94,12 @@ impl Processes {
         (p, w)
     }
 
+    /// Who made a process that is gone, and whether that one runs the same program since. None: not known.
+    pub(crate) fn maker(&self, pid: i32) -> Option<(i32, bool)> {
+        let (maker, at) = self.procs.maker(pid)?;
+        Some((maker, self.procs.started(maker).map_or(true, |b| b.at < at)))
+    }
+
     /// What a process was before it started the program that it runs now, if that was after `since` (starts::now()). Without a program: it is older than
     /// this one.
     pub(crate) fn before(&mut self, tid: i32, since: u64) -> Option<(Proc, Whose)> {

@@ -54,6 +54,8 @@ g = rec("listen", "enumwatch LISTEN_UNBOUND", 125); report("DET-030 listening wi
 report("DET-114 memory of a process opened by an own program", rec("mem_open", "enumwatch MEMORY_ACCESS", 10))
 report("DET-114 memory copied by process_vm_readv", rec("mem_vm", "enumwatch MEMORY_ACCESS", 10))
 report("DET-114 not for a program that the reader started", [], not rec("mem_child", "MEMORY_ACCESS"))
+g = rec("mem_child_ended", "MEMORY_ACCESS"); report("DET-114 not for 20 of them that have ended", g, not g)
+report("DET-114 memory of another's process that has ended", rec("mem_ended", "enumwatch MEMORY_ACCESS", 10))
 g = rec("agent", "enumwatch AGENT_CONNECT", 109); report("DET-113 agent of another user through a renamed socket", g, bool(g) and "agent=ssh-agent" in msg(g[0]) and "DET-113" in dets(g[0]))
 g = rec("sock_copy", "SOCKET_SHELL", 150); report("DET-097 renamed copy of dash on a connection", g, bool(g) and "kind=shell" in msg(g[0]))
 g = rec("pty_shell", "SOCKET_SHELL", 150); report("DET-097 shell behind a pseudo-terminal", g, bool(g) and "via=pty" in msg(g[0]))
@@ -62,7 +64,7 @@ report("DET-097 own program with a connection as its input", rec("sock_own", "SO
 report("DET-097 not for a pipe without a connection", [], not rec("pipe_quiet", "SOCKET_SHELL"))
 o = P["busy_out"]; report("DET-098 busy and connected program, not one that only computes", [], "CPU_NETWORK pid=%s " % P["busy"] in o and "pid=%s " % P["busy_alone"] not in o)
 P
-  corr_check 103 11 < "$CAP/.code"; rm -f "$CAP/.code"; }
+  corr_check 103 13 < "$CAP/.code"; rm -f "$CAP/.code"; }
 
 # 104: what the enricher links
 t104() { byp_run 104 chain 7 || return

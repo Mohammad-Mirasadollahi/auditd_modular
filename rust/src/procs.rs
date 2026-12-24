@@ -10,7 +10,7 @@ use crate::cmdline::Line;
 use crate::identity::in_system;
 use crate::process::{self, is_file, read_process, At, Proc};
 use crate::program::{program, INTERPRETERS};
-use crate::starts::{Began, Did, Id};
+use crate::starts::{now, Began, Did, Id};
 
 const MAX: usize = 16384;
 /// Programs that started: when there are so many, those are thrown out that have been gone this long, for the rest is found in /proc. What one
@@ -66,6 +66,8 @@ pub struct Procs {
     /// the kernel lost events, and what is known was not compared with /proc since; when that may be done again
     unsure: bool,
     compare_at: Instant,
+    /// when that was heard the last time (starts::now())
+    lost: u64,
 }
 
 /// Still there, and not a zombie, which has no program any more. A kernel thread never had one.
@@ -172,7 +174,7 @@ impl Began {
 
 impl Procs {
     pub fn new() -> Procs {
-        Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), older: HashMap::new(), full: MAX_EXECS, full_known: MAX_KNOWN, bytes: 0, known_bytes: 0, reads: (Instant::now(), 0), only_interpreters: false, unsure: false, compare_at: Instant::now() }
+        Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), older: HashMap::new(), full: MAX_EXECS, full_known: MAX_KNOWN, bytes: 0, known_bytes: 0, reads: (Instant::now(), 0), only_interpreters: false, unsure: false, compare_at: Instant::now(), lost: 0 }
     }
 
     /// When the kernel tells only the path of a program (before 6.5), only an interpreter is read right after its start: its arguments
@@ -236,6 +238,7 @@ impl Procs {
                 self.known.clear();
                 self.known_bytes = 0;
                 self.unsure = true;
+                self.lost = now();
                 self.compare();
             }
         }
@@ -348,6 +351,13 @@ impl Procs {
     /// The program that this very process started last. None: it only was made (fork), or it is older than this table.
     pub fn started(&self, pid: i32) -> Option<&Began> {
         self.execs.get(&pid).map(|r| &*r.now)
+    }
+
+    /// Who made a process that is gone, and when; when its birth was not told, the parent it had at the start of its program. None: not known. With a
+    /// loss of events since then another process can have had the same number.
+    pub fn maker(&self, pid: i32) -> Option<(i32, u64)> {
+        let born = self.born.get(&pid).filter(|b| !b.1).map(|b| (self.process_of(b.0), b.2));
+        born.or_else(|| self.started(pid).and_then(|b| Some((b.then.as_ref()?.ppid, b.at)))).filter(|m| m.1 > self.lost)
     }
 
     /// The last two programs that a process started itself, the last one first.

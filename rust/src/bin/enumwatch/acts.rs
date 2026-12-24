@@ -20,7 +20,7 @@
 use auditd_modular::process::read_text;
 use regex::bytes::Regex;
 use crate::agents::program;
-use crate::process::Proc;
+use crate::process::{Proc, Processes};
 
 /// (event, definitions tried in this order, filter)
 pub(crate) const PROBES: &[(&str, &[&str], &str)] = &[
@@ -76,13 +76,14 @@ pub(crate) fn status(pid: i32, key: &str) -> Option<i64> {
     s.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
 }
 
-/// A debugger on a program it started: the target descends from the reader.
-fn started_by(target: i32, reader: i32) -> bool {
+/// A debugger on a program it started: the target descends from the reader. One that has ended by now has no parent in /proc. Then what the kernel
+/// told of its birth counts, but not for a reader that runs another program since: a shell that started an agent can become the program that reads it.
+fn started_by(target: i32, reader: i32, procs: &Processes) -> bool {
     let mut p = target;
     for _ in 0..16 {
-        match status(p, "PPid:") {
-            Some(x) if x as i32 == reader => return true,
-            Some(x) if x > 1 => p = x as i32,
+        match status(p, "PPid:").map(|x| (x as i32, true)).or_else(|| procs.maker(p)) {
+            Some((x, same)) if x == reader => return same,
+            Some((x, _)) if x > 1 => p = x,
             _ => return false,
         }
     }
@@ -108,7 +109,7 @@ fn listening(pid: i32) -> Option<String> {
 }
 
 /// One record: its text without the process, and what it is told once in a while for. None: nothing to tell.
-pub(crate) fn record(p: &Proc, act: &Act) -> Option<(String, String)> {
+pub(crate) fn record(p: &Proc, act: &Act, procs: &Processes) -> Option<(String, String)> {
     match act {
         Act::Namespace(flags) => {
             if p.auid == "unset" {
@@ -118,7 +119,7 @@ pub(crate) fn record(p: &Proc, act: &Act) -> Option<(String, String)> {
             Some((format!("NAMESPACE_CLONE namespaces={}", names), names))
         }
         Act::Memory(target) => {
-            if *target == p.pid || *target == std::process::id() as i32 || started_by(*target, p.pid) {
+            if *target == p.pid || *target == std::process::id() as i32 || started_by(*target, p.pid, procs) {
                 return None;
             }
             let (n, exe) = program(*target).unwrap_or_default();
@@ -164,6 +165,8 @@ mod tests {
     #[test]
     fn own_acts() {
         let me = crate::process::read_process(std::process::id() as i32).unwrap();
+        let procs = Processes::new(vec![]);
+        let record = |p: &Proc, act: &Act| record(p, act, &procs);
         assert!(record(&me, &Act::Memory(me.pid)).is_none());
         assert!(is_of(&me, me.uid) && is_of(&Proc { uid: 0, auid: "1000".into(), ..me.clone() }, 1000) && !is_of(&Proc { uid: 0, auid: "1000".into(), ..me.clone() }, 1001));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -179,5 +182,49 @@ mod tests {
         let _ = c.wait();
         assert_eq!((condition("act_mem"), condition("list")), ("mode & 2", ""));
         assert!(record(&Proc { auid: "unset".into(), ..me }, &Act::Namespace(0x20000)).is_none());
+    }
+
+    #[test]
+    fn a_child_that_has_ended() {
+        use crate::process::tests::exec;
+        use auditd_modular::starts::{now, Did};
+        // numbers that no process has
+        const CHILD: i32 = i32::MAX;
+        const READER: i32 = CHILD - 1;
+        const OTHER: i32 = CHILD - 2;
+        let reader = Proc { pid: READER, ..crate::process::read_process(std::process::id() as i32).unwrap() };
+        let born = |new, maker, thread| Did::Born { at: now(), new, maker, thread };
+        // `pid` starts a program, and its parent is `ppid`
+        let starts = |pid, ppid| {
+            let Did::Exec(mut b) = exec("/usr/bin/x", Some("x")) else { unreachable!() };
+            b.pid = pid;
+            b.then.as_mut().unwrap().ppid = ppid;
+            Did::Exec(b)
+        };
+        let told = |heard: &[Did]| {
+            let mut procs = Processes::new(vec![]);
+            heard.iter().for_each(|d| procs.did(d.clone()));
+            record(&reader, &Act::Memory(CHILD), &procs).map(|r| r.0)
+        };
+        for own in [
+            vec![starts(READER, 1), born(CHILD, READER, false)],
+            vec![born(CHILD, READER, false), starts(CHILD, READER)],
+            // by a thread of the reader; a child of the child
+            vec![born(OTHER, READER, true), born(CHILD, OTHER, false)],
+            vec![starts(READER, 1), born(OTHER, READER, false), starts(OTHER, READER), born(CHILD, OTHER, false), starts(OTHER, READER)],
+            // its birth was not told
+            vec![starts(CHILD, READER)],
+        ] {
+            assert_eq!(told(&own), None, "{:?}", own);
+        }
+        for foreign in [
+            vec![], vec![born(CHILD, OTHER, false)], vec![starts(CHILD, 1)], vec![starts(CHILD, OTHER), born(READER, OTHER, false)],
+            // a shell that started an agent is another program now
+            vec![born(CHILD, READER, false), starts(READER, 1)],
+            // another process can have the number since
+            vec![born(CHILD, READER, false), Did::Lost],
+        ] {
+            assert_eq!(told(&foreign).as_deref(), Some("MEMORY_ACCESS target_pid=2147483647 target=\"\" holds=other"), "{:?}", foreign);
+        }
     }
 }

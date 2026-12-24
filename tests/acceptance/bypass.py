@@ -136,6 +136,21 @@ def host():
         os.close(os.open("/proc/%d/mem" % p.pid, os.O_RDONLY))
         p.kill()
     act("mem_child", debug)
+
+    def ended():  # the same, and each has ended by the time that somebody looks
+        for _ in range(20):
+            p = subprocess.Popen(["/usr/bin/sleep", "2"])
+            os.close(os.open("/proc/%d/mem" % p.pid, os.O_RDONLY))
+            p.kill()
+            p.wait()
+    act("mem_child_ended", ended)
+    other = subprocess.Popen(["/usr/bin/sleep", "25"])
+
+    def foreign():
+        os.close(os.open("/proc/%d/mem" % other.pid, os.O_RDONLY))
+        other.kill()
+    act("mem_ended", foreign)
+    other.wait()
     a = os.path.join(DIR, "ag")
     os.mkdir(a)
     shutil.chown(a, "nobody")

@@ -339,7 +339,7 @@ impl State {
             _ => {}
         }
         let p = read_process(tid).unwrap_or_else(|| self.look(tid, b"").0);
-        let (what, object) = acts::record(&p, &act)?;
+        let (what, object) = acts::record(&p, &act, &self.procs)?;
         self.tell(&p, what, object)
     }
 
