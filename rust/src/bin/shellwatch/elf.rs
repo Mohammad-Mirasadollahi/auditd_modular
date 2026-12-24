@@ -11,6 +11,10 @@ const SHT_DYNSYM: u32 = 11;
 const PT_LOAD: u32 = 1;
 const PF_X: u32 = 1;
 const STT_FUNC: u8 = 2;
+/// Calls of one function; bash has three of the one that is asked for
+const MAX_SITES: usize = 64;
+/// Longer names are left out; none that is asked for is that long
+const MAX_NAME: usize = 256;
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
@@ -35,6 +39,9 @@ fn functions<'a>(b: &'a [u8], mut each: impl FnMut(&'a [u8], u64) -> bool) -> Op
         let o = shoff.checked_add(i.checked_mul(shentsize)?)?;
         Some((u32_at(b, o + 4)?, u64_at(b, o + 0x18)? as usize, u64_at(b, o + 0x20)? as usize, u32_at(b, o + 0x28)? as usize))
     };
+    // no table of symbols is in a real file twice. In this one all sections may be the same table, and all names the whole file: a file of
+    // some megabytes, made for this, would keep the watcher busy for years
+    let mut left = b.len();
     for want in [SHT_DYNSYM, SHT_SYMTAB] {
         for i in 0..shnum {
             let (typ, off, size, link) = sec(i)?;
@@ -44,6 +51,7 @@ fn functions<'a>(b: &'a [u8], mut each: impl FnMut(&'a [u8], u64) -> bool) -> Op
             let (_, stroff, strsize, _) = sec(link)?;
             let strs = b.get(stroff..stroff.checked_add(strsize)?)?;
             let syms = b.get(off..off.checked_add(size)?)?;
+            left = left.checked_sub(size)?;
             for s in syms.chunks_exact(24) {
                 let n = u32_at(s, 0)? as usize;
                 let info = s[4];
@@ -53,7 +61,7 @@ fn functions<'a>(b: &'a [u8], mut each: impl FnMut(&'a [u8], u64) -> bool) -> Op
                     continue;
                 }
                 let rest = strs.get(n..)?;
-                let end = rest.iter().position(|&c| c == 0)?;
+                let Some(end) = rest.iter().take(MAX_NAME).position(|&c| c == 0) else { continue };
                 if !each(&rest[..end], value) {
                     return Some(());
                 }
@@ -121,15 +129,17 @@ pub(crate) fn calls(b: &[u8], name: &str) -> Option<Vec<(i64, String)>> {
     }
     let arm = match u16_at(b, 0x12)? { 62 => false, 183 => true, _ => return None };
     let to = symbol(b, name)?;
-    let mut sites = Vec::new();
+    let (mut sites, mut left) = (Vec::new(), b.len());
     for (off, vaddr, size, flags) in loaded(b)? {
         if flags & PF_X == 0 {
             continue;
         }
         let code = b.get(off as usize..off.checked_add(size)? as usize)?;
+        // the same with the code
+        left = left.checked_sub(code.len())?;
         for i in (0..code.len()).step_by(if arm { 4 } else { 1 }) {
             if let Some((call, _, back)) = branch(&code[i..], vaddr + i as u64, arm).filter(|x| x.1 == to) {
-                if !call {
+                if !call || sites.len() >= MAX_SITES {
                     return None;
                 }
                 sites.push(back);
@@ -223,6 +233,46 @@ mod tests {
         assert_eq!(branch(&bl(0x2000, 0x1234, 0x9400_0000), 0x2000, true), Some((true, 0x1234, 0x2004)));
         assert_eq!(branch(&bl(0x1000, 0x1234, 0x1400_0000), 0x1000, true), Some((false, 0x1234, 0x1004)));
         assert_eq!(branch(&[0x1f, 0x20, 0x03, 0xd5], 0x1000, true), None); // nop
+    }
+
+    #[test]
+    fn a_file_made_to_take_long() {
+        let set = |b: &mut Vec<u8>, o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+        // 65 535 sections that are all the same table of symbols, and the names of these are all its last megabyte
+        let mut b = elf();
+        let (from, names, end) = (0x400, 3 << 20, 4 << 20);
+        while b.len() < names {
+            b.extend([&((names - from + 24) as u32).to_le_bytes()[..], &[STT_FUNC, 0, 1, 0], &1u64.to_le_bytes(), &[0; 8]].concat());
+        }
+        b.resize(end - 1, b'x');
+        b.push(0);
+        set(&mut b, 0x3a, &0u16.to_le_bytes());
+        set(&mut b, 0x3c, &u16::MAX.to_le_bytes());
+        set(&mut b, 0x204, &SHT_DYNSYM.to_le_bytes());
+        set(&mut b, 0x218, &(from as u64).to_le_bytes());
+        set(&mut b, 0x220, &((end - from) as u64).to_le_bytes());
+        let t = std::time::Instant::now();
+        assert!(func_offset(&b, "missing").is_none());
+        // 65 535 parts of the program that are all the same code, without a call in it
+        let mut b = elf();
+        b.resize(4 << 20, 0x90);
+        set(&mut b, 0x12, &[62]);
+        set(&mut b, 0x36, &0u16.to_le_bytes());
+        set(&mut b, 0x38, &u16::MAX.to_le_bytes());
+        set(&mut b, 0x44, &[PF_X as u8 | 4]);
+        set(&mut b, 0x48, &0x400u64.to_le_bytes());
+        set(&mut b, 0x60, &((4u64 << 20) - 0x400).to_le_bytes());
+        assert!(calls(&b, "readline").is_none());
+        // a program that calls it at every place
+        let mut b = elf();
+        b.resize(0x3000, 0x90);
+        set(&mut b, 0x12, &[62]);
+        set(&mut b, 0x44, &[PF_X as u8 | 4]);
+        for at in (0x1400..0x1400 + 5 * (MAX_SITES + 1)).step_by(5) {
+            set(&mut b, at, &[&[0xe8][..], &(0x1234i32 - at as i32 - 5).to_le_bytes()].concat());
+        }
+        assert!(calls(&b, "readline").is_none());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     }
 
     /// The bash of this host, if there is one.
