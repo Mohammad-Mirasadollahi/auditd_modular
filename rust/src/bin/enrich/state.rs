@@ -7,7 +7,8 @@
 //!
 //! With Laurel's log in RAM (tmpfs, docs/design.md "Log storage: one copy on disk") nothing here is synced but a full save: what
 //! was written outlives a crash of this program in the page cache, and after a crash of the host the log that the position
-//! belongs to is gone.
+//! belongs to is gone. The new one can have its inode number, for a tmpfs counts from the beginning again (lab): so the position
+//! has the number of the boot beside it (random(4) https://man7.org/linux/man-pages/man4/random.4.html, boot_id).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, ErrorKind, Result, Write};
@@ -17,7 +18,7 @@ use crate::argv_cache::ArgvCache;
 use crate::output::write_with;
 
 /// Bytes of state.json while the log is in RAM: two numbers of 20 digits fit, and a new position takes the place of the old one.
-const FIXED: usize = 64;
+const FIXED: usize = 96;
 
 pub(crate) struct State {
     path: String,
@@ -28,13 +29,18 @@ pub(crate) struct State {
     after: Option<(usize, u64)>,
     /// the position that this run saved last
     pub(crate) at: Option<(u64, u64)>,
+    /// this start of the host: the first letters of its number; empty: not known
+    boot: String,
+    /// the position was saved before the host was started again
+    pub(crate) rebooted: bool,
 }
 
 impl State {
     /// Reads what the last run left: the command lines go into `cache`. Returns where to read on: the inode of the file (None: first
     /// start) and the offset in it.
     pub(crate) fn load(path: &str, limit: usize, cache: &mut ArgvCache) -> (State, Option<u64>, u64) {
-        let mut st = State { path: path.into(), argv: format!("{}.argv", path), limit, after: None, at: None };
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().chars().take(8).collect();
+        let mut st = State { path: path.into(), argv: format!("{}.argv", path), limit, after: None, at: None, boot, rebooted: false };
         if std::path::Path::new(&st.argv).exists() {
             st.after = File::open(&st.argv).ok().and_then(|f| cache.read_from(&mut BufReader::with_capacity(1 << 16, f)));
             if st.after.is_none() {
@@ -46,6 +52,8 @@ impl State {
             Ok(Ok(v)) if v.get("ino").is_some() && v.get("offset").is_some() => {
                 ino = v["ino"].as_u64();
                 offset = v["offset"].as_u64().unwrap_or(0);
+                // a version before 2026-12-23 wrote no boot
+                st.rebooted = !st.boot.is_empty() && v.get("boot").is_some_and(|b| b.as_str() != Some(&st.boot));
                 if let Some(rows) = v.get("argv") {
                     cache.load(rows); // written before the command lines had their own file: moved to it at the first save
                 }
@@ -76,7 +84,7 @@ impl State {
     }
 
     fn save_position(&self, at: (u64, u64), ram: bool) -> Result<()> {
-        let mut text = serde_json::json!({"ino": at.0, "offset": at.1}).to_string();
+        let mut text = serde_json::json!({"ino": at.0, "offset": at.1, "boot": self.boot}).to_string();
         if ram {
             text = format!("{:w$}\n", text, w = FIXED - 1);
             // one write inside one page: a kill leaves the old position or the new one (inferred)
@@ -342,6 +350,24 @@ mod tests {
         assert_eq!(all(&d.start(100).2), "[]");
     }
 
+    #[test]
+    fn the_host_was_started_again() {
+        let d = Dir::new("boot");
+        let (mut st, _, mut c) = d.start(100);
+        st.save(&mut c, (7, 10), true, false);
+        let text = std::fs::read_to_string(d.state()).unwrap();
+        let after = |text: &str| {
+            std::fs::write(d.state(), text).unwrap();
+            let (st, at, _) = d.start(100);
+            (st.rebooted, at)
+        };
+        assert!(st.boot.len() == 8 && text.contains(&st.boot), "{}", text);
+        assert_eq!(after(&text), (false, Some((7, 10))));
+        assert_eq!(after(&text.replace(&st.boot, "00000000")), (true, Some((7, 10))));
+        // of an older version
+        assert_eq!(after("{\"ino\":7,\"offset\":10}"), (false, Some((7, 10))));
+    }
+
     /// The log in RAM: the position is written in place, in a form that every version reads. The log on a disk: a new file.
     #[test]
     fn the_position_in_place() {
@@ -351,14 +377,17 @@ mod tests {
         let (mut st, _, mut c) = d.start(100);
         st.save(&mut c, (7, 10), false, false);
         let (disk, text) = file();
-        assert_eq!((text.as_str(), st.at), (r#"{"ino":7,"offset":10}"#, Some((7, 10))));
+        let boot = st.boot.clone();
+        let is = |text: &str, at: (u64, u64)| serde_json::from_str::<Value>(text).unwrap() == serde_json::json!({"ino": at.0, "offset": at.1, "boot": boot});
+        assert!(is(&text, (7, 10)) && st.at == Some((7, 10)), "{}", text);
         st.save(&mut c, (7, 11), true, false); // the file of the other way is too short: made anew once
         let (ram, _) = file();
         assert_ne!(ram, disk);
         for at in [(7, 1234567), (u64::MAX, u64::MAX), (1, 0)] {
             st.save(&mut c, at, true, false);
             let (ino, text) = file();
-            assert_eq!((ino, text.len(), text.trim_end().to_string()), (ram, FIXED, format!(r#"{{"ino":{},"offset":{}}}"#, at.0, at.1)));
+            assert_eq!((ino, text.len(), text.ends_with('\n')), (ram, FIXED, true));
+            assert!(is(&text, at), "{}", text);
             assert_eq!(d.start(100).1, Some(at));
         }
         st.save(&mut c, (7, 12), false, false);

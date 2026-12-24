@@ -139,7 +139,7 @@ fn main() {
     let mut en = Enricher::new(a.cache_entries, a.cache_mb, a.proc_max_age);
     let (mut state, ino, offset) = State::load(&a.state, a.state_entries, &mut en.cache);
     let first_run = ino.is_none();
-    let mut src = match Follower::new(&a.input, ino, offset) {
+    let mut src = match Follower::new(&a.input, ino, offset, state.rebooted) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("enrich: cannot read {}: {}", a.input, e);

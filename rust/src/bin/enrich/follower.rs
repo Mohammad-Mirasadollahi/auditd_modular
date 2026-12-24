@@ -69,13 +69,14 @@ impl Follower {
         Ok(())
     }
 
-    pub(crate) fn new(path: &str, ino: Option<u64>, offset: u64) -> std::io::Result<Follower> {
+    /// `ino`, `offset`: where the last run was. `rebooted`: the host was started again since then: a log in RAM is another one, whatever its inode.
+    pub(crate) fn new(path: &str, ino: Option<u64>, offset: u64, rebooted: bool) -> std::io::Result<Follower> {
         let f = File::open(path)?;
         let ino0 = f.metadata()?.ino();
         let mut fw = Follower { path: path.into(), f, ino: ino0, pos: 0, buf: Vec::new(), chunk: Vec::new(), lost: Vec::new(),
                                 partial: false };
         if let Some(ino) = ino {
-            match fw.index(ino) {
+            match fw.index(ino).filter(|_| !(rebooted && fw.in_ram())) {
                 Some(n) => fw.open_at(&fw.gen(n), offset)?, // rotated while stopped: finish the older files first
                 None => {
                     eprintln!("enrich: saved input file is gone; starting at the oldest file of {}", path);
@@ -205,7 +206,7 @@ mod tests {
         let ps = p.to_str().unwrap();
         let ino = std::fs::metadata(&p).unwrap().ino();
         let read = |offset: u64| {
-            let mut f = Follower::new(ps, Some(ino), offset).unwrap();
+            let mut f = Follower::new(ps, Some(ino), offset, false).unwrap();
             let mut got = Vec::new();
             f.lines(|ln| {
                 got.push(String::from_utf8_lossy(ln).into_owned());
@@ -227,9 +228,18 @@ mod tests {
     fn a_log_in_ram_is_told_from_one_on_a_disk() {
         let p = format!("/dev/shm/acc-enrich-ram-{}", std::process::id());
         std::fs::write(&p, "").unwrap();
-        let ram = Follower::new(&p, None, 0).unwrap().in_ram();
+        let ram = Follower::new(&p, None, 0, false).unwrap().in_ram();
+        // after a start of the host only the inode is the same
+        std::fs::write(&p, "1\n2\n").unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        let at = [false, true].map(|again| Follower::new(&p, Some(ino), 2, again).map(|f| (f.pos, f.lost)).unwrap());
         let _ = std::fs::remove_file(&p);
-        assert!(ram && !Follower::new("/proc/self/stat", None, 0).unwrap().in_ram());
+        assert_eq!(at, [(2, vec![]), (0, vec!["restart"])]);
+        assert!(ram && !Follower::new("/proc/self/stat", None, 0, false).unwrap().in_ram());
+        // on a disk the file is the same one
+        let (exe, ino) = (std::env::current_exe().unwrap(), std::fs::metadata(std::env::current_exe().unwrap()).unwrap().ino());
+        let f = Follower::new(exe.to_str().unwrap(), Some(ino), 1, true).unwrap();
+        assert_eq!((f.in_ram(), f.pos, f.lost.len()), (false, 1, 0));
     }
 
     /// A call that ends early (a stop or a reload) leaves lines in the buffer: the next one goes on with them, also when nothing
@@ -241,7 +251,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("audit.log");
         std::fs::write(&p, "1\n2\n3\n4\n5").unwrap();
-        let mut f = Follower::new(p.to_str().unwrap(), None, 0).unwrap();
+        let mut f = Follower::new(p.to_str().unwrap(), None, 0, false).unwrap();
         let some = |f: &mut Follower, n: usize| {
             let mut got = Vec::new();
             f.lines(|ln| {

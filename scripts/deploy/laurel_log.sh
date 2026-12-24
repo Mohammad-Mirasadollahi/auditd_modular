@@ -38,7 +38,7 @@ laurel_switch() {  # $1: start (to RAM) or stop (to disk)
     st=/var/lib/auditd-modular-enrich/state.json
     if [ -f "$st" ]; then  # the enricher goes on with the file Laurel will append to, from its current end
       python3 -I -c 'import json,os,sys; p,f=sys.argv[1:]; s=os.stat(f); st=os.stat(p)
-d=json.load(open(p)); d["ino"],d["offset"]=s.st_ino,s.st_size; open(p+".new","w").write(json.dumps(d))
+d=json.load(open(p)); d["ino"],d["offset"]=s.st_ino,s.st_size; d.pop("boot",None); open(p+".new","w").write(json.dumps(d))
 os.chown(p+".new",st.st_uid,st.st_gid); os.chmod(p+".new",0o600); os.replace(p+".new",p)' "$st" "$f" || ok=0
     fi
   fi

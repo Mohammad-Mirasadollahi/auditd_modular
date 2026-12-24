@@ -256,7 +256,8 @@ while the service was stopped. Right before it the command lines that came since
 `state.json.argv`: after a crash the exec events behind the saved position are read again, so no logged command line
 is missing. The whole file (10 MB) is written only at a stop, after 20 000 new ones and after a failed write. While
 Laurel's log is in RAM the position is written over the old one without a sync: the kernel still has it when the
-enricher crashes, and a power loss takes the log with it. When the log is quiet, the enricher waits for the next write
+enricher crashes, and a power loss takes the log with it. The number of the boot is saved beside the position: the log after
+the next start of the host is another one, though it can have the same inode number. When the log is quiet, the enricher waits for the next write
 (inotify) and reads 0.1 s after it; while events keep coming it reads five times a second. Laurel's heartbeat passes
 through, so the telemetry watchdog (DET-032) also notices a stopped enricher; the integrity check (DET-078) reports
 `enricher not running`.

@@ -7,11 +7,13 @@ The binary runs on a temporary directory, through its own files only: --input, -
 Cases: reader keeps up (restarted each time, and running); reader restarted from a saved position after several
 rotations; files deleted before they were read (loss reported); running reader overtaken by deletion (loss
 reported); a quiet log that is written to, rotated, deleted and made again while the reader waits, which costs no
-wakeups, and a stop meanwhile; a reader killed right after its first start. The binary runs as nobody, so the loss
+wakeups, and a stop meanwhile; a reader killed right after its first start; a new log in RAM with the inode number of
+the one before the host was started again. The binary runs as nobody, so the loss
 alert goes to stderr only: without CAP_AUDIT_WRITE no USER record (EventID 143) reaches this host's audit trail.
 
 Run as root: python3 tests/enrich/follower.py [--bin PATH]   (default: rust/target/release, else the installed one)
 """
+import json
 import os
 import shutil
 import signal
@@ -113,8 +115,8 @@ def check(name, ok, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}  {name}{'  ' + detail if detail and not ok else ''}")
 
 
-def run(case):
-    d = tempfile.mkdtemp()
+def run(case, where=None):
+    d = tempfile.mkdtemp(dir=where)
     os.chown(d, NOBODY, NOBODY)
     try:
         return case(d)
@@ -257,10 +259,30 @@ def killed(d):
     check("killed right after the first start: the lines of the meantime are read", set(got) == set(range(6, L.n + 1)), f"{got}")
 
 
+def host_started_again(d):
+    L = Laurel(d, 4)
+    R = Reader(d, L)
+    L.write(5)
+    R.once()
+    with open(R.state) as f:
+        s = json.load(f)
+    s["boot"] = "00000000"  # saved in another start of the host
+    with open(R.state, "w") as f:
+        json.dump(s, f)
+    open(L.path, "wb").close()  # the same inode, and after a while it is as long as the old one was
+    n = L.n
+    L.write(20)
+    R.once()
+    got = R.got()
+    check("log in RAM after a start of the host: read from its beginning, loss reported",
+          got == list(range(1, n + 1)) + list(range(n + 1, L.n + 1)) and R.lost() == ["restart"], f"{got} lost={R.lost()}")
+
+
 if os.geteuid() != 0:
     sys.exit("run as root (the binary is run as nobody)")
 print("binary:", os.path.realpath(BIN))
 for c in (keeps_up, keeps_up_running, restart, deleted, deleted_while_open, quiet, killed):
     run(c)
+run(host_started_again, "/dev/shm")
 print("RESULT:", "OK" if not fails else f"{fails} FAIL")
 sys.exit(1 if fails else 0)
