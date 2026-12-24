@@ -251,7 +251,7 @@ again before dropping (both, so a future code path cannot skip the check):
   nothing when no event was dropped or marked) as a `USER` record (EventID 143, text in `USER.msg`): the SIEM can
   alert on a sudden rise, or on a rule that drops most events.
 - **Messages** (EventID 143, `USER` record, also in the journal); free text comes last and its `=` characters are
-  written as `:`:
+  written as `:`. A `'` is a `` ` `` in the record: it would end the text for Laurel, which then writes no event (lab):
   - `INFO started version=X deployed=X commit=GIT config=PATH` when the enricher starts: its own version, the version
     and git commit of the last `deploy.sh --apply` (`/etc/auditd-modular/deployed`, `unknown` without one) and the
     config file it reads;

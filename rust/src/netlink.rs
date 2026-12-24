@@ -126,6 +126,12 @@ pub fn audit_status() -> io::Result<AuditStatus> {
     }
 }
 
+/// The text of a USER record stands between two ' (audit_receive_msg() in kernel/audit.c). For Laurel one inside ends it: it writes an error and no
+/// event (lab), so an alert that repeats a name with a ' would not reach the SIEM.
+fn in_quotes(text: &str) -> Vec<u8> {
+    text.bytes().map(|b| if b == b'\'' { b'`' } else { b }).collect()
+}
+
 /// Writes one USER record into the audit trail (needs CAP_AUDIT_WRITE) and waits for the kernel's ack. One socket for all records of the
 /// process: a new one for each costs more than the record (lab: 15 us).
 pub fn audit_user(text: &str) -> io::Result<()> {
@@ -133,7 +139,7 @@ pub fn audit_user(text: &str) -> io::Result<()> {
     static KEPT: Mutex<(Option<Netlink>, u32)> = Mutex::new((None, 0));
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     kept.1 = kept.1.wrapping_add(1);
-    let mut body = text.as_bytes().to_vec();
+    let mut body = in_quotes(text);
     body.push(0);
     let m = nlmsg(AUDIT_USER, NLM_F_REQUEST | NLM_F_ACK, kept.1, &body);
     let s = match kept.0.take().filter(|s| s.send(&m).is_ok()) {
@@ -179,6 +185,11 @@ mod tests {
             let b = audit_status().unwrap();
             assert!(a.backlog_limit > 0 && a.backlog_limit == b.backlog_limit && b.lost >= a.lost);
         }
+    }
+
+    #[test]
+    fn a_quote_does_not_end_the_text() {
+        assert_eq!(in_quotes("rule 'x': \"é' = {\""), "rule `x`: \"é` = {\"".as_bytes());
     }
 
     #[test]

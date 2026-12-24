@@ -103,7 +103,12 @@ to_lines='
   !/^(enabled|watchdir|isdir) / { h = $1; f = substr($0, length(h) + 3); l = f == "-" ? "kernel-rules " h : "file " f " " h }'
 
 report() { # report <OK|ALERT> <text>
-  auditctl -m "$TAG $1: $2" 2>/dev/null || true
+  # A changed file is told by its name, which anyone who changes the rules can choose. auditctl refuses a text with a control character or a byte
+  # outside of ASCII, and one of more than some 8 900 bytes; for one with a ' in it, which ends the text of a USER record, Laurel writes no event
+  # (lab). syslog has the names as they are.
+  text=$2
+  [ "$1" = OK ] || text=$(printf '%s' "$2" | LC_ALL=C tr "'" '`' | LC_ALL=C tr -c ' -~' '?' | LC_ALL=C cut -c1-8000)
+  auditctl -m "$TAG $1: $text" 2>/dev/null || true
   # started by its unit: what is written here goes to syslog with the tag, facility and level that logger gives it
   # (printf: the echo of some shells makes a new line of a \n, which sha256sum writes for one in the name of a file)
   if [ -n "${STDOUT_IS_SYSLOG:-}" ]; then printf '%s\n' "$1: $2"; return; fi
