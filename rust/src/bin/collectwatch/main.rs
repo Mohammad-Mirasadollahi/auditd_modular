@@ -40,8 +40,10 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
-use auditd_modular::process::{text, Proc};
-use auditd_modular::procs::{self, Did, Procs};
+use auditd_modular::process::{lines, text, Proc};
+use auditd_modular::procs::Procs;
+use auditd_modular::starts::{self, Did};
+use auditd_modular::told::Told;
 use auditd_modular::tracefs::read_ready;
 use auditd_modular::whose::{whose, Whose};
 use auditd_modular::{audit_text, audit_user, install_signals, now_s, stop_signal};
@@ -86,8 +88,6 @@ fn emit(text: &str) {
     }
 }
 
-type Told = (String, (Vec<u8>, Vec<u8>, i64));
-
 struct Watch {
     procs: Procs,
     packages: Packages,
@@ -99,7 +99,7 @@ struct Watch {
     out: Vec<(Line, f64)>,
     /// process -> when it began
     born: HashMap<i32, f64>,
-    told: HashMap<Told, (Instant, Duration)>,
+    told: Told,
 }
 
 /// The process works for a service: no login session, on files of its own user, started by init or by the same program.
@@ -115,29 +115,22 @@ impl Watch {
     /// The record, unless the same program did the same to the same object lately.
     fn tell(&mut self, what: &str, object: &str, w: Whose, p: &Proc) -> Option<String> {
         let quiet = if what.starts_with("DHCP_SERVER") { QUIET_SERVER } else { QUIET };
-        let key = (format!("{} {}", what.split(' ').next().unwrap_or(""), object), p.same());
-        if self.told.get(&key).map_or(false, |(t, q)| t.elapsed() < *q) {
-            return None;
-        }
-        if self.told.len() >= MAX_KEPT {
-            self.told.retain(|_, (t, q)| t.elapsed() < *q);
-            if self.told.len() >= MAX_KEPT {
-                self.told.clear();
-            }
-        }
-        self.told.insert(key, (Instant::now(), quiet));
-        Some(format!("{} program={} {} {}", what, w.name(), p.fields(), p.names()))
+        self.told.first((what.split(' ').next(), object, p.same()), quiet).then(|| format!("{} program={} {} {}", what, w.name(), p.fields(), p.names()))
     }
 
-    fn did(&mut self, d: Did, t: f64) {
-        if let Did::Born(pid, _, false) = d {
-            self.gather.born(pid);
-            if self.born.len() >= 4 * MAX_KEPT {
-                self.born.clear();
+    fn hear(&mut self, all: Vec<Did>) {
+        // from the clock of the trace to the time of the day
+        let began = now_s() - starts::now() as f64 / 1e9;
+        for d in all {
+            if let Did::Born { at, new, thread: false, .. } = d {
+                self.gather.born(new);
+                if self.born.len() >= 4 * MAX_KEPT {
+                    self.born.clear();
+                }
+                self.born.insert(new, began + at as f64 / 1e9);
             }
-            self.born.insert(pid, t);
+            self.procs.did(d);
         }
-        self.procs.did(d);
     }
 
     fn line(&mut self, l: Line, t: f64) -> Option<String> {
@@ -354,13 +347,16 @@ impl Watch {
     }
 }
 
-/// The filters that follow the host.
-fn follow(k: &mut Kernel, w: &mut Watch, shares: &[String], media: &[String]) {
+/// The filters that follow the host's devices and servers.
+fn follow(k: &mut Kernel, w: &mut Watch) {
     k.follow("c_dev", host::device_filter());
-    w.servers = host::servers(&String::from_utf8_lossy(&std::fs::read("/proc/net/unix").unwrap_or_default()));
+    w.servers = host::servers(lines("/proc/net/unix"));
     k.follow("c_unix", host::socket_filter(&w.servers));
-    let info = std::fs::read("/proc/1/mountinfo").or_else(|_| std::fs::read("/proc/self/mountinfo")).unwrap_or_default();
-    w.mounts = host::mounts(&String::from_utf8_lossy(&info), shares, media, host::removable);
+}
+
+/// The table that follows its mounts.
+fn follow_mounts(k: &mut Kernel, w: &mut Watch, info: &[u8], shares: &[String], media: &[String]) {
+    w.mounts = host::mounts(&String::from_utf8_lossy(info), shares, media, host::removable);
     let mut d: Vec<u32> = w.mounts.iter().filter(|m| m.1.kind != Kind::Local).map(|m| *m.0).collect();
     d.sort();
     d.truncate(64);
@@ -369,6 +365,7 @@ fn follow(k: &mut Kernel, w: &mut Watch, shares: &[String], media: &[String]) {
 
 fn main() {
     auditd_modular::version_flag(TAG);
+    auditd_modular::small_heap();
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.starts_with("--"));
     let paths = |k: &str| arg(k).unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| s.starts_with('/')).collect::<Vec<_>>();
@@ -394,13 +391,16 @@ fn main() {
         started += &format!(" ignore={}", text(ignore.join(",").as_bytes()));
     }
     let mut w = Watch { procs: Procs::new(), packages: Packages::new(), ignore, gather: Gather::new(limits), mounts: HashMap::new(), servers: HashMap::new(), out: Vec::new(),
-                        born: HashMap::new(), told: HashMap::new() };
-    follow(&mut k, &mut w, &shares, &media);
+                        born: HashMap::new(), told: Told::default() };
+    follow(&mut k, &mut w);
+    let mut mounts = host::Mountinfo::open();
+    if let Some(i) = mounts.changed() {
+        follow_mounts(&mut k, &mut w, &i, &shares, &media);
+    }
     emit(&started);
     if !k.missing.is_empty() {
         emit(&format!("WARN probes missing={} (arguments by name need kernel 6.6 with BTF)", k.missing.join(",")));
     }
-    k.births.take().into_iter().for_each(|b| w.procs.listen(b));
     let mut buf = vec![0u8; 262144];
     // the end of the last read that had no newline yet
     let mut rest: Vec<u8> = Vec::new();
@@ -414,32 +414,38 @@ fn main() {
         };
         while stop_signal() == 0 && Instant::now() < next {
             let left = next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
-            let n = read_ready(k.pipe, &mut buf, left).unwrap_or_else(|_| {
+            let (acts, full) = k.wait(left);
+            let n = if !acts { 0 } else { read_ready(k.pipe, &mut buf, 0).unwrap_or_else(|_| {
                 std::thread::sleep(Duration::from_millis(100));
                 0
-            });
+            }) };
             rest.extend_from_slice(&buf[..n]);
             let end = rest.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             let t = now_s();
-            // who began and what ran first, then what they did
-            procs::parse(&rest[..end]).into_iter().for_each(|d| w.did(d, t));
             let me = std::process::id() as i32;
-            let out = kernel::parse(&rest[..end]).into_iter().filter(|l| l.tid != me).filter_map(|l| w.line(l, t)).collect();
-            say(out, &mut dropped);
+            let lines: Vec<Line> = kernel::parse(&rest[..end]).into_iter().filter(|l| l.tid != me).collect();
             rest.drain(..end);
             if rest.len() > 65536 {
                 rest.clear();
             }
+            // who began and what ran first, then what they did
+            if full || !lines.is_empty() {
+                w.hear(k.heard());
+            }
+            say(lines.into_iter().filter_map(|l| w.line(l, t)).collect(), &mut dropped);
         }
         next = Instant::now() + LOOK;
-        w.procs.tick();
         let (r, s, o) = k.sample();
+        w.hear(k.heard());
         let me = std::process::id() as i32;
         let not_me = |f: Vec<File>| f.into_iter().filter(|f| f.tid != me).collect();
         say(w.files(not_me(r), not_me(s), not_me(o), now_s() as u64), &mut dropped);
         if followed.elapsed() >= Duration::from_secs(3) {
             followed = Instant::now();
-            follow(&mut k, &mut w, &shares, &media);
+            follow(&mut k, &mut w);
+        }
+        if let Some(i) = mounts.changed() {
+            follow_mounts(&mut k, &mut w, &i, &shares, &media);
         }
         if checked.elapsed() >= Duration::from_secs(30) {
             checked = Instant::now();

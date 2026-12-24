@@ -3,6 +3,7 @@
 //! send as much as it steals.
 
 use std::collections::{HashMap, VecDeque};
+use auditd_modular::told::number;
 
 const SLICE: u64 = 300;
 const SLICES: u64 = 12;
@@ -18,7 +19,8 @@ struct Sent {
 
 pub(crate) struct Uploads {
     large: u64,
-    all: HashMap<(String, String), Sent>,
+    /// number of (program, peer)
+    all: HashMap<u64, Sent>,
 }
 
 impl Uploads {
@@ -39,7 +41,7 @@ impl Uploads {
                 self.all.retain(|_, s| s.slices.iter().map(|x| x.1).sum::<u64>() > half);
             }
         }
-        let s = self.all.entry((program.to_string(), peer.to_string())).or_default();
+        let s = self.all.entry(number((program, peer))).or_default();
         match s.slices.back_mut() {
             Some(x) if x.0 == slice => {
                 x.1 += sent;

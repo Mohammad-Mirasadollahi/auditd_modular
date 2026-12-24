@@ -1,9 +1,10 @@
 //! Whose program a process runs: one of an installed package, one of a list, or neither. The name alone never answers: the file
 //! that runs is compared with the host's own file at that path.
 
+use crate::identity::in_system;
 use crate::package::Packages;
-use crate::process::{id_of, Proc};
-use crate::program::{program, ran, INTERPRETERS, SHELLS};
+use crate::process::{id_of, At, Proc};
+use crate::program::{program, INTERPRETERS, SHELLS};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Whose {
@@ -34,9 +35,13 @@ pub fn listed(path: &str, known: &[&[&str]], ignore: &[String]) -> bool {
 
 pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[String]) -> Whose {
     let Ok(path) = std::str::from_utf8(&p.exe) else { return Whose::Foreign };
+    let container = p.at == At::Container;
+    if p.at == At::Elsewhere || path.contains("/../") {
+        return Whose::Foreign;
+    }
     // the path as a mount namespace has it: a container's /usr/bin/ps, or a file mounted over it, is another file
     // (a process that is ending has given its program file up already, but not its root: its path has to do)
-    let other = p.live && p.file.is_some() && id_of(path) != p.file && !path.ends_with(" (deleted)");
+    let other = container || p.live && p.file.is_some() && id_of(path) != p.file && !path.ends_with(" (deleted)");
     if listed(path, known, ignore) && !other {
         return Whose::Known;
     }
@@ -46,17 +51,17 @@ pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[Str
     if !path.starts_with('/') {
         return Whose::Foreign; // gone, started as ./tool: an installed program is found through PATH, by its full path
     }
-    let r = ran(path, &p.argv, p.cwd.as_deref(), "");
+    let r = p.ran(path);
     if other {
-        if id_of(&format!("/proc/{}/root", p.pid)) == id_of("/") {
+        if !container && id_of(&format!("/proc/{}/root", p.pid)) == id_of("/") {
             return Whose::Foreign; // the host's own tree, with another file at this path
         }
         // a container: its packages are not known here, its directories have to do
-        let system = ["/usr/bin/", "/usr/sbin/", "/usr/lib", "/bin/", "/sbin/", "/lib"].iter().any(|d| r.path.starts_with(d));
-        return if system && r.kind != "inline" && r.kind != "stdin" { Whose::Packaged } else { Whose::Foreign };
+        return if in_system(&r.path) && r.kind != "inline" && r.kind != "stdin" { Whose::Packaged } else { Whose::Foreign };
     }
-    let name = program(path, p.argv.first().map_or("", |a| a.as_str()));
-    if !p.live && p.argv.is_empty() && (SHELLS.contains(&name) || INTERPRETERS.contains(&name)) {
+    let first = p.called();
+    let name = program(path, &first);
+    if !p.live && p.line.is_none() && (SHELLS.contains(&name) || INTERPRETERS.contains(&name)) {
         return Whose::Shell; // which script is not known here; the enricher's exec event says it
     }
     match packages.ran(&r) {

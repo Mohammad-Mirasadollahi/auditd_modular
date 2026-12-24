@@ -135,22 +135,33 @@ impl Impostors {
     }
 
     fn services(&mut self, packages: &mut Packages) -> Vec<String> {
-        let (mut packaged, mut others) = (Vec::new(), Vec::new());
-        for e in UNITS.iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
+        let read = |path: &str| std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        // "/lib" is a link to "/usr/lib" on most hosts
+        let mut dirs: Vec<_> = UNITS.iter().filter_map(|d| Some((*d, std::fs::canonicalize(d).ok()?))).collect();
+        dirs.dedup_by(|a, b| a.1 == b.1);
+        let (mut known, mut others) = (Vec::new(), Vec::new());
+        for e in dirs.iter().flat_map(|d| std::fs::read_dir(d.0).into_iter().flatten().flatten()) {
             let (path, name) = (e.path().to_string_lossy().into_owned(), e.file_name().to_string_lossy().into_owned());
-            let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
-            if !m.is_file() || !(name.ends_with(".service") || name.ends_with(".timer") || name.ends_with(".socket")) {
-                continue; // a link enables a unit that is looked at in its own place
-            }
-            let known = packages.has(&path) == Some(true);
-            if !known && !self.seen.insert((m.ino(), m.ctime(), m.ctime_nsec())) {
+            // a link enables a unit that is looked at in its own place
+            if !e.file_type().map_or(false, |t| t.is_file()) || !(name.ends_with(".service") || name.ends_with(".timer") || name.ends_with(".socket")) {
                 continue;
             }
-            let t = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            if known { packaged.push((name, setting(&t, "Description").unwrap_or("").to_string())) } else { others.push((path, name, t)) }
+            if packages.has(&path) == Some(true) {
+                known.push((path, name));
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            if self.seen.insert((m.ino(), m.ctime(), m.ctime_nsec())) {
+                others.push((read(&path), path, name));
+            }
         }
+        // what the packages' units say of themselves is read only to compare one that is new
+        if others.is_empty() {
+            return Vec::new();
+        }
+        let packaged: Vec<_> = known.into_iter().map(|(path, name)| (name, setting(&read(&path), "Description").unwrap_or("").to_string())).collect();
         let mut out = Vec::new();
-        for (path, name, t) in others {
+        for (t, path, name) in others {
             let runs = started(&t);
             let (signs, like) = odd_unit(&name, &t, &packaged);
             // a snap or the installer of a package makes units for the package's own program

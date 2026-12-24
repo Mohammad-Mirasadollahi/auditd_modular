@@ -1,11 +1,15 @@
 //! The file offset of a function in an ELF64 little-endian program (x86_64, aarch64), as a uprobe needs it: the
-//! symbol's address from .dynsym (or .symtab), turned into a file offset with the PT_LOAD segment that holds it.
+//! symbol's address from .dynsym (or .symtab), turned into a file offset with the PT_LOAD segment that holds it. And the places
+//! in its code that call a function.
 //! Source: the ELF format, elf(5) https://man7.org/linux/man-pages/man5/elf.5.html; uprobetracer
-//! https://docs.kernel.org/trace/uprobetracer.html ("PATH:OFFSET ... OFFSET: Instrumentation offset").
+//! https://docs.kernel.org/trace/uprobetracer.html ("PATH:OFFSET ... OFFSET: Instrumentation offset"); the instructions: CALL and JMP rel32,
+//! Intel 64 and IA-32 Architectures Software Developer's Manual, volume 2 https://www.intel.com/sdm; BL and B, Arm A64 instruction set
+//! https://developer.arm.com/documentation/ddi0602/latest/.
 
 const SHT_SYMTAB: u32 = 2;
 const SHT_DYNSYM: u32 = 11;
 const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1;
 const STT_FUNC: u8 = 2;
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -18,8 +22,12 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
 }
 
-/// The address of the function `name` (a defined STT_FUNC symbol), or None.
-fn symbol(b: &[u8], name: &str) -> Option<u64> {
+fn is_elf64(b: &[u8]) -> bool {
+    b.get(0..6).map_or(false, |h| h == b"\x7fELF\x02\x01")
+}
+
+/// Calls `each` with the name and the address of the defined functions of .dynsym, then of .symtab, until it returns false.
+fn functions<'a>(b: &'a [u8], mut each: impl FnMut(&'a [u8], u64) -> bool) -> Option<()> {
     let shoff = u64_at(b, 0x28)? as usize;
     let shentsize = u16_at(b, 0x3a)? as usize;
     let shnum = u16_at(b, 0x3c)? as usize;
@@ -46,35 +54,94 @@ fn symbol(b: &[u8], name: &str) -> Option<u64> {
                 }
                 let rest = strs.get(n..)?;
                 let end = rest.iter().position(|&c| c == 0)?;
-                if &rest[..end] == name.as_bytes() {
-                    return Some(value);
+                if !each(&rest[..end], value) {
+                    return Some(());
                 }
             }
         }
     }
-    None
+    Some(())
+}
+
+/// The address of the function `name`, or None.
+fn symbol(b: &[u8], name: &str) -> Option<u64> {
+    let mut found = None;
+    functions(b, |n, at| {
+        if n == name.as_bytes() {
+            found = Some(at);
+        }
+        found.is_none()
+    })?;
+    found
+}
+
+/// What is loaded of the file: (offset, address, size, flags).
+fn loaded(b: &[u8]) -> Option<Vec<(u64, u64, u64, u32)>> {
+    let phoff = u64_at(b, 0x20)? as usize;
+    let phentsize = u16_at(b, 0x36)? as usize;
+    let mut out = Vec::new();
+    for i in 0..u16_at(b, 0x38)? as usize {
+        let o = phoff.checked_add(i.checked_mul(phentsize)?)?;
+        if u32_at(b, o)? == PT_LOAD {
+            out.push((u64_at(b, o + 8)?, u64_at(b, o + 0x10)?, u64_at(b, o + 0x20)?, u32_at(b, o + 4)?));
+        }
+    }
+    Some(out)
 }
 
 /// The file offset of the function `name` in the ELF file `b`; None when the file is not ELF64 little-endian or has
 /// no such function.
 pub(crate) fn func_offset(b: &[u8], name: &str) -> Option<u64> {
-    if b.get(0..4)? != b"\x7fELF" || b[4] != 2 || b[5] != 1 {
+    if !is_elf64(b) {
         return None;
     }
     let va = symbol(b, name)?;
-    let phoff = u64_at(b, 0x20)? as usize;
-    let phentsize = u16_at(b, 0x36)? as usize;
-    for i in 0..u16_at(b, 0x38)? as usize {
-        let o = phoff.checked_add(i.checked_mul(phentsize)?)?;
-        if u32_at(b, o)? != PT_LOAD {
+    let (off, vaddr, _, _) = loaded(b)?.into_iter().find(|s| va >= s.1 && va - s.1 < s.2)?;
+    off.checked_add(va - vaddr)
+}
+
+/// A direct call or jump at the start of `code`, which lies at the address `at`: (it is a call, where it goes, where a call returns to).
+fn branch(code: &[u8], at: u64, arm: bool) -> Option<(bool, u64, u64)> {
+    if arm {
+        let i = u32_at(code, 0)?;
+        let call = i >> 31 == 1;
+        return (i & 0x7c00_0000 == 0x1400_0000).then(|| (call, at.wrapping_add(((((i & 0x03ff_ffff) << 6) as i32) >> 4) as u64), at + 4));
+    }
+    let call = *code.first()? == 0xe8;
+    (call || code[0] == 0xe9).then_some(())?;
+    Some((call, at.wrapping_add(5).wrapping_add(u32_at(code, 1)? as i32 as u64), at + 5))
+}
+
+/// The calls of the function `name` in the program: where each returns to, relative to the function's start (as a return probe tells it), and the
+/// function before it that has a name. None: no such function, or it is also jumped to, and then the address a probe tells is that of
+/// a call of another function.
+pub(crate) fn calls(b: &[u8], name: &str) -> Option<Vec<(i64, String)>> {
+    if !is_elf64(b) {
+        return None;
+    }
+    let arm = match u16_at(b, 0x12)? { 62 => false, 183 => true, _ => return None };
+    let to = symbol(b, name)?;
+    let mut sites = Vec::new();
+    for (off, vaddr, size, flags) in loaded(b)? {
+        if flags & PF_X == 0 {
             continue;
         }
-        let (off, vaddr, filesz) = (u64_at(b, o + 8)?, u64_at(b, o + 0x10)?, u64_at(b, o + 0x20)?);
-        if va >= vaddr && va < vaddr + filesz {
-            return Some(va - vaddr + off);
+        let code = b.get(off as usize..off.checked_add(size)? as usize)?;
+        for i in (0..code.len()).step_by(if arm { 4 } else { 1 }) {
+            if let Some((call, _, back)) = branch(&code[i..], vaddr + i as u64, arm).filter(|x| x.1 == to) {
+                if !call {
+                    return None;
+                }
+                sites.push(back);
+            }
         }
     }
-    None
+    let mut before: Vec<(u64, &[u8])> = vec![(0, b""); sites.len()];
+    functions(b, |n, at| {
+        sites.iter().zip(&mut before).filter(|(s, f)| at < **s && at > f.0).for_each(|(_, f)| *f = (at, n));
+        true
+    })?;
+    Some(sites.into_iter().zip(before).map(|(s, f)| (s.wrapping_sub(to) as i64, String::from_utf8_lossy(f.1).into_owned())).collect())
 }
 
 #[cfg(test)]
@@ -132,5 +199,43 @@ mod tests {
         assert_eq!(func_offset(&b, "missing"), None);
         assert_eq!(func_offset(b"#!/bin/sh\n", "readline"), None);
         assert_eq!(func_offset(&b[..0x30], "readline"), None); // cut short: no panic
+    }
+
+    #[test]
+    fn calls_of_a_function() {
+        // x86_64: the code at 0x401000 calls 0x401234 from 0x401240 (behind it) and from 0x401010 (nothing with a name before it)
+        let mut b = elf();
+        b.resize(0x3000, 0x90);
+        b[0x12] = 62;
+        b[0x44] = PF_X as u8 | 4;
+        let call = |b: &mut Vec<u8>, at: usize, op: u8| {
+            b[at] = op;
+            b[at + 1..at + 5].copy_from_slice(&(0x1234i32 - at as i32 - 5).to_le_bytes());
+        };
+        call(&mut b, 0x1240, 0xe8);
+        call(&mut b, 0x1010, 0xe8);
+        assert_eq!(calls(&b, "readline").unwrap(), [(0x1015 - 0x1234, String::new()), (0x1245 - 0x1234, "readline".to_string())]);
+        assert!(calls(&b, "missing").is_none() && calls(&b[..0x2000], "readline").is_none());
+        call(&mut b, 0x1300, 0xe9); // a jump: who called is not known
+        assert!(calls(&b, "readline").is_none());
+        // aarch64: bl backwards, b forwards
+        let bl = |from: i64, to: i64, op: u32| (op | ((to - from) >> 2) as u32 & 0x03ff_ffff).to_le_bytes();
+        assert_eq!(branch(&bl(0x2000, 0x1234, 0x9400_0000), 0x2000, true), Some((true, 0x1234, 0x2004)));
+        assert_eq!(branch(&bl(0x1000, 0x1234, 0x1400_0000), 0x1000, true), Some((false, 0x1234, 0x1004)));
+        assert_eq!(branch(&[0x1f, 0x20, 0x03, 0xd5], 0x1000, true), None); // nop
+    }
+
+    /// The bash of this host, if there is one.
+    #[test]
+    fn readline_in_bash() {
+        let Ok(b) = std::fs::read("/usr/bin/bash") else { return };
+        if func_offset(&b, "readline").is_none() || func_offset(&b, "read_builtin").is_none() {
+            return;
+        }
+        let c = calls(&b, "readline");
+        println!("{:?}", c);
+        if let Some(c) = c {
+            assert!(c.iter().any(|x| x.1 == "read_builtin") && c.iter().any(|x| x.1 != "read_builtin"), "{:?}", c);
+        }
     }
 }

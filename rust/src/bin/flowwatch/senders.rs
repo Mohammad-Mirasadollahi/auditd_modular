@@ -12,8 +12,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
-use auditd_modular::process::Proc;
-use auditd_modular::program::{ran, Ran};
+use auditd_modular::process::{At, Proc};
+use auditd_modular::program::Ran;
+use auditd_modular::told::number;
 use auditd_modular::{sha256_hex, sha256_reader};
 
 const MAX_KNOWN: usize = 50_000;
@@ -41,7 +42,7 @@ pub(crate) fn network(p: IpAddr) -> String {
 /// What the process runs, and a text that is another one as soon as a file of it changed (the change time cannot be set).
 pub(crate) fn program(p: &Proc) -> (Ran, String) {
     let exe = String::from_utf8_lossy(&p.exe).into_owned();
-    let r = ran(&exe, &p.argv, p.cwd.as_deref(), "");
+    let r = p.ran(&exe);
     let changed = |path: &str| std::fs::metadata(path).map(|m| format!("{}:{}:{}.{}", m.dev(), m.ino(), m.ctime(), m.ctime_nsec())).unwrap_or_default();
     let what = if exe.is_empty() {
         format!("{} {}", if p.live { "kernel" } else { "unknown" }, String::from_utf8_lossy(&p.comm).split('/').next().unwrap_or(""))
@@ -56,9 +57,15 @@ pub(crate) fn program(p: &Proc) -> (Ran, String) {
     (r, what)
 }
 
-/// A path as the process sees it: its own root directory (a container, a private /tmp), or init's when it is gone.
+/// A path as the process sees it: its own root directory (a container, a private /tmp), or init's when it is gone. /proc/self is the process
+/// itself, not this one: nothing when it is gone.
 fn inside(p: &Proc, path: &str) -> String {
-    format!("/proc/{}/root{}", if p.live { p.pid } else { 1 }, path)
+    let own = ["/proc/self/", "/proc/thread-self/"].iter().find_map(|d| path.strip_prefix(d)).map(|r| r.to_string()).or_else(|| Some(format!("fd/{}", path.strip_prefix("/dev/fd/")?)));
+    match own {
+        Some(r) if p.live => format!("/proc/{}/{}", p.pid, r),
+        Some(_) => String::new(),
+        None => format!("/proc/{}/root{}", if p.live { p.pid } else { 1 }, path),
+    }
 }
 
 fn content(path: String) -> Option<String> {
@@ -68,7 +75,9 @@ fn content(path: String) -> Option<String> {
             // O_NONBLOCK: a FIFO in the place of the file does not hold the thread
             let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC).open(path).ok()?;
             let m = f.metadata().ok()?;
-            let h = m.is_file().then(|| sha256_reader(f.take(MAX_HASHED)).ok())??;
+            // a file without a size may be one of the kernel's (a link to /proc/self/fd/N leads to one of this watcher): what is read of
+            // a trace buffer is gone from it
+            let h = (m.is_file() && m.len() > 0).then(|| sha256_reader(f.take(MAX_HASHED)).ok())??;
             Some(if m.len() > MAX_HASHED { format!("{}+{}", h, m.len()) } else { h })
         };
         let _ = tx.send(hash());
@@ -88,6 +97,8 @@ fn known_by(p: &Proc, r: &Ran, packages: &mut Packages) -> (String, &'static str
         return (format!("package:{}", r.path), "package");
     }
     match r.kind {
+        // what is at that path now did not run
+        "file" if p.at != At::Exe => (format!("path:{}", r.exe), "unknown"),
         "file" => {
             let f = if p.live { format!("/proc/{}/exe", p.pid) } else { inside(p, &r.exe) };
             content(f).map_or((format!("path:{}", r.exe), "unknown"), |h| (format!("file:{}", h), "file"))
@@ -105,8 +116,8 @@ pub(crate) struct Senders {
     pub(crate) started: u64,
     /// hash of program and network -> day it was last seen
     known: HashMap<String, u64>,
-    /// (program, network) -> bytes since the watcher started; None: asked already
-    totals: HashMap<(String, String), Option<u64>>,
+    /// number of (program, network) -> bytes since the watcher started; None: asked already
+    totals: HashMap<u64, Option<u64>>,
     packages: Packages,
     saved: Instant,
     changed: bool,
@@ -146,13 +157,14 @@ impl Senders {
                 self.totals.clear();
             }
         }
-        let t = self.totals.entry((what.to_string(), net.to_string())).or_insert(Some(0)).as_mut()?;
+        let k = number((what, net));
+        let t = self.totals.entry(k).or_insert(Some(0)).as_mut()?;
         *t += sent;
         let total = *t;
         if total < self.enough {
             return None;
         }
-        self.totals.insert((what.to_string(), net.to_string()), None);
+        self.totals.insert(k, None);
         let (by, kind) = known_by(p, r, &mut self.packages);
         let key = sha256_hex(format!("{}\0{}", by, net).as_bytes())[..32].to_string();
         let new = self.known.insert(key, now / 86400).is_none();
@@ -215,6 +227,22 @@ mod tests {
         assert!(s.add(&me, &r, "other name", "192.0.2.0/24", 5000, 200_000).is_none());
         assert!(s.add(&me, &r, &what, "203.0.113.0/24", 5000, 200_000).is_some());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn files_of_the_watcher_are_not_read() {
+        let mut me = read_process(std::process::id() as i32).unwrap();
+        let own = format!("/proc/{}/", me.pid);
+        assert_eq!(["/proc/self/cwd/x.py", "/dev/fd/7", "/tmp/x"].map(|f| inside(&me, f)), [own.clone() + "cwd/x.py", own.clone() + "fd/7", own + "root/tmp/x"]);
+        // one of the kernel's says nothing of its size
+        assert_eq!((content("/proc/self/status".into()), content("/proc/self/exe".into()).is_some()), (None, true));
+        me.live = false;
+        assert_eq!(["/proc/self/fd/7", "/tmp/x"].map(|f| inside(&me, f)), ["", "/proc/1/root/tmp/x"]);
+        // it ran by a name that says nothing now
+        me.exe = b"/proc/self/exe".to_vec();
+        me.at = At::Elsewhere;
+        let (r, _) = program(&me);
+        assert_eq!(known_by(&me, &r, &mut Packages::new()), ("path:/proc/self/exe".into(), "unknown"));
     }
 
     #[test]

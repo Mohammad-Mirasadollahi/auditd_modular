@@ -8,11 +8,15 @@
 //! https://www.kernel.org/doc/Documentation/admin-guide/devices.txt
 
 use std::collections::HashMap;
-use auditd_modular::tracefs::{Births, Tracefs};
+use auditd_modular::starts::{Did, Starts};
+use auditd_modular::tracefs::{Growth, Places, Sums, Tracefs, KEPT};
 use regex::bytes::Regex;
 
 const GROUP: &str = "auditd_modular_collectwatch";
 const INSTANCE: &str = "auditd-modular-collectwatch";
+/// Who was made and what was started: read once a second, or before an act of this watcher is told
+const STARTS_GROUP: &str = "auditd_modular_collectwatch_starts";
+const STARTS: &str = "auditd-modular-collectwatch-starts";
 
 /// Offsets in struct dentry, as in struct qstr (hash, len, name) after d_parent: d_parent 24, d_name.name 40, d_inode 48
 const PARENT_MODE: &str = "+0(+48(+24(file->f_path.dentry))):x16";
@@ -106,11 +110,14 @@ pub(crate) struct File {
     pub(crate) uid: u32,
 }
 
-/// The rows of a table and how many entries it had no room for: "{ common_pid: 7, dev: 1, ino: 2 } hitcount: 2 sz: 20 uid: 0". The
-/// values are sums over the hits.
-fn files(text: &str) -> (Vec<File>, u64) {
+/// What is known of the rows: (thread, device, inode) -> hits, and the sums of the sizes and of the owners
+type Seen = Growth<(i32, u32, u64), 3>;
+
+/// The files opened since `seen` in the text of a table, how many rows it has, and how many it had no room for:
+/// "{ common_pid: 7, dev: 1, ino: 2 } hitcount: 2 sz: 20 uid: 0". The values are sums over the hits.
+fn files(text: &str, seen: &mut Seen) -> (Vec<File>, usize, u64) {
     let mut out = Vec::new();
-    let mut lost = 0;
+    let (mut rows, mut lost) = (0, 0);
     for l in text.lines() {
         if let Some(n) = l.trim().strip_prefix("Dropped:") {
             lost += n.trim().parse::<u64>().unwrap_or(0);
@@ -120,11 +127,15 @@ fn files(text: &str) -> (Vec<File>, u64) {
         }
         let n: Vec<u64> = l.split(|c| matches!(c, ' ' | '{' | '}' | ',')).filter_map(|w| w.parse().ok()).collect();
         if n.len() >= 5 {
-            let hits = n[3].max(1);
-            out.push(File { tid: n[0] as i32, dev: n[1] as u32, ino: n[2], size: n[4] / hits, uid: n.get(5).map_or(0, |u| (u / hits) as u32) });
+            rows += 1;
+            let (tid, dev, ino) = (n[0] as i32, n[1] as u32, n[2]);
+            if let Some([hits, size, uid]) = seen.of((tid, dev, ino), [n[3], n[4], n.get(5).copied().unwrap_or(0)]) {
+                let hits = hits.max(1);
+                out.push(File { tid, dev, ino, size: size / hits, uid: (uid / hits) as u32 });
+            }
         }
     }
-    (out, lost)
+    (out, rows, lost)
 }
 
 pub(crate) struct Kernel {
@@ -133,11 +144,22 @@ pub(crate) struct Kernel {
     pub(crate) missing: Vec<&'static str>,
     /// the filters in use of the events whose filter follows the host's state
     now: HashMap<&'static str, String>,
-    read: Option<String>,
-    write: Option<String>,
-    share: Option<String>,
-    pub(crate) births: Option<Births>,
+    read: Option<Table>,
+    write: Option<Table>,
+    share: Option<Table>,
+    starts: Option<(Tracefs, Starts)>,
     pub(crate) lost: u64,
+}
+
+/// A hist trigger, the file that shows its table, and what was read there. Emptying a table takes the kernel milliseconds in which nothing is
+/// counted, so it is done when it has many rows.
+struct Table {
+    spec: String,
+    places: Places,
+    sums: Sums,
+    seen: Seen,
+    /// rows it had no room for, already told
+    dropped: u64,
 }
 
 fn definitions() -> Vec<(&'static str, Vec<String>)> {
@@ -165,7 +187,7 @@ impl Kernel {
     pub(crate) fn open(big: u64) -> std::io::Result<Kernel> {
         let t = Tracefs::open("dynamic_events", GROUP, INSTANCE)?;
         t.wake_at_once();
-        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), now: HashMap::new(), read: None, write: None, share: None, births: None, lost: 0 };
+        let mut k = Kernel { t, pipe: -1, missing: Vec::new(), now: HashMap::new(), read: None, write: None, share: None, starts: None, lost: 0 };
         let [first, second] = closed(big);
         let one = k.t.define(&first).is_ok() && k.t.define(&second).is_ok();
         if !one {
@@ -204,15 +226,17 @@ impl Kernel {
         k.read = k.table("c_read", format!("{} if mode & 1 && {} && {}", READ_TABLE, DATA, PRIVATE));
         k.write = k.table("c_write", format!("{} if mode & 2 && {}", WRITE_TABLE, DATA));
         // names a process that ends at once, and the maker of each thread
-        let _ = k.t.enable_system("sched/sched_process_exec");
-        match k.t.births() {
-            Ok(b) => k.births = Some(b),
-            Err(_) => k.missing.push("task"),
+        if let Ok(t) = Tracefs::open("dynamic_events", STARTS_GROUP, STARTS) {
+            match Starts::on(&t) {
+                Ok(s) => k.starts = Some((t, s)),
+                Err(_) => t.close(),
+            }
         }
+        k.missing.extend(k.starts.as_ref().map_or(vec!["task", "exec"], |s| s.1.missing()));
         match k.t.pipe() {
             Ok(fd) => k.pipe = fd,
             Err(e) => {
-                k.t.close();
+                k.close();
                 return Err(e);
             }
         }
@@ -226,12 +250,14 @@ impl Kernel {
         self.t.enable_one(event)
     }
 
-    fn table(&mut self, event: &'static str, spec: String) -> Option<String> {
+    fn table(&mut self, event: &'static str, spec: String) -> Option<Table> {
         if self.missing.contains(&event) {
             return None;
         }
-        match self.t.hist(event, &spec) {
-            Ok(()) => Some(spec),
+        // a quarter of its places: more than the files that one second has on most hosts
+        let few = if spec.starts_with(WRITE_TABLE) { 1024 } else { 2048 };
+        match Places::on(&self.t, event, &spec, few).and_then(|p| Ok((p, self.t.sums(event)?))) {
+            Ok((places, sums)) => Some(Table { spec, places, sums, seen: Seen::default(), dropped: 0 }),
             Err(_) => {
                 self.missing.push(event);
                 None
@@ -258,39 +284,63 @@ impl Kernel {
             let d: Vec<String> = devs.iter().map(|d| format!("dev == {}", d)).collect();
             format!("{} if mode & 1 && {} && ({})", SHARE_TABLE, DATA, d.join(" || "))
         });
-        if spec == self.share || self.missing.contains(&"c_share") {
+        if spec.as_ref() == self.share.as_ref().map(|s| &s.spec) || self.missing.contains(&"c_share") {
             return;
         }
         if let Some(old) = self.share.take() {
-            let _ = self.t.remove_hist("c_share", &old);
+            let _ = old.places.off(&self.t);
         }
         if let Some(s) = spec {
             self.share = self.table("c_share", s);
         }
     }
 
-    fn take(&mut self, event: &str, spec: Option<String>) -> Vec<File> {
-        let Some(spec) = spec else { return Vec::new() };
-        let Ok(text) = self.t.read_hist(event) else { return Vec::new() };
-        let _ = self.t.clear_hist(event, &spec);
-        let (f, lost) = files(&text);
-        self.lost += lost;
-        f
-    }
-
     /// Files opened for reading that are private, files on shares and removable disks, and files written, since the last call.
     pub(crate) fn sample(&mut self) -> (Vec<File>, Vec<File>, Vec<File>) {
-        let (r, s, w) = (self.read.clone(), self.share.clone(), self.write.clone());
-        (self.take("c_read", r), self.take("c_share", s), self.take("c_write", w))
+        let (t, lost) = (&self.t, &mut self.lost);
+        let mut take = |table: &mut Option<Table>| {
+            let Some(s) = table.as_mut() else { return Vec::new() };
+            let Some(text) = s.sums.read().ok().flatten() else { return Vec::new() };
+            let (f, rows, dropped) = files(&text, &mut s.seen);
+            *lost += dropped.saturating_sub(s.dropped);
+            s.dropped = dropped;
+            // a table that could not be emptied goes on
+            if rows >= KEPT.min(s.places.half()) && (s.places.clear(t, rows).is_ok() || s.places.is_off()) {
+                s.sums.cleared();
+                s.seen.clear();
+                s.dropped = 0;
+            }
+            f
+        };
+        (take(&mut self.read), take(&mut self.share), take(&mut self.write))
+    }
+
+    /// Waits up to `ms`: whether the pipe can be read, and whether heard() should be called.
+    pub(crate) fn wait(&mut self, ms: i32) -> (bool, bool) {
+        match &mut self.starts {
+            Some((_, s)) => (s.wait(&[self.pipe], ms)[0], s.is_full()),
+            None => (unsafe { libc::poll(&mut libc::pollfd { fd: self.pipe, events: libc::POLLIN, revents: 0 }, 1, ms) } > 0, false),
+        }
+    }
+
+    /// Who was made and what was started since the last call.
+    pub(crate) fn heard(&mut self) -> Vec<Did> {
+        self.starts.as_mut().map_or(Vec::new(), |s| s.1.take())
     }
 
     pub(crate) fn overruns(&self) -> u64 {
-        self.t.overruns()
+        self.t.overruns() + self.starts.as_ref().map_or(0, |s| s.0.overruns())
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn close(&mut self) {
+        // open files hold the instance
         if self.pipe >= 0 {
             unsafe { libc::close(self.pipe) };
+        }
+        (self.read, self.write, self.share) = (None, None, None);
+        if let Some((t, mut s)) = self.starts.take() {
+            s.close();
+            t.close();
         }
         self.t.close();
     }
@@ -326,7 +376,11 @@ mod tests {
     #[test]
     fn rows() {
         let t = "# trigger info: hist:keys=common_pid,dev,ino:vals=hitcount,sz,uid [active]\n\n{ common_pid:       2590, dev:  264241152, ino:         12 } hitcount:          2  sz:       1000  uid:       2000\n{ common_pid:          7, dev:          1, ino:          3 } hitcount:          1  sz:          5\n\nTotals:\n    Hits: 3\n    Entries: 2\n    Dropped: 4\n";
-        assert_eq!(files(t), (vec![File { tid: 2590, dev: 264241152, ino: 12, size: 500, uid: 1000 }, File { tid: 7, dev: 1, ino: 3, size: 5, uid: 0 }], 4));
+        let mut seen = Seen::default();
+        assert_eq!(files(t, &mut seen), (vec![File { tid: 2590, dev: 264241152, ino: 12, size: 500, uid: 1000 }, File { tid: 7, dev: 1, ino: 3, size: 5, uid: 0 }], 2, 4));
+        // the same rows at the next look: one was opened again, longer now
+        let t = t.replace("hitcount:          2  sz:       1000  uid:       2000", "hitcount:          3  sz:       1700  uid:       3000");
+        assert_eq!(files(&t, &mut seen), (vec![File { tid: 2590, dev: 264241152, ino: 12, size: 700, uid: 1000 }], 2, 4));
     }
 
     #[test]

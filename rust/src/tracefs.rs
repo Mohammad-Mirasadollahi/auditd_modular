@@ -3,11 +3,22 @@
 //! Sources: https://docs.kernel.org/trace/uprobetracer.html, https://docs.kernel.org/trace/kprobetrace.html,
 //! https://docs.kernel.org/trace/ftrace.html ("instances", "buffer_percent").
 
-use std::io::{self, Write};
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use crate::ring::{Format, Ring};
 
-/// Per CPU; lines are short and read as they come (ftrace's default for an instance is larger).
-const BUFFER_KB: u32 = 256;
+/// For all CPUs together, and the least and the most for one; events are short and read soon (ftrace's default for an instance is larger). A host
+/// with many CPUs would otherwise spend a quarter of a megabyte for each of them in each instance.
+const BUFFER_KB: (i64, i64, i64) = (1024, 64, 256);
+
+/// Kilobytes for each of so many CPUs.
+fn buffer_kb(cpus: i64) -> i64 {
+    (BUFFER_KB.0 / cpus.max(1)).clamp(BUFFER_KB.1, BUFFER_KB.2)
+}
 
 pub struct Tracefs {
     root: PathBuf,
@@ -27,17 +38,55 @@ impl Tracefs {
         let t = Tracefs { root, file, group, instance };
         t.close();
         std::fs::create_dir(t.inst())?;
-        let _ = std::fs::write(t.inst().join("buffer_size_kb"), BUFFER_KB.to_string());
+        t.buffer(buffer_kb(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }));
         Ok(t)
+    }
+
+    /// Kilobytes of the buffer of each CPU.
+    pub fn buffer(&self, kb: i64) {
+        let _ = std::fs::write(self.inst().join("buffer_size_kb"), kb.to_string());
+    }
+
+    /// On a host with many CPUs each has less than this at the start.
+    pub fn at_least(&self, kb: i64) {
+        if buffer_kb(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }) < kb {
+            self.buffer(kb);
+        }
     }
 
     fn inst(&self) -> PathBuf {
         self.root.join("instances").join(self.instance)
     }
 
+    pub fn group(&self) -> &str {
+        self.group
+    }
+
     /// Wakes a reader at the first event, not when the buffer is half full (buffer_percent; absent in older kernels).
     pub fn wake_at_once(&self) {
-        let _ = std::fs::write(self.inst().join("buffer_percent"), "0");
+        self.wake(0);
+    }
+
+    fn wake(&self, percent: u32) {
+        let _ = std::fs::write(self.inst().join("buffer_percent"), percent.to_string());
+    }
+
+    /// What the records of an event look like.
+    pub fn format(&self, event: &str) -> io::Result<Format> {
+        self.format_system(&format!("{}/{}", self.group, event))
+    }
+
+    /// The same of an event of the kernel's own ("sched/sched_process_exec").
+    pub fn format_system(&self, event: &str) -> io::Result<Format> {
+        let f = std::fs::read_to_string(self.inst().join("events").join(event).join("format"))?;
+        Format::parse(&f).ok_or_else(|| io::Error::other(format!("{}: format not understood", event)))
+    }
+
+    /// The buffers of this instance, read as the kernel has them. Their reader is woken when one is so full, in percent; 0: at the first
+    /// event. (A reader of pipe() is always woken at the first event.)
+    pub fn ring(&self, percent: u32) -> io::Result<Ring> {
+        self.wake(percent);
+        Ring::open(&self.root, &self.inst(), percent)
     }
 
     /// The clock of the instance's time stamps (ftrace.rst, "trace_clock").
@@ -75,6 +124,10 @@ impl Tracefs {
         std::fs::write(self.inst().join("events").join(event).join("enable"), "1")
     }
 
+    pub fn disable_system(&self, event: &str) -> io::Result<()> {
+        std::fs::write(self.inst().join("events").join(event).join("enable"), "0")
+    }
+
     /// The condition of an event of the kernel's own, in this instance only.
     pub fn filter_system(&self, event: &str, condition: &str) -> io::Result<()> {
         std::fs::write(self.inst().join("events").join(event).join("filter"), condition)
@@ -82,16 +135,9 @@ impl Tracefs {
 
     /// Counts the hits of a probe for each thread in the kernel instead of a line for each
     /// (https://docs.kernel.org/trace/histogram.html). The probe itself stays off.
-    pub fn count_by_thread(&self, event: &str) -> io::Result<()> {
-        trigger(&self.inst().join("events").join(self.group).join(event), "hist:keys=common_pid:size=4096")
-    }
-
-    /// The counts since the last call: (thread, hits).
-    pub fn take_counts(&self, event: &str) -> Vec<(i32, u64)> {
-        let d = self.inst().join("events").join(self.group).join(event);
-        let Ok(h) = std::fs::read_to_string(d.join("hist")) else { return Vec::new() };
-        let _ = trigger(&d, "hist:keys=common_pid:size=4096:clear");
-        parse_counts(&h)
+    pub fn count_by_thread(&self, event: &'static str) -> io::Result<Counts> {
+        let table = Places::on(self, event, "keys=common_pid:size=4096", 1024)?;
+        Ok(Counts { table, sums: self.sums(event)?, seen: Growth::default(), dropped: 0, lost: 0 })
     }
 
     /// Sums in the kernel, kept until clear_hist(): `spec` is a hist trigger without "hist:" ("keys=..:vals=..:size=N if ..").
@@ -100,27 +146,17 @@ impl Tracefs {
         trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}", spec))
     }
 
-    /// Who made whom, for procs.rs: a line for each new process, and a table for new threads, which a server can make by the thousand:
-    /// a line for each would wake every watcher each time (0.1 ms, lab), and only what a thread did that is gone needs it.
-    pub fn births(&self) -> io::Result<Births> {
-        self.define(&format!("t:{}/task task_newtask pid=task->pid:s32 flags=clone_flags:x64\n", self.group))?;
-        let dir = self.inst().join("events").join(self.group).join("task");
-        // a kernel without histograms tells the threads as lines too
-        let table = trigger(&dir, THREADS).is_ok();
-        if table && self.filter("task", "!(flags & 0x10000)").is_err() {
-            let _ = trigger(&dir, &format!("!{}", THREADS));
-        }
-        self.enable_one("task")?;
-        Ok(Births { dir })
+    /// The tables of all sums of an event. An open one holds the instance: before close().
+    pub fn sums(&self, event: &str) -> io::Result<Sums> {
+        let p = self.inst().join("events").join(self.group).join(event).join("hist");
+        Ok(Sums { asked: std::fs::File::open(&p)?, file: std::fs::File::open(&p)?, path: p, unknown: true, at: Instant::now() })
     }
 
-    /// The tables of all sums of an event, as text.
-    pub fn read_hist(&self, event: &str) -> io::Result<String> {
-        std::fs::read_to_string(self.inst().join("events").join(self.group).join(event).join("hist"))
-    }
-
+    /// The kernel finds the table by its keys, values and condition, not by its size, but before that it makes one of the size in this text:
+    /// 128 is the smallest.
     pub fn clear_hist(&self, event: &str, spec: &str) -> io::Result<()> {
-        let (table, cond) = spec.split_once(" if ").map_or((spec, String::new()), |(t, c)| (t, format!(" if {}", c)));
+        let spec = with_size(spec, 128);
+        let (table, cond) = spec.split_once(" if ").map_or((&spec[..], String::new()), |(t, c)| (t, format!(" if {}", c)));
         trigger(&self.inst().join("events").join(self.group).join(event), &format!("hist:{}:clear{}", table, cond))
     }
 
@@ -176,30 +212,189 @@ impl Tracefs {
     }
 }
 
-/// CLONE_THREAD
-const THREADS: &str = "hist:keys=pid,common_pid:size=8192 if flags & 0x10000";
-
-pub struct Births {
-    dir: PathBuf,
+/// The trigger of a table with another number of places.
+fn with_size(spec: &str, n: usize) -> String {
+    spec.split_once(":size=").map_or(spec.to_string(), |(a, b)| format!("{}:size={}{}", a, n, b.trim_start_matches(|c: char| c.is_ascii_digit())))
 }
 
-impl Births {
-    /// The threads made since the last call: (thread, its maker).
-    pub fn take(&self) -> Vec<(i32, i32)> {
-        let v = parse_births(&std::fs::read_to_string(self.dir.join("hist")).unwrap_or_default());
-        if !v.is_empty() {
-            let _ = trigger(&self.dir, &THREADS.replace(" if ", ":clear if "));
+/// A table that did not need many places for so long gets fewer again
+const QUIET: Duration = Duration::from_secs(3600);
+
+/// A table that begins with few places and gets all of them once it was half full. The kernel makes every place together with the table, some 250
+/// bytes each that count for no cgroup and cannot be swapped, and looks at every place when it writes the table's text (lab).
+pub struct Places {
+    event: &'static str,
+    /// the trigger with all its places
+    spec: String,
+    few: usize,
+    all: usize,
+    /// 0: the kernel had no memory for the table
+    now: usize,
+    /// when `few` were not enough the last time
+    needed: Instant,
+}
+
+impl Places {
+    /// The table on, with `few` places.
+    pub fn on(t: &Tracefs, event: &'static str, spec: &str, few: usize) -> io::Result<Places> {
+        let all = spec.split_once(":size=").and_then(|(_, n)| n.split(' ').next()?.parse().ok()).unwrap_or(2048);
+        t.hist(event, &with_size(spec, few.min(all)))?;
+        Ok(Places { event, spec: spec.into(), few: few.min(all), all, now: few.min(all), needed: Instant::now() })
+    }
+
+    /// So many rows at one look are a reason for more places.
+    pub fn half(&self) -> usize {
+        self.now / 2
+    }
+
+    /// It is not there: clear() tries again.
+    pub fn is_off(&self) -> bool {
+        self.now == 0
+    }
+
+    /// Empties the table, which had `rows`. What comes meanwhile is not counted (lab: 1 to 13 ms, 30 to 80 when its size changes).
+    pub fn clear(&mut self, t: &Tracefs, rows: usize) -> io::Result<()> {
+        if rows >= self.few / 2 {
+            self.needed = Instant::now();
         }
-        v
+        let want = if self.is_off() { self.few } else if rows >= self.half() { self.all } else if self.needed.elapsed() >= QUIET { self.few } else { self.now };
+        if want == self.now {
+            return t.clear_hist(self.event, &self.spec);
+        }
+        if !self.is_off() {
+            t.remove_hist(self.event, &self.spec)?;
+            self.now = 0;
+        }
+        let on = |n: usize| t.hist(self.event, &with_size(&self.spec, n)).map(|_| n);
+        self.now = on(want).or_else(|_| on(self.few))?;
+        Ok(())
+    }
+
+    pub fn off(&self, t: &Tracefs) -> io::Result<()> {
+        t.remove_hist(self.event, &self.spec)
     }
 }
 
-/// "{ pid:       4243, common_pid:       4242 } hitcount:          1"
-fn parse_births(h: &str) -> Vec<(i32, i32)> {
-    h.lines().filter_map(|l| {
-        let (t, m) = l.strip_prefix("{ pid:")?.split_once('}')?.0.split_once(", common_pid:")?;
-        Some((t.trim().parse().ok()?, m.trim().parse().ok()?))
-    }).collect()
+/// What the rows of a table grew by since the last look: so it is emptied only when it has many, not at each look.
+pub struct Growth<K, const N: usize>(HashMap<K, [u64; N]>);
+
+/// So many rows are looked at again at each look; with more, the table is emptied
+pub const KEPT: usize = 256;
+
+impl<K, const N: usize> Default for Growth<K, N> {
+    fn default() -> Self {
+        Growth(HashMap::new())
+    }
+}
+
+impl<K: Hash + Eq, const N: usize> Growth<K, N> {
+    /// None: the row is as it was. One whose first number (its hits) is smaller than before is another row.
+    pub fn of(&mut self, key: K, now: [u64; N]) -> Option<[u64; N]> {
+        let was = self.0.insert(key, now).filter(|was| was[0] <= now[0]).unwrap_or([0; N]);
+        (now != was).then(|| std::array::from_fn(|i| now[i].wrapping_sub(was[i])))
+    }
+
+    /// The table was emptied.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Hits of an event for each thread.
+pub struct Counts {
+    table: Places,
+    sums: Sums,
+    seen: Growth<i32, 1>,
+    /// what the table had no place for: as it says now, and what is not told yet
+    dropped: u64,
+    lost: u64,
+}
+
+impl Counts {
+    /// The counts since the last call: (thread, hits).
+    pub fn take(&mut self, t: &Tracefs) -> Vec<(i32, u64)> {
+        let text = self.sums.read().ok().flatten();
+        if let Some(n) = text.as_ref().and_then(|h| h.lines().find_map(|l| l.trim().strip_prefix("Dropped:")?.trim().parse::<u64>().ok())) {
+            self.lost += n.saturating_sub(std::mem::replace(&mut self.dropped, n));
+        }
+        let all = text.map(|h| parse_counts(&h)).unwrap_or_default();
+        let rows = all.len();
+        let new = all.into_iter().filter_map(|(tid, n)| self.seen.of(tid, [n]).map(|n| (tid, n[0]))).collect();
+        // before it is half full: what many threads fill one after the other needs no more places
+        if rows >= KEPT.min(self.table.half() / 2) && (self.table.clear(t, rows).is_ok() || self.table.is_off()) {
+            self.sums.cleared();
+            self.seen.clear();
+            self.dropped = 0;
+        }
+        new
+    }
+
+    /// Hits that were not counted since the last call: more threads came between two looks than the table has places.
+    pub fn lost(&mut self) -> u64 {
+        std::mem::take(&mut self.lost)
+    }
+}
+
+/// A text of a table that is as long as this one is rare
+const BIG: usize = 256 << 10;
+
+/// The histograms of one event, as the text the kernel makes of them.
+pub struct Sums {
+    path: PathBuf,
+    file: std::fs::File,
+    /// a second one that is never read. The kernel notes for each open file the count at its last read or its last poll(2): this one tells
+    /// also what was counted while the text was made
+    asked: std::fs::File,
+    /// at the start, or after a table was cleared: the count may be the same as before by chance
+    unknown: bool,
+    /// when it was read last
+    at: Instant,
+}
+
+/// ... and it is read after this long whatever the kernel says of it
+const ANYWAY: Duration = Duration::from_secs(30);
+
+impl Sums {
+    /// Something was counted since the last call. Always true before the kernel could tell: a file without a poll of its own can also be
+    /// written (POLLPRI of a "hist" file, inferred from kernel/trace/trace_events_hist.c, event_hist_poll(), since Linux 6.14).
+    fn changed(&mut self) -> bool {
+        let mut p = libc::pollfd { fd: self.asked.as_raw_fd(), events: libc::POLLPRI | libc::POLLOUT, revents: 0 };
+        let r = unsafe { libc::poll(&mut p, 1, 0) };
+        std::mem::take(&mut self.unknown) || r != 0 || self.at.elapsed() >= ANYWAY
+    }
+
+    /// None: nothing was counted since the last call. The kernel sorts and prints a table each time it is read, and looks at every one of its
+    /// places, also when nothing is in it: for a table of 16384 that takes 0.12 ms (lab).
+    pub fn read(&mut self) -> io::Result<Option<String>> {
+        if !self.changed() {
+            return Ok(None);
+        }
+        self.at = Instant::now();
+        let mut t = String::new();
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.read_to_string(&mut t)?;
+        if t.len() > BIG {
+            // the kernel keeps its text of one storm, as large as this one, as long as the file is open
+            self.file = std::fs::File::open(&self.path)?;
+        }
+        Ok(Some(t))
+    }
+
+    /// To be called after clear_hist().
+    pub fn cleared(&mut self) {
+        self.unknown = true;
+    }
+}
+
+/// For tests on the running kernel: root, and a kernel that has probes on tracepoints with arguments by name. Then they must work.
+#[doc(hidden)]
+pub fn testable() -> bool {
+    let readme = std::fs::read_to_string("/sys/kernel/tracing/README").unwrap_or_default();
+    let can = unsafe { libc::geteuid() } == 0 && readme.contains("<tracepoint>") && readme.contains("<argname>[->field") && std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
+    if !can {
+        eprintln!("not tested: needs root, and a kernel with probes on tracepoints and BTF");
+    }
+    can
 }
 
 /// Reads what the pipe has, waiting up to `ms` for it: 0 when nothing came.
@@ -236,11 +431,119 @@ fn parse_counts(h: &str) -> Vec<(i32, u64)> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn sizes_and_growth() {
+        assert_eq!([0, 1, 2, 4, 8, 16, 512].map(super::buffer_kb), [256, 256, 256, 256, 128, 64, 64]);
+        assert_eq!(super::with_size("keys=a:vals=n:size=16384 if n > 0", 128), "keys=a:vals=n:size=128 if n > 0");
+        assert_eq!((super::with_size("keys=a:size=4096", 512), super::with_size("keys=a", 512)), ("keys=a:size=512".into(), "keys=a".into()));
+        let mut g = super::Growth::default();
+        assert_eq!([g.of(7, [2, 100]), g.of(7, [2, 100]), g.of(7, [3, 160]), g.of(8, [1, 0])], [Some([2, 100]), None, Some([1, 60]), Some([1, 0])]);
+        g.clear();
+        assert_eq!(g.of(7, [1, 5]), Some([1, 5]));
+    }
+
+    #[test]
     fn counts() {
         let h = "# event histogram\n#\n# trigger info: hist:keys=common_pid:vals=hitcount:sort=hitcount:size=4096 [active]\n#\n\n{ common_pid:       4242 } hitcount:         12\n{ common_pid:          7 } hitcount:          1\n\nTotals:\n    Hits: 13\n";
         assert_eq!(super::parse_counts(h), [(4242, 12), (7, 1)]);
-        // lab, kernel 7.0
-        let h = "# trigger info: hist:keys=pid,common_pid:vals=hitcount:sort=hitcount:size=8192 if flags & 0x10000 [active]\n\n{ pid:       4243, common_pid:       4242 } hitcount:          1\n\nTotals:\n    Hits: 1\n";
-        assert_eq!(super::parse_births(h), [(4243, 4242)]);
+    }
+
+    /// On the running kernel, when the test may (root).
+    #[test]
+    fn a_table_that_gets_more_places() {
+        if !super::testable() {
+            return;
+        }
+        let t = super::Tracefs::open("dynamic_events", "amod_test_places", "amod-test-places").unwrap();
+        let me = unsafe { libc::gettid() };
+        t.define("t:amod_test_places/task task_newtask pid=task->pid:s32\n").unwrap();
+        let spec = format!("keys=pid:size=1024 if common_pid == {}", me);
+        let r = (|| {
+            let mut p = super::Places::on(&t, "task", &spec, 128)?;
+            let mut s = t.sums("task")?;
+            let mut look = |new: usize| {
+                (0..new).for_each(|_| std::thread::spawn(|| ()).join().unwrap());
+                let h = s.read().unwrap().unwrap();
+                s.cleared();
+                let of = |k: &str| h.lines().find_map(|l| l.trim().strip_prefix(k)?.trim().parse::<usize>().ok()).unwrap();
+                (of("Entries:"), of("Dropped:"), h.split(":size=").nth(1).unwrap().split(' ').next().unwrap().parse::<usize>().unwrap())
+            };
+            let first = look(150);
+            p.clear(&t, first.0)?;
+            let more = look(150);
+            // emptied, with as many places as it has; with few when it did not need more for long
+            p.clear(&t, more.0)?;
+            let again = look(1);
+            p.needed -= super::QUIET;
+            p.clear(&t, again.0)?;
+            let few = look(1);
+            p.off(&t)?;
+            let gone = !t.sums("task")?.read()?.unwrap().contains("hist:keys");
+            // as if the kernel had refused it
+            p.now = 0;
+            p.clear(&t, 0)?;
+            Ok::<_, std::io::Error>((first, more, again, few, gone, look(3)))
+        })();
+        t.close();
+        assert_eq!(r.unwrap(), ((128, 22, 128), (150, 0, 1024), (1, 0, 1024), (1, 0, 128), true, (3, 0, 128)));
+    }
+
+    /// On the running kernel, when the test may (root).
+    #[test]
+    fn threads_one_after_the_other() {
+        if !super::testable() {
+            return;
+        }
+        let t = super::Tracefs::open("dynamic_events", "amod_test_counts", "amod-test-counts").unwrap();
+        t.define("p:amod_test_counts/dir iterate_dir\n").unwrap();
+        let r = t.count_by_thread("dir").map(|mut c| {
+            let mut look = |threads: usize| {
+                let all: Vec<i32> = (0..threads).map(|_| std::thread::spawn(|| {
+                    std::fs::read_dir("/proc/sys/fs").unwrap().count();
+                    unsafe { libc::gettid() }
+                }).join().unwrap()).collect();
+                let new = c.take(&t);
+                // two calls for a directory: its names, and that there are no more
+                (all.iter().filter(|t| new.iter().any(|n| n.0 == **t && n.1 == 2)).count(), c.table.now, c.lost())
+            };
+            [look(100), look(100), look(100), look(1100), look(1100)]
+        });
+        t.close();
+        let r = r.unwrap();
+        assert_eq!([r[0], r[1], r[2], r[4]], [(100, 1024, 0), (100, 1024, 0), (100, 1024, 0), (1100, 4096, 0)]);
+        // more than it had places for: told, and once
+        assert!(r[3].0 <= 1024 && r[3].0 + r[3].2 as usize >= 1100 && r[3].1 == 4096, "{:?}", r[3]);
+    }
+
+    /// On the running kernel, when the test may (root).
+    #[test]
+    fn a_table_that_did_not_change() {
+        const TABLE: &str = "keys=common_pid:size=128";
+        if !super::testable() {
+            return;
+        }
+        let t = super::Tracefs::open("dynamic_events", "amod_test_sums", "amod-test-sums").unwrap();
+        let me = unsafe { libc::gettid() };
+        let on = t.define("t:amod_test_sums/task task_newtask pid=task->pid:s32\n").and_then(|_| t.hist("task", &format!("{} if common_pid == {}", TABLE, me)));
+        let s = on.and_then(|_| t.sums("task"));
+        let r = s.map(|mut s| {
+            let mut look = |new: bool| {
+                if new {
+                    std::thread::spawn(|| ()).join().unwrap();
+                }
+                s.read().unwrap().map(|h| super::parse_counts(&h))
+            };
+            // the first read has all, one without news nothing (or the same, on a kernel that cannot tell)
+            let all = [look(false), look(true), look(false), look(true)];
+            t.clear_hist("task", &format!("{} if common_pid == {}", TABLE, me)).unwrap();
+            // as many as before the table was cleared
+            (0..2).for_each(|_| std::thread::spawn(|| ()).join().unwrap());
+            s.cleared();
+            (all, s.read().unwrap().map(|h| super::parse_counts(&h)), s.read().unwrap().is_none())
+        });
+        t.close();
+        let (all, again, still) = r.unwrap();
+        assert_eq!((&all[0], &all[1], &all[3], again), (&Some(vec![]), &Some(vec![(me, 1)]), &Some(vec![(me, 2)]), Some(vec![(me, 2)])));
+        assert_eq!(all[2].is_none(), still);
+        eprintln!("this kernel tells whether a table changed: {}", still);
     }
 }

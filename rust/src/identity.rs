@@ -23,7 +23,7 @@ const INSTALLED: &[(&str, &str)] = &[
     ("/lib64/ld-linux-x86-64.so.2", LOADER), ("/lib/ld-linux-aarch64.so.1", LOADER), ("/lib/ld-linux.so.2", LOADER),
     ("/lib/ld-musl-x86_64.so.1", LOADER), ("/lib/ld-musl-aarch64.so.1", LOADER),
 ];
-/// The directories of installed programs: there the name says what a file is
+/// The directories of installed programs: there the name says what a file is, and no user can change a link
 const SYSTEM_DIRS: &[&str] = &["/usr/bin/", "/usr/sbin/", "/usr/lib", "/bin/", "/sbin/", "/lib"];
 const REREAD: Duration = Duration::from_secs(300);
 /// A file system that does not answer (FUSE, NFS) must not stop the caller
@@ -33,6 +33,10 @@ const MAX_KEPT: usize = 4096;
 /// "ld-linux-x86-64.so.2", "ld-musl-x86_64.so.1", "ld-2.31.so": the loader's own file names.
 pub fn loader_name(base: &str) -> bool {
     base.starts_with("ld-") && (base.contains(".so.") || base.ends_with(".so"))
+}
+
+pub fn in_system(path: &str) -> bool {
+    SYSTEM_DIRS.iter().any(|d| path.starts_with(d)) && !path.contains("/../")
 }
 
 /// Opens a regular file for reading and nothing else: O_PATH first, which calls no driver's open.
@@ -117,7 +121,7 @@ impl Identity {
     /// The installed shell, interpreter or loader that the file `path` is a copy of; None for the installed files themselves,
     /// for any other program and for one that cannot be read.
     pub fn copy_of(&mut self, path: &str) -> Option<&'static str> {
-        if !path.starts_with('/') || (SYSTEM_DIRS.iter().any(|d| path.starts_with(d)) && !path.contains("/../")) {
+        if !path.starts_with('/') || in_system(path) {
             return None;
         }
         self.look(path)

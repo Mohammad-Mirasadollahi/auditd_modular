@@ -13,6 +13,8 @@
 //!   auditd-modular-flowwatch NEW_SENDER net=198.51.100.0/24 proto=.. raddr=.. rport=N sent=N program=package|file|script|code|kernel|unknown pid=.. ...
 //!     (EventID 159, DET-134) a program sent --new bytes (1M) to a network it never sent as much to; not told in the first --learn-days (7)
 //!
+//! They go to the audit trail; the alerts and the own state also to standard output, the FLOW records only with --print.
+//!
 //! Not counted: loopback and the host's own addresses (another process of this host; what that one sends is counted), Unix sockets,
 //! packets that no socket call sends (AF_XDP, a kernel module's), and what is sent while a full table is emptied.
 //!
@@ -32,8 +34,9 @@ mod uploads;
 use std::collections::HashSet;
 use std::io::Write;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use auditd_modular::tracefs::read_ready;
+use auditd_modular::starts::Did;
 use auditd_modular::{audit_text, audit_user, install_signals, now_s, stop_signal};
 use flows::{peer, proto, Flows};
 use kernel::{Kernel, Moved, Way, Who};
@@ -46,12 +49,20 @@ const LOOK: Duration = Duration::from_secs(1);
 const OWN: Duration = Duration::from_secs(30);
 const MAX_PER_SEC: usize = 100;
 
+/// --print: flows to standard output too (running it by hand)
+static PRINT: AtomicBool = AtomicBool::new(false);
+
+/// A record to audit. The alerts and the watcher's own state also go to its standard output (the journal). A host that moves much has a FLOW for
+/// each program that does, and audit has them: they go there only when audit did not take them.
 fn emit(text: &str) {
     let line = format!("{} {}", TAG, text);
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}", line);
-    let _ = out.flush();
-    if let Err(e) = audit_user(&line) {
+    let failed = audit_user(&line).err();
+    if failed.is_some() || !text.starts_with("FLOW ") || PRINT.load(Relaxed) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", line);
+        let _ = out.flush();
+    }
+    if let Some(e) = failed {
         eprintln!("{}: audit write failed: {}", TAG, e);
     }
 }
@@ -115,6 +126,13 @@ struct Watch {
 }
 
 impl Watch {
+    /// The processes that run another program now.
+    fn hear(&mut self, all: Vec<Did>) -> Vec<i32> {
+        let ran = all.iter().filter_map(|d| if let Did::Exec(b) = d { Some(b.pid) } else { None }).collect();
+        all.into_iter().for_each(|d| self.procs.did(d));
+        ran
+    }
+
     /// The alerts of what moved.
     fn moved(&mut self, all: Vec<Moved>) -> Vec<String> {
         if self.own_at.elapsed() >= OWN {
@@ -157,6 +175,7 @@ impl Watch {
 
 fn main() {
     auditd_modular::version_flag(TAG);
+    auditd_modular::small_heap();
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let size = |k: &str, or: u64| match arg(k) {
@@ -172,9 +191,10 @@ fn main() {
         std::process::exit(2);
     });
     let state = arg("--state").unwrap_or_else(|| "/var/lib/auditd-modular-flowwatch".into());
+    PRINT.store(args.iter().any(|a| a == "--print"), Relaxed);
     install_signals();
     let mut source = if args.iter().any(|a| a == "--socket-table") { Source::Table(diag::Diag::default()) } else {
-        match Kernel::open(kernel::connections()) {
+        match Kernel::open(kernel::connections(false)) {
             Ok(k) => Source::Trace(k),
             Err(e) => {
                 emit(&format!("WARN only TCP connections of a second or longer are counted: no probes on tracepoints: {}", audit_text(e.to_string().as_bytes())));
@@ -193,60 +213,57 @@ fn main() {
     emit(&format!("INFO started: source={} min_bytes={} large={} new={} {}", if matches!(source, Source::Trace(_)) { "kernel" } else { "socket-table" }, min, large, new,
                   w.senders.learning_until(t).map_or("learned".into(), |u| format!("learning_until={}", u))));
 
-    if let Source::Trace(k) = &mut source {
-        k.births.take().into_iter().for_each(|b| w.procs.listen(b));
-    }
-    let mut buf = vec![0u8; 262144];
-    // the end of the last read that had no newline yet
-    let mut rest: Vec<u8> = Vec::new();
     let mut next = Instant::now() + LOOK;
     let (mut dropped, mut lost, mut told) = (0u64, 0u64, Instant::now());
+    // events of new processes that the kernel's buffer lost: a file for each processor
+    let (mut overruns, mut checked) = (0u64, Instant::now());
     let (mut failed, mut unsaved) = (false, false);
     while stop_signal() == 0 {
         let mut ran = HashSet::new();
         while stop_signal() == 0 && Instant::now() < next {
             let left = next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
-            let Source::Trace(k) = &source else {
+            let Source::Trace(k) = &mut source else {
                 std::thread::sleep(Duration::from_millis(left.min(200) as u64));
                 continue;
             };
-            let n = read_ready(k.pipe, &mut buf, left).unwrap_or_else(|_| {
-                std::thread::sleep(Duration::from_millis(100));
-                0
-            });
-            rest.extend_from_slice(&buf[..n]);
-            let end = rest.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-            ran.extend(procs::parse(&rest[..end]).into_iter().filter_map(|d| w.procs.did(d)));
-            rest.drain(..end);
-            if rest.len() > 65536 {
-                rest.clear();
+            k.starts.wait(&[], left);
+            if k.starts.is_full() {
+                ran.extend(w.hear(k.starts.take()));
             }
         }
         next = Instant::now() + LOOK;
-        w.procs.tick();
-        let mut out = w.flows.due(Instant::now(), min, &ran, false);
+        let mut refused = None;
         let sample = match &mut source {
-            Source::Trace(k) => k.sample(),
+            Source::Trace(k) => {
+                let m = k.sample();
+                ran.extend(w.hear(k.starts.take()));
+                refused = k.refused.take();
+                m
+            }
             Source::Table(d) => d.sample(),
         };
-        match sample {
+        let mut out = w.flows.due(Instant::now(), min, &ran, false);
+        let trouble = match sample {
             Ok(m) => {
-                failed = false;
                 for a in w.moved(m) {
                     emit(&a);
                 }
+                refused
             }
-            Err(e) if !failed => {
-                failed = true;
-                emit(&format!("WARN bytes not read: {}", audit_text(e.to_string().as_bytes())));
-            }
-            Err(_) => {}
+            Err(e) => Some(e),
+        };
+        if let (Some(e), false) = (&trouble, failed) {
+            emit(&format!("WARN bytes not read: {}", audit_text(e.to_string().as_bytes())));
         }
+        failed = trouble.is_some();
         dropped += out.len().saturating_sub(MAX_PER_SEC) as u64;
         out.truncate(MAX_PER_SEC);
         out.iter().for_each(|r| emit(r));
+        if let (Source::Trace(k), true) = (&source, checked.elapsed() >= Duration::from_secs(10)) {
+            (overruns, checked) = (k.overruns(), Instant::now());
+        }
         if told.elapsed() >= Duration::from_secs(10) {
-            let now = w.flows.forgotten + if let Source::Trace(k) = &source { k.lost + k.overruns() } else { 0 };
+            let now = w.flows.forgotten + overruns + if let Source::Trace(k) = &source { k.lost } else { 0 };
             if dropped > 0 || now > lost {
                 emit(&format!("ALERT dropped={} uncounted={}", dropped, now - lost.min(now)));
                 (dropped, lost) = (0, now);
@@ -262,6 +279,7 @@ fn main() {
     }
     if let Source::Trace(k) = &mut source {
         if let Ok(m) = k.sample() {
+            w.hear(k.starts.take());
             w.moved(m).iter().for_each(|a| emit(a));
         }
     }
@@ -269,7 +287,7 @@ fn main() {
     if let Err(e) = w.senders.save(true) {
         eprintln!("{}: {}", TAG, e);
     }
-    if let Source::Trace(k) = &source {
+    if let Source::Trace(k) = &mut source {
         k.close();
     }
     emit("INFO stopping");

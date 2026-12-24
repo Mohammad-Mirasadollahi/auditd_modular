@@ -29,22 +29,23 @@ mod names;
 mod output;
 mod processes;
 mod programs;
+mod quick;
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
 use auditd_modular::process::text;
-use auditd_modular::procs::{self, Did, Procs};
-use auditd_modular::tracefs::read_ready;
+use auditd_modular::procs::Procs;
+use auditd_modular::starts::{self, Did};
 use auditd_modular::whose::{whose, Whose};
 use auditd_modular::{audit_text, install_signals, now_s, stop_signal};
-use kernel::{Kernel, Line};
+use kernel::{Event, Kernel, What};
 use output::{by, emit, report, Told, DROPPED, TAG};
-use processes::{Processes, Started};
+use processes::{Changed, Processes};
 use programs::{Programs, Start};
+use quick::Quick;
 
 pub(crate) const OWN: &[&str] = &["/usr/local/sbin/auditd-modular-", "/usr/local/sbin/laurel"];
 /// Installed programs whose work is to write to disks as devices
@@ -58,9 +59,10 @@ const WAITING: usize = 1024;
 struct Watch {
     procs: Procs,
     packages: Packages,
+    quick: Quick,
     ignore: Vec<String>,
     made: Arc<Mutex<made::Made>>,
-    started: Started,
+    news: Changed,
     starts: SyncSender<Start>,
     knocks: knock::Knocks,
     delay: u64,
@@ -74,91 +76,127 @@ fn device(kind: &str, rdev: u32) -> String {
 }
 
 impl Watch {
-    fn did(&mut self, d: Did) -> Option<Start> {
-        // the program before this one in the same process, and only while no fork lies between them
-        let before = if let Did::Exec(pid, _) = &d { self.procs.started(*pid).cloned() } else { None };
-        if let Did::Born(pid, _, false) = d {
-            self.made.lock().unwrap().began(pid);
+    /// A program that no package has, or something rare: what happened before it has to be known.
+    fn asks(&mut self, e: &Event) -> bool {
+        match &e.what {
+            What::Did(Did::Exec(b)) => !self.quick.says_nothing(b),
+            _ => true,
         }
-        let pid = self.procs.did(d)?;
+    }
+
+    /// `asked`: what asks() said of the start of a program.
+    fn did(&mut self, d: Did, asked: bool) -> Option<Start> {
+        let (pid, at) = match &d {
+            Did::Born { at, new, thread, .. } => {
+                if !thread {
+                    self.made.lock().unwrap().began(*new, *at);
+                }
+                self.procs.did(d);
+                return None;
+            }
+            Did::Exec(b) => (b.pid, b.at),
+            Did::Lost => {
+                self.procs.did(d);
+                return None;
+            }
+        };
+        self.procs.did(d);
         // the kernel, or the shell for a "<", has opened files for it
-        self.made.lock().unwrap().runs(pid);
-        let p = self.procs.look(pid);
-        if p.live && !p.cmd.is_empty() {
-            self.started.lock().unwrap().insert(pid, p.cmd.clone());
+        self.made.lock().unwrap().runs(pid, at);
+        if !asked {
+            return None;
         }
+        // it may run another program by now
+        let p = self.procs.at(pid, at);
+        if let Some(l) = p.line.as_ref().filter(|l| p.live && !l.is_empty()) {
+            self.news.lock().unwrap().started(pid, p.file, l.clone());
+        }
+        // the program before this one in the same process, and only while no fork lies between them
+        let before = self.procs.before(pid);
         Some(Start { p, before })
     }
 
-    fn line(&mut self, l: &Line, t: f64) -> Option<String> {
-        match l.event.as_str() {
-            "tcp_send_reset" | "inet_sock_set_state" => {
-                let (from, port, refused) = kernel::port(l)?;
-                return self.knocks.hit(from, port, refused, t);
-            }
-            "s_open" | "s_conn" => {
-                let pid = self.procs.pid_of(l.tid);
-                let mut m = self.made.lock().unwrap();
-                if l.event == "s_open" { m.reads(pid) } else { m.connects(pid) }
+    /// `t`: the time of the day when it happened.
+    fn event(&mut self, e: Event, t: f64) -> Option<String> {
+        let at = e.at;
+        match e.what {
+            What::Port { from, port, refused } => return self.knocks.hit(from, port, refused, t),
+            What::Read => {
+                let pid = self.procs.pid_of(e.tid);
+                // told after the start of the program that runs now, done before it
+                if self.procs.started(pid).map_or(true, |b| b.at < at) {
+                    self.made.lock().unwrap().reads(pid, at);
+                }
                 return None;
             }
+            What::Connected => {
+                let pid = self.procs.pid_of(e.tid);
+                self.made.lock().unwrap().connects(pid, at);
+                return None;
+            }
+            // shorter than the filter's, which is behind by up to some seconds
+            What::Sleep { ns } if ns.saturating_add(500_000_000) / 1_000_000_000 < self.delay => return None,
             _ => {}
         }
-        let p = self.procs.look(l.tid);
-        match l.event.as_str() {
-            "s_write" => {
+        // one that sleeps runs nothing else; any other may have started another program right after this
+        let p = if matches!(e.what, What::Sleep { .. }) { self.procs.look(e.tid) } else { self.procs.at(e.tid, at) };
+        match e.what {
+            What::Wrote { file } => {
                 let w = whose(&p, &mut self.packages, &[OWN], &self.ignore);
-                self.made.lock().unwrap().writes((l.num("dev") as u32, l.num("ino")), &p, w);
+                self.made.lock().unwrap().writes(file, &p, w, at);
                 None
             }
-            "s_sleep" => {
-                let n = kernel::seconds(l, kernel::monotonic_ns());
-                if n < self.delay {
-                    return None;
-                }
+            What::Sleep { ns } => {
                 let parent = (p.ppid > 1).then(|| self.procs.look(p.ppid as i32));
                 let q = processes::delay(&p, parent.as_ref(), &mut self.packages, &self.ignore)?;
-                self.told.first(format!("delay {:?}", q.same())).then(|| by(&format!("PROCESS signs=delay seconds={}", n), Whose::Foreign, &q))
+                let n = ns.saturating_add(500_000_000) / 1_000_000_000;
+                self.told.first(format!("delay {}", q.same())).then(|| by(&format!("PROCESS signs=delay seconds={}", n), Whose::Foreign, &q))
             }
-            "s_dev" => {
-                let rdev = l.num("rdev") as u32;
+            What::Device { rdev } => {
                 let kvm = rdev == kernel::KVM;
                 let w = whose(&p, &mut self.packages, &[OWN, MACHINES], &self.ignore);
                 let what = if kvm { "VIRTUAL_MACHINE device=kvm".into() } else { format!("FIRMWARE_OPEN device={}", device("char", rdev)) };
-                (w != Whose::Known && self.told.first(format!("{} {:?}", what, p.same()))).then(|| by(&what, w, &p))
+                (w != Whose::Known && self.told.first(format!("{} {}", what, p.same()))).then(|| by(&what, w, &p))
             }
-            "s_disk" => {
-                let rdev = l.num("rdev") as u32;
+            What::Disk { rdev } => {
                 // memory, loop and compressed memory devices, and optical disks: nothing starts from them
                 if matches!(rdev >> 20, 1 | 7 | 11 | 43) || device("block", rdev).starts_with("zram") {
                     return None;
                 }
                 let w = whose(&p, &mut self.packages, &[OWN, DISKS], &self.ignore);
                 let what = format!("DISK_WRITE device={}", device("block", rdev));
-                (w != Whose::Known && self.told.first(format!("{} {:?}", what, p.same()))).then(|| by(&what, w, &p))
+                (w != Whose::Known && self.told.first(format!("{} {}", what, p.same()))).then(|| by(&what, w, &p))
             }
             _ => None,
         }
     }
 
-    fn batch(&mut self, data: &[u8]) {
-        let t = now_s();
+    /// In the order of time: what a process opened before it ran a program is not of that program.
+    fn batch(&mut self, all: Vec<Event>, asked: &[u64]) {
         let me = std::process::id() as i32;
-        let mut starts = Vec::new();
-        // in the order of the trace: what a process opened before it ran a program is not of that program
-        for one in data.split_inclusive(|b| *b == b'\n') {
-            for d in procs::parse(one) {
-                starts.extend(self.did(d));
-            }
-            for l in kernel::parse(one).iter().filter(|l| l.tid != me) {
-                if let Some(r) = self.line(l, t) {
-                    report(&r);
+        // from the clock of the trace to the time of the day
+        let began = now_s() - starts::now() as f64 / 1e9;
+        {
+            let mut n = self.news.lock().unwrap();
+            for e in &all {
+                match &e.what {
+                    What::Did(Did::Born { new, thread: false, .. }) => n.changed(*new),
+                    What::Did(Did::Exec(b)) => n.changed(b.pid),
+                    _ => {}
                 }
             }
         }
-        for s in starts {
-            if let Err(TrySendError::Full(_)) = self.starts.try_send(s) {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
+        for e in all {
+            if let What::Did(d) = e.what {
+                let start = self.did(d, asked.contains(&e.at));
+                if start.map_or(false, |s| !s.send(&self.starts)) {
+                    DROPPED.fetch_add(1, Ordering::Relaxed);
+                }
+            } else if e.tid != me {
+                let t = began + e.at as f64 / 1e9;
+                if let Some(r) = self.event(e, t) {
+                    report(&r);
+                }
             }
         }
     }
@@ -166,6 +204,7 @@ impl Watch {
 
 fn main() {
     auditd_modular::version_flag(TAG);
+    auditd_modular::small_heap();
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.starts_with("--"));
     let ignore: Vec<String> = arg("--ignore").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| s.starts_with('/')).collect();
@@ -190,43 +229,47 @@ fn main() {
         emit(&format!("WARN probes missing={} (arguments by name need kernel 6.6 with BTF)", k.missing.join(",")));
     }
     let made: Arc<Mutex<made::Made>> = Default::default();
-    let started: Started = Arc::new(Mutex::new(HashMap::new()));
+    let news: Changed = Default::default();
+    let tells = !k.missing.iter().any(|m| matches!(*m, "task" | "exec"));
     let (starts, rx) = sync_channel(WAITING);
     let (ig, md) = (ignore.clone(), made.clone());
     std::thread::spawn(move || Programs::new(ig, md).run(rx));
     let own: processes::Own = Default::default();
-    let (ig, st, ow) = (ignore.clone(), started.clone(), own.clone());
-    std::thread::spawn(move || Processes::new(ig, st, ow).run());
+    let (ig, ne, ow) = (ignore.clone(), news.clone(), own.clone());
+    std::thread::spawn(move || Processes::new(ig, ne, tells, ow).run());
     let ig = ignore.clone();
     std::thread::spawn(move || {
         let (mut host, mut impostors, mut packages) = (host::Host::default(), impostors::Impostors::default(), Packages::new());
         while stop_signal() == 0 {
             let t = Instant::now();
             host.look(&mut packages, &ig).into_iter().chain(impostors.look(&mut packages)).for_each(|r| report(&r));
-            while t.elapsed() < STATE && stop_signal() == 0 {
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            // a stop signal ends the main thread, and with it this one
+            std::thread::sleep(STATE.saturating_sub(t.elapsed()));
         }
     });
-    let mut w = Watch { procs: Procs::new(), packages: Packages::new(), ignore, made, started, starts, knocks: Default::default(), delay, told: Told::default() };
-    k.births.take().into_iter().for_each(|b| w.procs.listen(b));
-    let mut buf = vec![0u8; 262144];
-    // the end of the last read that had no newline yet
-    let mut rest: Vec<u8> = Vec::new();
+    let mut w = Watch { procs: Procs::new(), packages: Packages::new(), quick: Quick::new(ignore.clone()), ignore, made, news, starts, knocks: Default::default(), delay, told: Told::default() };
     let (mut lost, mut checked, mut followed) = (0u64, Instant::now(), Instant::now());
+    let mut next = Instant::now() + LOOK;
     while stop_signal() == 0 {
-        let n = read_ready(k.pipe, &mut buf, LOOK.as_millis() as i32).unwrap_or_else(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            0
-        });
-        rest.extend_from_slice(&buf[..n]);
-        let end = rest.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        w.batch(&rest[..end]);
-        rest.drain(..end);
-        if rest.len() > 65536 {
-            rest.clear();
+        let full = k.wait(next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
+        let mut all = k.heard();
+        // the times of those that need more
+        let asked: Vec<u64> = all.iter().filter(|e| w.asks(e)).map(|e| e.at).collect();
+        if full || !asked.is_empty() || Instant::now() >= next {
+            k.rest(&mut all);
+            next = Instant::now() + LOOK;
         }
-        w.procs.tick();
+        // before what was read is looked at: a process whose start was lost has no story
+        let missed = k.missed();
+        if missed {
+            w.news.lock().unwrap().lost();
+            w.procs.did(Did::Lost);
+        }
+        w.batch(all, &asked);
+        if missed {
+            // what was read may be older than what was lost, by another processor
+            w.procs.did(Did::Lost);
+        }
         if followed.elapsed() >= Duration::from_secs(5) {
             followed = Instant::now();
             k.follow(&own.lock().unwrap());
@@ -234,6 +277,9 @@ fn main() {
         if checked.elapsed() >= Duration::from_secs(30) {
             checked = Instant::now();
             let (dropped, now) = (DROPPED.swap(0, Ordering::Relaxed), k.overruns());
+            if now > lost {
+                w.news.lock().unwrap().lost();
+            }
             if dropped > 0 || now > lost {
                 emit(&format!("ALERT dropped={} lost={}", dropped, now.saturating_sub(lost)));
             }

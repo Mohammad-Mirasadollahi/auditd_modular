@@ -14,8 +14,10 @@
 //! https://man7.org/linux/man-pages/man7/raw.7.html.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
 use auditd_modular::package::Packages;
-use auditd_modular::process::{read_process, text};
+use auditd_modular::process::{lines, read_process, read_text, text};
 use auditd_modular::whose::{whose, Whose};
 use crate::output::{by, Told};
 use crate::OWN;
@@ -56,13 +58,15 @@ fn covered(info: &str) -> Vec<(i32, String)> {
 }
 
 /// Inodes of the sockets in /proc/net/packet or /proc/net/raw.
-fn sockets(t: &str, column: usize) -> Vec<u64> {
-    t.lines().skip(1).filter_map(|l| l.split_ascii_whitespace().nth(column)?.parse().ok()).filter(|i| *i > 0).collect()
+fn sockets(t: impl Iterator<Item = impl AsRef<str>>, column: usize) -> Vec<u64> {
+    t.skip(1).filter_map(|l| l.as_ref().split_ascii_whitespace().nth(column)?.parse().ok()).filter(|i| *i > 0).collect()
 }
 
 #[derive(Default)]
 pub(crate) struct Host {
     told: Told,
+    /// when the modules of /sys were listed, how many directories it had, what /proc had then, and the list
+    listed: Option<(Instant, u64, HashSet<String>, HashSet<String>)>,
     /// missing at the last look: a module that is just being loaded is in one list only
     missing: HashSet<(String, &'static str)>,
     /// sockets whose process was looked for: inode -> how often, FOUND when it was there
@@ -70,12 +74,27 @@ pub(crate) struct Host {
 }
 
 const FOUND: u8 = 3;
+/// /sys/module is listed again after this long in any case
+const LIST: Duration = Duration::from_secs(300);
 
 impl Host {
+    /// Names of loaded modules in /sys/module. Each module has a directory there: when their number (the links of the directory) is the same
+    /// and /proc has the same modules, none came and none went.
+    fn in_sysfs(&mut self, proc: &HashSet<String>) -> HashSet<String> {
+        let links = std::fs::metadata("/sys/module").map_or(0, |m| m.nlink());
+        if let Some((_, _, _, sys)) = self.listed.as_ref().filter(|l| l.0.elapsed() < LIST && l.1 == links && l.2 == *proc && self.missing.is_empty()) {
+            return sys.clone();
+        }
+        let sys = in_sysfs("/sys/module");
+        self.listed = Some((Instant::now(), links, proc.clone(), sys.clone()));
+        sys
+    }
+
     pub(crate) fn look(&mut self, packages: &mut Packages, ignore: &[String]) -> Vec<String> {
-        let read = |p: &str| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let read = |p: &str| read_text(p).unwrap_or_default();
         let mut out = Vec::new();
-        let (proc, sys) = (in_proc(&read("/proc/modules")), in_sysfs("/sys/module"));
+        let proc = in_proc(&read("/proc/modules"));
+        let sys = self.in_sysfs(&proc);
         let hooks = hooks(&read("/sys/kernel/tracing/enabled_functions"));
         let mut now: HashSet<_> = if proc.is_empty() && sys.is_empty() { HashSet::new() } else { unlisted(&proc, &sys).into_iter().collect() };
         now.extend(hooks.iter().filter(|h| !proc.contains(&h.2) && !sys.contains(&h.2)).map(|h| (h.2.clone(), "ftrace")));
@@ -90,7 +109,7 @@ impl Host {
                 out.push(format!("KERNEL_HOOK function={} by={} module={}", text(f.as_bytes()), text(by.as_bytes()), text(m.as_bytes())));
             }
         }
-        let info = std::fs::read_to_string("/proc/1/mountinfo").unwrap_or_else(|_| read("/proc/self/mountinfo"));
+        let info = read_text("/proc/1/mountinfo").or_else(|_| read_text("/proc/self/mountinfo")).unwrap_or_default();
         for (pid, fs) in covered(&info) {
             if self.told.first(format!("covered {}", pid)) {
                 out.push(format!("PROCESS_COVERED target_pid={} fs={}", pid, text(fs.as_bytes())));
@@ -111,7 +130,7 @@ impl Host {
     }
 
     fn listeners(&mut self, packages: &mut Packages, ignore: &[String]) -> Vec<String> {
-        let read = |f: &str, c| sockets(&std::fs::read_to_string(format!("/proc/net/{}", f)).unwrap_or_default(), c);
+        let read = |f: &str, c| sockets(lines(format!("/proc/net/{}", f)), c);
         let mut kinds: HashMap<u64, &'static str> = read("packet", 8).into_iter().map(|i| (i, "packet")).collect();
         kinds.extend(read("raw", 9).into_iter().chain(read("raw6", 9)).map(|i| (i, "raw")));
         self.sockets.retain(|i, _| kinds.contains_key(i));
@@ -133,7 +152,7 @@ impl Host {
             let Some(kind) = kind else { continue };
             let Some(p) = read_process(pid) else { continue };
             let w = whose(&p, packages, &[OWN], ignore);
-            if w == Whose::Foreign && self.told.first(format!("listener {} {:?}", kind, p.same())) {
+            if w == Whose::Foreign && self.told.first(format!("listener {} {}", kind, p.same())) {
                 out.push(by(&format!("PACKET_LISTENER socket={}", kind), w, &p));
             }
         }
@@ -155,6 +174,6 @@ mod tests {
         assert_eq!(in_proc("xfs 100 1 - Live 0x0\nkvm 2 0 - Live 0x0\n"), s(&["xfs", "kvm"]));
         let m = "36 35 0:33 / /proc/sys/fs/binfmt_misc rw shared:14 - autofs systemd-1 rw\n90 25 0:44 / /proc/4242 rw,relatime shared:1 - tmpfs tmpfs rw\n";
         assert_eq!(covered(m), [(4242, "tmpfs".to_string())]);
-        assert_eq!(sockets("sk               RefCnt Type Proto  Iface R Rmem   User   Inode\nffff8e67c0c1d000 3      3    88cc   2     1 0      998    12960 \n", 8), [12960]);
+        assert_eq!(sockets("sk               RefCnt Type Proto  Iface R Rmem   User   Inode\nffff8e67c0c1d000 3      3    88cc   2     1 0      998    12960 \n".lines(), 8), [12960]);
     }
 }

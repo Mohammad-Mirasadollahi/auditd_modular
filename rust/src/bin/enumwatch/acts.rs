@@ -17,9 +17,10 @@
 //! https://man7.org/linux/man-pages/man2/listen.2.html. The kernel functions are inferred from its source (kernel/fork.c,
 //! mm/util.c and kernel/fork.c mm_access, security/security.c, net/ipv4/af_inet.c https://github.com/torvalds/linux).
 
+use auditd_modular::process::read_text;
 use regex::bytes::Regex;
-use auditd_modular::program::{base, stem};
-use crate::process::{read_process, Proc};
+use crate::agents::program;
+use crate::process::Proc;
 
 /// (event, definitions tried in this order, filter)
 pub(crate) const PROBES: &[(&str, &[&str], &str)] = &[
@@ -35,8 +36,6 @@ pub(crate) const PROBES: &[(&str, &[&str], &str)] = &[
 /// Programs that hold credentials in memory: a label of the record. Installed ones: the name is not the attacker's to choose
 const CREDENTIALS: &[&str] = &["sshd", "sshd-session", "sshd-auth", "ssh-agent", "gpg-agent", "gnome-keyring-daemon", "kwalletd", "keepassxc",
                                "1password", "bitwarden", "bw", "vault", "sssd", "sssd_be", "sssd_nss", "sssd_pam", "krb5kdc", "login"];
-/// Programs whose socket is an agent; sshd-session listens for a forwarded one
-const AGENTS: &[&str] = &["ssh-agent", "gpg-agent", "gnome-keyring-daemon", "gcr-ssh-agent", "keepassxc", "sshd-session", "sshd"];
 const NAMESPACES: &[(u64, &str)] = &[(0x20000, "mnt"), (0x2000000, "cgroup"), (0x4000000, "uts"), (0x8000000, "ipc"), (0x10000000, "user"),
                                      (0x20000000, "pid"), (0x40000000, "net"), (0x80, "time")];
 
@@ -72,15 +71,8 @@ pub(crate) fn parse(data: &[u8]) -> Vec<(i32, Act)> {
     }).collect()
 }
 
-/// The program file's name, without a version; None: gone, or a kernel thread.
-fn program(pid: i32) -> Option<(String, String)> {
-    let e = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?;
-    let e = e.to_str()?.trim_end_matches(" (deleted)").to_string();
-    Some((stem(base(&e)).to_string(), e))
-}
-
-fn status(pid: i32, key: &str) -> Option<i64> {
-    let s = std::fs::read_to_string(format!("/proc/{}/status", pid)).ok()?;
+pub(crate) fn status(pid: i32, key: &str) -> Option<i64> {
+    let s = read_text(format!("/proc/{}/status", pid)).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
 }
 
@@ -97,34 +89,17 @@ fn started_by(target: i32, reader: i32) -> bool {
     false
 }
 
-fn holds(pid: i32, link: &str) -> bool {
-    std::fs::read_dir(format!("/proc/{}/fd", pid)).map_or(false, |d| d.flatten().take(4096)
-        .any(|e| std::fs::read_link(e.path()).map_or(false, |l| l.as_os_str() == link)))
-}
-
-/// The agent that listens: a process of its owner with that socket (or, on a kernel that does not tell it, any agent).
-fn agent(owner: i64, ino: u64) -> Option<(i32, String)> {
-    let link = format!("socket:[{}]", ino);
-    std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()).find_map(|p| {
-        let (n, _) = program(p).filter(|x| AGENTS.contains(&x.0.as_str()))?;
-        // sshd-session keeps a root process; the socket's owner is the user either way
-        let same = status(p, "Uid:") == Some(owner) || n.starts_with("sshd");
-        (same && if ino == 0 { !n.starts_with("sshd") } else { holds(p, &link) }).then_some((p, n))
-    })
-}
-
 /// Address and port of a listening TCP socket of the process that a line of /proc/PID/net/tcp{,6} describes.
 fn listening(pid: i32) -> Option<String> {
-    let mine: Vec<String> = std::fs::read_dir(format!("/proc/{}/fd", pid)).ok()?.flatten().take(4096)
-        .filter_map(|e| std::fs::read_link(e.path()).ok()?.to_str()?.strip_prefix("socket:[")?.strip_suffix(']').map(String::from)).collect();
+    let mine = crate::agents::sockets(pid);
     // the socket made last has the highest inode number (inferred): the one just heard of
     let mut best: Option<(u64, String)> = None;
     for f in ["tcp", "tcp6"] {
-        for l in std::fs::read_to_string(format!("/proc/{}/net/{}", pid, f)).unwrap_or_default().lines().skip(1) {
+        for l in auditd_modular::process::lines(format!("/proc/{}/net/{}", pid, f)).skip(1) {
             let c: Vec<&str> = l.split_ascii_whitespace().collect();
             let (Some(a), Some(&"0A"), Some(i)) = (c.get(1), c.get(3), c.get(9)) else { continue };
             let (Some(port), Ok(n)) = (a.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok()), i.parse::<u64>()) else { continue };
-            if mine.iter().any(|m| m == i) && best.as_ref().map_or(true, |b| b.0 < n) {
+            if mine.contains(&n) && best.as_ref().map_or(true, |b| b.0 < n) {
                 best = Some((n, format!("proto={} port={}", f, port)));
             }
         }
@@ -132,51 +107,47 @@ fn listening(pid: i32) -> Option<String> {
     best.map(|b| b.1)
 }
 
-/// One record: its text without the process, the process, and what it is told once in a while for. None: nothing to tell.
-pub(crate) fn record(tid: i32, act: &Act) -> Option<(String, Option<Proc>, String)> {
-    let p = read_process(tid);
+/// One record: its text without the process, and what it is told once in a while for. None: nothing to tell.
+pub(crate) fn record(p: &Proc, act: &Act) -> Option<(String, String)> {
     match act {
         Act::Namespace(flags) => {
-            // gone already: its login session is not known, the enricher's exec event has the rest
-            if p.as_ref().map_or(false, |p| p.auid == "unset") {
+            if p.auid == "unset" {
                 return None;
             }
             let names = NAMESPACES.iter().filter(|n| flags & n.0 != 0).map(|n| n.1).collect::<Vec<_>>().join(",");
-            Some((format!("NAMESPACE_CLONE namespaces={}", names), p, names))
+            Some((format!("NAMESPACE_CLONE namespaces={}", names), names))
         }
         Act::Memory(target) => {
-            let me = p.as_ref().map_or(tid, |p| p.pid);
-            if *target == me || *target == std::process::id() as i32 || started_by(*target, me) {
+            if *target == p.pid || *target == std::process::id() as i32 || started_by(*target, p.pid) {
                 return None;
             }
             let (n, exe) = program(*target).unwrap_or_default();
             let what = if CREDENTIALS.contains(&n.as_str()) { "credentials" } else { "other" };
-            Some((format!("MEMORY_ACCESS target_pid={} target={} holds={}", target, crate::process::text(exe.as_bytes()), what), p, target.to_string()))
+            Some((format!("MEMORY_ACCESS target_pid={} target={} holds={}", target, crate::process::text(exe.as_bytes()), what), target.to_string()))
         }
-        Act::Agent(owner, ino) => {
-            // the user's own processes, also after sudo; one that is gone cannot be told from them and is reported
-            if p.as_ref().map_or(false, |p| p.uid == *owner || p.auid == owner.to_string()) {
-                return None;
-            }
-            let (apid, name) = agent(*owner, *ino)?;
-            // the agent's own parts (sshd-session as root on the socket of its user)
-            if p.as_ref().map_or(false, |p| p.pid == apid) {
-                return None;
-            }
-            Some((format!("AGENT_CONNECT agent_pid={} agent={} agent_uid={}", apid, name, owner), p, apid.to_string()))
-        }
+        // agents.rs
+        Act::Agent(..) => None,
         Act::Listen => {
             // the probe is at the start of the kernel's work: the port is there a moment later
-            let pid = p.as_ref().map_or(tid, |p| p.pid);
             let at = (0..5).find_map(|i| {
                 if i > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                listening(pid)
+                listening(p.pid)
             }).unwrap_or_else(|| "proto=tcp port=unknown".into());
-            Some((format!("LISTEN_UNBOUND {}", at), p, at))
+            Some((format!("LISTEN_UNBOUND {}", at), at))
         }
     }
+}
+
+/// The user's own process, also after sudo.
+pub(crate) fn is_of(p: &Proc, owner: i64) -> bool {
+    p.uid == owner || p.auid == owner.to_string()
+}
+
+/// The condition of a probe of this file.
+pub(crate) fn condition(event: &str) -> &'static str {
+    PROBES.iter().find(|p| p.0 == event).map_or("", |p| p.2)
 }
 
 #[cfg(test)]
@@ -192,19 +163,21 @@ mod tests {
 
     #[test]
     fn own_acts() {
-        let me = std::process::id() as i32;
-        assert!(record(me, &Act::Memory(me)).is_none());
-        assert!(record(me, &Act::Agent(status(me, "Uid:").unwrap(), 0)).is_none());
+        let me = crate::process::read_process(std::process::id() as i32).unwrap();
+        assert!(record(&me, &Act::Memory(me.pid)).is_none());
+        assert!(is_of(&me, me.uid) && is_of(&Proc { uid: 0, auid: "1000".into(), ..me.clone() }, 1000) && !is_of(&Proc { uid: 0, auid: "1000".into(), ..me.clone() }, 1001));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (t, p, _) = record(me, &Act::Listen).unwrap();
-        assert!(p.is_some() && t.starts_with("LISTEN_UNBOUND proto=tcp port=") && !t.ends_with("unknown"), "{}", t);
+        let (t, _) = record(&me, &Act::Listen).unwrap();
+        assert!(t.starts_with("LISTEN_UNBOUND proto=tcp port=") && !t.ends_with("unknown"), "{}", t);
         drop(l);
-        let init = record(me, &Act::Memory(1)).unwrap();
+        let init = record(&me, &Act::Memory(1)).unwrap();
         assert!(init.0.contains("target_pid=1 ") && init.0.ends_with("holds=other"), "{}", init.0);
         // a child of the reader: a debugger's own program
         let mut c = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-        assert!(record(me, &Act::Memory(c.id() as i32)).is_none());
+        assert!(record(&me, &Act::Memory(c.id() as i32)).is_none());
         let _ = c.kill();
         let _ = c.wait();
+        assert_eq!((condition("act_mem"), condition("list")), ("mode & 2", ""));
+        assert!(record(&Proc { auid: "unset".into(), ..me }, &Act::Namespace(0x20000)).is_none());
     }
 }

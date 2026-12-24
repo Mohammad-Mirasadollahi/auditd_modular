@@ -32,6 +32,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("/var/lib/dpkg/status", "software"), ("/var/lib/rpm/rpmdb.sqlite", "software"), ("/usr/lib/sysimage/rpm/rpmdb.sqlite", "software"),
 ];
 
+/// The kind that a probe shows.
+pub(crate) fn shows(probe: &str) -> &'static str {
+    PROBES.iter().find(|p| p.0 == probe).map_or("", |p| p.1)
+}
+
 /// The static name of a kind.
 pub(crate) fn kind(name: &str) -> &'static str {
     KINDS.iter().find(|k| k.0 == name).map_or("", |k| k.0)
@@ -49,5 +54,6 @@ mod tests {
     fn every_source_has_a_kind() {
         assert!(PROBES.iter().chain(FILES).all(|(_, k)| kind(k) == *k && !k.is_empty()));
         assert!(strong("connections") && !strong("users") && !strong("x"));
+        assert_eq!((shows("mounts_open"), shows("x")), ("mounts", ""));
     }
 }

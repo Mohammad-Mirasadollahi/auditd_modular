@@ -2,18 +2,22 @@
 //!
 //! Sources: device numbers https://www.kernel.org/doc/Documentation/admin-guide/devices.txt, /sys/dev
 //! https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-dev, HID report descriptors https://docs.kernel.org/hid/hidintro.html,
-//! proc_pid_mountinfo(5) https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html, unix(7)
+//! proc_pid_mountinfo(5) https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html, proc_pid_mounts(5)
+//! https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html ("this file is pollable"; the same function serves mountinfo, fs/proc_namespace.c), unix(7)
 //! https://man7.org/linux/man-pages/man7/unix.7.html (/proc/net/unix), block device attribute "removable"
 //! https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-block, open_by_handle_at(2)
 //! https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html.
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use auditd_modular::process::{mount_point, read_text};
 
 pub(crate) fn major(d: u32) -> u32 {
     d >> 20
@@ -114,7 +118,7 @@ fn session(stat: &str) -> Option<(i32, i64, i64)> {
 /// terminal nobody has yet (login, sshd, tmux make theirs), are no capture; nor is one that a program made for its own child (script,
 /// expect).
 pub(crate) fn used_by_other(rdev: u32, pid: i32) -> Option<i32> {
-    let stat = |p: &str| std::fs::read_to_string(format!("/proc/{}/stat", p)).ok().and_then(|s| session(&s));
+    let stat = |p: &str| read_text(format!("/proc/{}/stat", p)).ok().and_then(|s| session(&s));
     let own = stat(&pid.to_string()).map(|s| s.1);
     let made_by = |mut p: i32| (0..32).any(|_| {
         p = stat(&p.to_string()).map_or(0, |s| s.0);
@@ -145,8 +149,9 @@ pub(crate) fn server(path: &str) -> Option<&'static str> {
 }
 
 /// The listening sockets of such servers: inode -> (kind, path). An abstract name begins with "@".
-pub(crate) fn servers(table: &str) -> HashMap<u64, (&'static str, String)> {
-    table.lines().filter_map(|l| {
+pub(crate) fn servers(table: impl Iterator<Item = impl AsRef<str>>) -> HashMap<u64, (&'static str, String)> {
+    table.filter_map(|l| {
+        let l = l.as_ref();
         let mut f = l.split_whitespace();
         // Num RefCount Protocol Flags Type St Inode Path; flags 00010000: listens
         let flags = f.nth(3)?;
@@ -193,26 +198,6 @@ const NETWORK: &[&str] = &["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph",
 /// FUSE file systems of this host's own: not a share
 const LOCAL_FUSE: &[&str] = &["fuse.portal", "fuse.gvfsd-fuse", "fuse.lxcfs", "fuse.snapfuse", "fuse.squashfuse", "fuse.fuse-overlayfs"];
 
-/// \040 and the like
-fn unescape(s: &str) -> PathBuf {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match (b[i], s.get(i + 1..i + 4).and_then(|o| u8::from_str_radix(o, 8).ok())) {
-            (b'\\', Some(c)) => {
-                out.push(c);
-                i += 4;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    PathBuf::from(std::ffi::OsStr::from_bytes(&out))
-}
-
 /// The mounts by device number. `shares` and `media`: mount points the administrator calls so.
 pub(crate) fn mounts(info: &str, shares: &[String], media: &[String], removable: impl Fn(u32) -> bool) -> HashMap<u32, Mount> {
     let mut out: HashMap<u32, Mount> = HashMap::new();
@@ -221,7 +206,7 @@ pub(crate) fn mounts(info: &str, shares: &[String], media: &[String], removable:
         let a: Vec<&str> = a.split(' ').collect();
         let (Some(dev), Some(root), Some(at), Some(fs)) = (a.get(2), a.get(3), a.get(4), b.split(' ').next()) else { continue };
         let Some(dev) = dev.split_once(':').and_then(|(x, y)| Some(x.parse::<u32>().ok()? << 20 | y.parse::<u32>().ok()?)) else { continue };
-        let at = unescape(at);
+        let at = mount_point(at);
         let named = |l: &[String]| l.iter().any(|m| Path::new(m) == at);
         let kind = if named(shares) || NETWORK.contains(&fs) || fs.starts_with("fuse.") && !LOCAL_FUSE.contains(&fs) {
             Kind::Network
@@ -246,6 +231,35 @@ pub(crate) fn mounts(info: &str, shares: &[String], media: &[String], removable:
         }
     }
     out
+}
+
+/// The mounts of the host's first process, read again only when they changed.
+pub(crate) struct Mountinfo {
+    file: Option<File>,
+    /// when it was read last. None: that failed, or was never done
+    read: Option<Instant>,
+}
+
+/// It is read after this long also when the kernel tells no change
+const ANYWAY: Duration = Duration::from_secs(60);
+
+impl Mountinfo {
+    pub(crate) fn open() -> Mountinfo {
+        Mountinfo { file: ["/proc/1/mountinfo", "/proc/self/mountinfo"].iter().find_map(|p| File::open(p).ok()), read: None }
+    }
+
+    /// None: as at the last call.
+    pub(crate) fn changed(&mut self) -> Option<Vec<u8>> {
+        let f = self.file.as_mut()?;
+        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
+        let told = unsafe { libc::poll(&mut p, 1, 0) } > 0 && p.revents & (libc::POLLPRI | libc::POLLERR) != 0;
+        if self.read.map_or(false, |r| r.elapsed() < ANYWAY) && !told {
+            return None;
+        }
+        let mut t = Vec::new();
+        self.read = f.seek(SeekFrom::Start(0)).and_then(|_| f.read_to_end(&mut t)).ok().map(|_| Instant::now());
+        self.read.map(|_| t)
+    }
 }
 
 /// A disk that can be taken away: on USB, or the kernel says its medium is removable.
@@ -318,6 +332,30 @@ mod tests {
     }
 
     #[test]
+    fn mounts_that_change() {
+        // in a mount namespace of its own, so that nobody else sees them
+        let r = std::thread::spawn(|| {
+            if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+                eprintln!("not tested: needs root");
+                return;
+            }
+            let c = |s: &str| std::ffi::CString::new(s).unwrap();
+            let (none, root, dir) = (c("none"), c("/"), c("/mnt"));
+            assert_eq!(unsafe { libc::mount(none.as_ptr(), root.as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) }, 0);
+            let mut m = Mountinfo { file: File::open("/proc/thread-self/mountinfo").ok(), read: None };
+            let has = |t: Option<Vec<u8>>| t.map(|t| String::from_utf8_lossy(&t).contains(" /mnt "));
+            let first = has(m.changed());
+            let still = m.changed().is_none();
+            let tmpfs = c("tmpfs");
+            assert_eq!(unsafe { libc::mount(tmpfs.as_ptr(), dir.as_ptr(), tmpfs.as_ptr(), 0, std::ptr::null()) }, 0);
+            let on = (has(m.changed()), m.changed().is_none());
+            assert_eq!(unsafe { libc::umount(dir.as_ptr()) }, 0);
+            assert_eq!((first, still, on, has(m.changed())), (Some(false), true, (Some(true), true), Some(false)));
+        }).join();
+        assert!(r.is_ok());
+    }
+
+    #[test]
     fn devices() {
         assert_eq!(drivers("Character devices:\n  1 mem\n 13 input\n240 hidraw\n\nBlock devices:\n 29 fb\n"), [(13, s("input")), (240, s("hidraw"))]);
         let c = |d, r, n: Option<&str>| classify(d, r, n.map(s), Path::new("/nonexistent"));
@@ -343,7 +381,7 @@ mod tests {
     #[test]
     fn sockets() {
         let t = "Num       RefCount Protocol Flags    Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 23562 /run/mysqld/mysqld.sock\n0000: 00000002 00000000 00010000 0001 01 7 @/tmp/.X11-unix/X0\n0000: 00000003 00000000 00000000 0001 03 8 /run/mysqld/mysqld.sock\n0000: 00000002 00000000 00010000 0001 01 9 /run/dbus/system_bus_socket\n0000: 00000002 00000000 00010000 0001 01 10\n";
-        let m = servers(t);
+        let m = servers(t.lines());
         assert_eq!((m.len(), m[&23562].clone(), m[&7].clone()), (2, ("database:mysql", s("/run/mysqld/mysqld.sock")), ("display", s("@/tmp/.X11-unix/X0"))));
         assert_eq!(socket_filter(&m), "ino == 7 || ino == 23562");
         assert_eq!((server("/run/user/1000/wayland-0"), server("/run/user/1000/pulse/native"), server("/run/postgresql/.s.PGSQL.5432"), server("/run/x")),

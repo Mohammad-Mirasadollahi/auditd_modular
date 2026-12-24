@@ -1,17 +1,15 @@
 //! The records: one line in the journal and one USER record in the audit trail, at most MAX_PER_SEC a second for the whole watcher.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use auditd_modular::{audit_user, now_s};
+use std::time::Duration;
+use auditd_modular::{audit_user, now_s, told};
 use auditd_modular::process::Proc;
 use auditd_modular::whose::Whose;
 
 pub(crate) const TAG: &str = "auditd-modular-stealthwatch";
 pub(crate) const DAY: Duration = Duration::from_secs(86400);
 const MAX_PER_SEC: u64 = 50;
-const MAX_KEPT: usize = 8192;
 
 /// second * 1000 + records in it
 static NOW: AtomicU64 = AtomicU64::new(0);
@@ -39,21 +37,11 @@ pub(crate) fn report(text: &str) {
 
 /// What was told already: the same of the same object once a day.
 #[derive(Default)]
-pub(crate) struct Told(HashMap<String, Instant>);
+pub(crate) struct Told(told::Told);
 
 impl Told {
     pub(crate) fn first(&mut self, key: String) -> bool {
-        if self.0.get(&key).map_or(false, |t| t.elapsed() < DAY) {
-            return false;
-        }
-        if self.0.len() >= MAX_KEPT {
-            self.0.retain(|_, t| t.elapsed() < DAY);
-            if self.0.len() >= MAX_KEPT {
-                self.0.clear();
-            }
-        }
-        self.0.insert(key, Instant::now());
-        true
+        self.0.first(key, DAY)
     }
 }
 

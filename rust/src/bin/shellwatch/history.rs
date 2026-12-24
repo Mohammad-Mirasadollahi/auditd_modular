@@ -7,9 +7,11 @@
 //! it (it is not called while history is off); bash_add_history() adds it; clear_history(), bash_delete_histent(),
 //! bash_delete_history_range() and bash_delete_last_history() remove; maybe_save_shell_history() runs when the shell ends or
 //! runs `exec`, and history_truncate_file() then names the file. The builtin `read -e` uses readline() too: the place that called
-//! it tells the two apart (the return address; learned from the first line of any shell that reaches maybe_add_history()), and
-//! until then the order of read_builtin() and decode_prompt_string(), which a prompt calls first. Sources: bash(1), HISTORY
-//! https://man7.org/linux/man-pages/man1/bash.1.html, bashhist.c https://git.savannah.gnu.org/cgit/bash.git/tree/bashhist.c.
+//! it tells the two apart (the return address). Which place is which is read from the program's code (elf.rs). Where the code does not
+//! tell it, it is learned from the first line of any shell that reaches maybe_add_history(), and until then the order of
+//! read_builtin() and decode_prompt_string(), which a prompt calls first, has to do. Sources: bash(1), HISTORY
+//! https://man7.org/linux/man-pages/man1/bash.1.html, bashhist.c https://git.savannah.gnu.org/cgit/bash.git/tree/bashhist.c, parse.y
+//! (yy_readline_get) and builtins/read.def (edit_line) there.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -34,6 +36,10 @@ pub(crate) const FUNCTIONS: &[(&str, &str, &str, bool)] = &[
 ];
 /// Without these three nothing can be said about a line
 pub(crate) const NEEDED: &[&str] = &["rl", "may", "add"];
+/// Only for a bash whose code does not tell who calls readline(): these two are called by scripts too, at each `read`
+pub(crate) const ORDER: &[&str] = &["ps", "read"];
+/// The functions of builtins/read.def that have a name in bash: a call behind one of them is that of `read -e`
+const READ: &[&str] = &["read_builtin", "check_read_timeout", "read_tty_cleanup", "read_tty_modified"];
 
 /// A decision waits this long for the calls that belong to it
 const SETTLE: Duration = Duration::from_secs(1);
@@ -64,17 +70,22 @@ pub(crate) trait Facts {
     fn last_line(&self, file: &str) -> Option<Vec<u8>>;
 }
 
+/// A place that calls readline(), relative to it, in one of the probed programs; 0: none
+type Site = (usize, i64);
+
 struct Pending {
     text: Vec<u8>,
     /// maybe_add_history() was asked about it
     asked: bool,
     at: Instant,
-    site: i64,
+    site: Site,
 }
 
 struct Shell {
     who: Who,
     pending: Option<Pending>,
+    /// the last line that came from a place of `read -e`
+    read: Option<(Vec<u8>, Site)>,
     /// in `read`, as far as known
     reading: bool,
     added: Option<Vec<u8>>,
@@ -97,8 +108,10 @@ struct Shell {
 #[derive(Default)]
 pub(crate) struct History {
     shells: HashMap<u32, Shell>,
-    /// where bash's parser calls readline(), relative to it
-    prompts: HashSet<i64>,
+    /// where bash's parser calls readline()
+    prompts: HashSet<Site>,
+    /// where `read -e` does
+    reads: HashSet<Site>,
 }
 
 fn blank(l: &[u8]) -> bool {
@@ -158,6 +171,36 @@ impl Shell {
 }
 
 impl History {
+    /// The calls of readline() in a probed program, each with the function before it: false when they do not tell a prompt from `read -e`.
+    pub(crate) fn calls(&mut self, file: usize, calls: &[(i64, String)]) -> bool {
+        let (reads, prompts): (Vec<_>, Vec<_>) = calls.iter().partition(|c| READ.contains(&c.1.as_str()));
+        if reads.is_empty() || prompts.len() != 1 {
+            return false;
+        }
+        self.reads.extend(reads.iter().map(|c| (file, c.0)));
+        self.prompts.insert((file, prompts[0].0));
+        true
+    }
+
+    /// The shells that are known and have not ended.
+    pub(crate) fn shells(&self) -> impl Iterator<Item = u32> + '_ {
+        self.shells.iter().filter(|s| s.1.gone.is_none()).map(|s| *s.0)
+    }
+
+    /// The kernel said so.
+    pub(crate) fn ended(&mut self, pid: u32, now: Instant) {
+        self.shells.get_mut(&pid).map(|s| *s.gone.get_or_insert(now));
+    }
+
+    /// When tick() has something to do.
+    pub(crate) fn next(&self) -> Option<Instant> {
+        self.shells.values().flat_map(|s| {
+            // one that has ended is kept until it is known what it saved
+            let gone = s.gone.filter(|_| s.saving.is_none());
+            [s.pending.as_ref().map(|p| p.at), s.deleted.map(|d| d.0), s.cleared, s.saving.as_ref().map(|x| x.0), gone]
+        }).flatten().min().map(|t| t + SETTLE)
+    }
+
     /// One call of a probed function; the records it completes.
     pub(crate) fn hit(&mut self, h: &Hit, now: Instant, f: &mut dyn Facts) -> Vec<String> {
         let mut out = Vec::new();
@@ -178,28 +221,36 @@ impl History {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let Some(who) = f.who(h.pid) else { return out };
-                e.insert(Shell { who, pending: None, reading: false, added: None, known: h.func == "init", unsaved: 0, last_add: SystemTime::now(),
+                e.insert(Shell { who, pending: None, read: None, reading: false, added: None, known: h.func == "init", unsaved: 0, last_add: SystemTime::now(),
                                  cleared: None, told_clear: None, deleted: None, saving: None, exiting: false, gone: None })
             }
         };
         match h.func.as_str() {
             "rl" => {
                 out.extend(s.settle(f));
-                if let Some(t) = h.text.as_ref().filter(|_| !s.reading || self.prompts.contains(&h.site)) {
-                    s.pending = Some(Pending { text: t.clone(), asked: false, at: now, site: h.site });
+                let site = (h.file, h.site);
+                let input = self.reads.contains(&site);
+                s.read = h.text.clone().filter(|_| input).map(|t| (t, site));
+                if let Some(t) = h.text.as_ref().filter(|_| !input && (!s.reading || self.prompts.contains(&site))) {
+                    s.pending = Some(Pending { text: t.clone(), asked: false, at: now, site });
                 }
             }
             "ps" => s.reading = false,
             "read" => s.reading = true,
             "may" => {
-                if let Some(p) = s.pending.as_ref().filter(|p| !p.asked && p.site != 0 && h.text.as_deref().map(trim) == Some(trim(&p.text))) {
+                let same = |t: &[u8]| h.text.as_deref().map(trim) == Some(trim(t));
+                if let Some(p) = s.pending.as_ref().filter(|p| !p.asked && p.site.1 != 0 && same(&p.text)) {
                     self.prompts.insert(p.site);
+                } else if let Some((_, site)) = s.read.take().filter(|r| same(&r.0)) {
+                    // only the parser asks for a line: what the code of the program seemed to tell was wrong
+                    self.reads.remove(&site);
+                    self.prompts.insert(site);
                 }
                 // without readline (--noediting) this is the first that is seen of the line; `!!` is expanded here
                 if s.pending.as_ref().map_or(false, |p| p.asked) {
                     out.extend(s.settle(f));
                 }
-                s.pending = h.text.clone().map(|text| Pending { text, asked: true, at: now, site: 0 });
+                s.pending = h.text.clone().map(|text| Pending { text, asked: true, at: now, site: (h.file, 0) });
             }
             "add" => {
                 s.pending = None;
@@ -223,7 +274,7 @@ impl History {
         out
     }
 
-    /// Called about once a second: lines that nothing followed, cleared lists, shells that ended.
+    /// Called at next(): lines that nothing followed, cleared lists, shells that ended.
     pub(crate) fn tick(&mut self, now: Instant, f: &dyn Facts) -> Vec<String> {
         let mut out = Vec::new();
         self.shells.retain(|pid, s| {
@@ -289,11 +340,22 @@ mod tests {
     }
 
     fn run(f: &mut Fake, calls: &[(&str, &str)], end: bool) -> Vec<String> {
-        let (mut h, t) = (History::default(), Instant::now());
+        // whether the places are learned or read from the code: the same records, but for a `read` that the order alone tells
+        let out = play(History::default(), f, calls, end);
+        f.gone = false;
+        let mut h = History::default();
+        assert!(h.calls(0, &[(9, "unset_bash_input".into()), (5, "read_builtin".into()), (6, "read_builtin".into())]));
+        let calls: Vec<(&str, &str)> = calls.iter().copied().filter(|c| !ORDER.contains(&c.0)).collect();
+        assert_eq!(play(h, f, &calls, end), out);
+        out
+    }
+
+    fn play(mut h: History, f: &mut Fake, calls: &[(&str, &str)], end: bool) -> Vec<String> {
+        let t = Instant::now();
         let mut out = Vec::new();
         for (func, text) in calls {
             let (func, site) = if *func == "rle" { ("rl", 5) } else { (*func, if *func == "rl" { 9 } else { 0 }) };
-            let hit = Hit { pid: 7, func: func.to_string(), site, time: SystemTime::now(), text: (!text.is_empty()).then(|| text.as_bytes().to_vec()) };
+            let hit = Hit { pid: 7, func: func.to_string(), file: 0, site, time: SystemTime::now(), text: (!text.is_empty()).then(|| text.as_bytes().to_vec()) };
             out.extend(h.hit(&hit, t, f));
         }
         f.gone = end;
@@ -325,6 +387,62 @@ mod tests {
     }
 
     #[test]
+    fn places() {
+        let c = |v: &[(i64, &str)]| v.iter().map(|c| (c.0, c.1.to_string())).collect::<Vec<_>>();
+        let mut h = History::default();
+        // one of them must be the parser's, and the others must be known: else the order of the calls has to tell them apart
+        for unknown in [&[][..], &[(1, "x")], &[(1, "read_builtin")], &[(1, "x"), (2, "y"), (3, "read_builtin")]] {
+            assert!(!h.calls(0, &c(unknown)) && h.prompts.is_empty() && h.reads.is_empty());
+        }
+        assert!(h.calls(2, &c(&[(1, "x"), (3, "read_builtin"), (4, "read_tty_cleanup")])));
+        assert!(h.prompts.contains(&(2, 1)) && h.reads.contains(&(2, 4)) && !h.reads.contains(&(0, 4)));
+        // what bash does tells more than its code: a line of such a place that its parser goes on with
+        let (t, mut f) = (Instant::now(), Fake::default());
+        let mut hit = |h: &mut History, func: &str, site: i64, text: &str| {
+            let hit = Hit { pid: 7, func: func.into(), file: 2, site, time: SystemTime::now(), text: Some(text.as_bytes().to_vec()) };
+            h.hit(&hit, t, &mut f)
+        };
+        hit(&mut h, "rl", 4, "a");
+        hit(&mut h, "may", 0, "b\n");
+        assert!(h.reads.contains(&(2, 4)));
+        hit(&mut h, "add", 0, "b\n");
+        hit(&mut h, "rl", 4, "c");
+        hit(&mut h, "may", 0, "c\n");
+        hit(&mut h, "add", 0, "c\n");
+        assert!(!h.reads.contains(&(2, 4)) && h.prompts.contains(&(2, 4)));
+        hit(&mut h, "rl", 4, "hidden");
+        assert_eq!(h.tick(t + SETTLE, &Fake::default()), ["HISTORY action=not_kept reason=off pid=7 line=\"hidden\""]);
+    }
+
+    #[test]
+    fn what_is_due() {
+        let (mut h, t, mut f) = (History::default(), Instant::now(), Fake::default());
+        let hit = |func: &str| Hit { pid: 7, func: func.into(), file: 0, site: 9, time: SystemTime::now(), text: Some(b"x".to_vec()) };
+        assert!(h.next().is_none());
+        h.hit(&hit("init"), t, &mut f);
+        assert!(h.next().is_none() && h.shells().eq([7]));
+        h.hit(&hit("rl"), t, &mut f);
+        assert_eq!(h.next(), Some(t + SETTLE));
+        h.hit(&hit("may"), t, &mut f);
+        h.hit(&hit("add"), t, &mut f);
+        assert!(h.next().is_none());
+        for func in ["clear", "del", "save"] {
+            h.hit(&hit(func), t, &mut f);
+            assert_eq!(h.next(), Some(t + SETTLE));
+            h.tick(t + SETTLE, &f);
+            assert!(h.next().is_none(), "{}", func);
+        }
+        h.ended(7, t);
+        assert!(h.next() == Some(t + SETTLE) && h.shells().count() == 0);
+        // its last calls are read after its end
+        h.hit(&hit("save"), t + SETTLE / 2, &mut f);
+        h.tick(t + SETTLE, &f);
+        assert_eq!(h.next(), Some(t + SETTLE + SETTLE / 2));
+        h.tick(t + SETTLE + SETTLE / 2, &f);
+        assert!(h.next().is_none() && h.shells.is_empty());
+    }
+
+    #[test]
     fn list() {
         let one = [("init", ""), ("rl", "id"), ("may", "id"), ("add", "id")];
         assert_eq!(run(&mut Fake::default(), &[&one[..], &[("clear", ""), ("clear", "")]].concat(), false), ["HISTORY action=cleared pid=7"]);
@@ -348,7 +466,7 @@ mod tests {
         assert_eq!(run(&mut Fake::default(), &with(&[]), true), ["HISTORY action=not_saved lines=1 end=killed pid=7"]);
         // the last line is read from the trace buffer after the shell was seen to have ended: one record, with every line
         let (mut h, t, mut f) = (History::default(), Instant::now(), Fake::default());
-        let hit = |func: &str| Hit { pid: 7, func: func.into(), site: 0, time: SystemTime::now(), text: Some(b"x".to_vec()) };
+        let hit = |func: &str| Hit { pid: 7, func: func.into(), file: 0, site: 0, time: SystemTime::now(), text: Some(b"x".to_vec()) };
         h.hit(&hit("init"), t, &mut f);
         h.hit(&hit("add"), t, &mut f);
         f.gone = true;

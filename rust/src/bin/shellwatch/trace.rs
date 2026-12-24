@@ -36,7 +36,7 @@ pub(crate) fn open() -> io::Result<Tracefs> {
 /// System V ABI (x86_64) and of the AAPCS64 (aarch64).
 pub(crate) fn add_probe(t: &Tracefs, event: &str, path: &str, off: u64, args: &str, ret: bool) -> io::Result<()> {
     let r = if cfg!(target_arch = "aarch64") { "%x0" } else { "%di" };
-    t.define(&format!("{}:{}/{} {}:0x{:x} {}\n", if ret { "r" } else { "p" }, GROUP, event, path, off, args.replace("{0}", r)))
+    t.define(&format!("{}:{}/{} {}:0x{:x} {}\n", if ret { "r" } else { "p" }, t.group(), event, path, off, args.replace("{0}", r)))
 }
 
 /// One call: the process, the function (the name in history::FUNCTIONS) and its text, if it has one that could be read.
@@ -44,6 +44,8 @@ pub(crate) fn add_probe(t: &Tracefs, event: &str, path: &str, off: u64, args: &s
 pub(crate) struct Hit {
     pub(crate) pid: u32,
     pub(crate) func: String,
+    /// which of the probed programs
+    pub(crate) file: usize,
     /// return probe: where the function was called, relative to its start; 0 otherwise
     pub(crate) site: i64,
     pub(crate) time: SystemTime,
@@ -54,38 +56,35 @@ fn header() -> &'static Regex {
     static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     // "<comm>-<pid> [cpu] <flags> <seconds>: <event>: (0x... <- 0x...) line=" (comm may hold spaces and "-"); a probe at
     // the start of a function has one address
-    R.get_or_init(|| Regex::new(r"(?m)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +(\d+\.\d+): ([a-z]+)_\d+: \(0x([0-9a-f]+)(?: <- 0x([0-9a-f]+))?\)(?: (?:line|file)=)?").unwrap())
+    R.get_or_init(|| Regex::new(r"(?m)^ *.{0,64}?-(\d+) +(?:\( *[0-9-]+\) +)?\[\d+\] +\S+ +(\d+\.\d+): ([a-z]+)_(\d+): \(0x([0-9a-f]+)(?: <- 0x([0-9a-f]+))?\)(?: (?:line|file)=)?").unwrap())
 }
 
 /// The hits in `data` and how many bytes they used. A line may hold newlines (pasted text): a hit runs to the next
 /// header. With `at_end`, the last hit ends where `data` ends (ftrace hands out whole entries per read); else it is
 /// left for more data. A text the probe could not read ("(fault)", readline's NULL at end of input) is None.
 pub(crate) fn parse_records(data: &[u8], at_end: bool) -> (Vec<Hit>, usize) {
-    let heads: Vec<(usize, usize, u32, String, i64, SystemTime)> = header().captures_iter(data).filter_map(|c| {
+    let heads: Vec<(usize, usize, Hit)> = header().captures_iter(data).filter_map(|c| {
         let m = c.get(0)?;
-        let pid = std::str::from_utf8(c.get(1)?.as_bytes()).ok()?.parse().ok()?;
-        let addr = |n| c.get(n).and_then(|a| i64::from_str_radix(std::str::from_utf8(a.as_bytes()).ok()?, 16).ok());
+        let text = |n| c.get(n).and_then(|a| std::str::from_utf8(a.as_bytes()).ok());
+        let addr = |n| text(n).and_then(|a| i64::from_str_radix(a, 16).ok());
         // "(where it returns to <- the function)"
-        let site = match (addr(4), addr(5)) { (Some(a), Some(f)) => a - f, _ => 0 };
-        Some((m.start(), m.end(), pid, String::from_utf8_lossy(c.get(3)?.as_bytes()).into_owned(), site, wall(c.get(2)?.as_bytes())))
+        let site = match (addr(5), addr(6)) { (Some(a), Some(f)) => a - f, _ => 0 };
+        Some((m.start(), m.end(), Hit { pid: text(1)?.parse().ok()?, func: text(3)?.into(), file: text(4)?.parse().ok()?, site, time: wall(c.get(2)?.as_bytes()), text: None }))
     }).collect();
     let mut out = Vec::new();
     let mut used = 0;
-    for (i, (_, vstart, pid, func, site, time)) in heads.iter().enumerate() {
-        let end = match heads.get(i + 1) {
-            Some(h) => h.0,
-            None if at_end => data.len(),
-            None => break,
-        };
-        let mut v = &data[*vstart..end];
+    let ends: Vec<usize> = heads.iter().skip(1).map(|h| h.0).chain(at_end.then_some(data.len())).collect();
+    let none = heads.is_empty();
+    for ((_, start, hit), end) in heads.into_iter().zip(ends) {
+        let mut v = &data[start..end];
         while v.last() == Some(&b'\n') {
             v = &v[..v.len() - 1];
         }
         let text = (v.len() >= 2 && v[0] == b'"' && v[v.len() - 1] == b'"').then(|| v[1..v.len() - 1].to_vec());
-        out.push(Hit { pid: *pid, func: func.clone(), site: *site, time: *time, text });
+        out.push(Hit { text, ..hit });
         used = end;
     }
-    if heads.is_empty() && at_end {
+    if none && at_end {
         used = data.len(); // nothing of ours (a "lost events" note): drop it
     }
     (out, used)
@@ -108,6 +107,7 @@ mod tests {
         // quotes inside, a pasted newline, a comm with a space and a dash, a fault
         let d = b" my sh-ell-7 [000] ..... 1.5: rl_1: (0x1 <- 0x2) line=\"echo \"a\" b\nid\"\n  bash-8 [002] d.... 2.000001: rl_0: (0x1 <- 0x2) line=(fault)\n";
         let (h, _) = parse_records(d, true);
+        assert_eq!((h[0].file, h[1].file), (1, 0));
         assert_eq!(rows(h), vec![hit(7, "rl", -1, "echo \"a\" b\nid"), hit(8, "rl", -1, "")]);
         // calls: one address, with and without a text
         let c = b" bash-9 [000] ..... 1.5: clear_0: (0x1)\n bash-9 [000] ..... 1.6: trunc_0: (0x1) file=\"/dev/null\"\n";

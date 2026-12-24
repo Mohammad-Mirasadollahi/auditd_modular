@@ -9,17 +9,18 @@
 //! https://man7.org/linux/man-pages/man2/statx.2.html.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use auditd_modular::identity::open;
+use auditd_modular::identity::{in_system, open};
 use auditd_modular::package::Packages;
-use auditd_modular::process::{id_of, text, Proc};
-use auditd_modular::program::ran;
+use auditd_modular::process::{id_of, kernel_id, text, At, Proc};
 use auditd_modular::whose::{listed, whose, Whose};
-use crate::content::{self, Content};
+use crate::content::{self, Content, Print};
 use crate::installed::Installed;
 use crate::made::Made;
 use crate::names;
@@ -27,6 +28,13 @@ use crate::output::{by, report, Told};
 use crate::OWN;
 
 const MAX: usize = 4096;
+const MAX_BYTES: usize = 4 << 20;
+/// What waits for this thread takes no more bytes than this
+const MAX_WAITING: usize = 8 << 20;
+static WAITING_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// Of the environment and of PATH in it so much is read: a user can make them megabytes long
+const MAX_ENVIRON: u64 = 256 << 10;
+const MAX_DIRS: usize = 256;
 /// Programs whose work is to start others for users and services
 const STARTERS: &[&str] = &["/usr/bin/sudo", "/usr/bin/sudo-rs", "/usr/bin/su", "/usr/bin/login", "/usr/sbin/runuser", "/usr/bin/doas", "/usr/sbin/cron", "/usr/sbin/crond", "/usr/sbin/sshd",
                             "/usr/lib/openssh/", "/usr/libexec/openssh/", "/usr/lib/systemd/", "/usr/bin/systemd-", "/usr/bin/pkexec", "/usr/bin/tmux", "/usr/bin/screen"];
@@ -37,9 +45,25 @@ pub(crate) struct Start {
     pub(crate) before: Option<Proc>,
 }
 
+impl Start {
+    fn weight(&self) -> usize {
+        self.p.weight() + self.before.as_ref().map_or(0, |b| b.weight())
+    }
+
+    /// Leaves it to the other thread. false: too many wait there.
+    pub(crate) fn send(self, to: &SyncSender<Start>) -> bool {
+        let n = self.weight();
+        if WAITING_BYTES.fetch_add(n, Ordering::Relaxed) < MAX_WAITING && to.try_send(self).is_ok() {
+            return true;
+        }
+        WAITING_BYTES.fetch_sub(n, Ordering::Relaxed);
+        false
+    }
+}
+
 #[derive(Clone)]
 struct Facts {
-    content: Rc<(Content, String)>,
+    content: Rc<(Content, Print)>,
     original: Option<PathBuf>,
 }
 
@@ -52,7 +76,8 @@ pub(crate) struct Programs {
     made: Arc<Mutex<Made>>,
     known: HashMap<Id, Facts>,
     /// content -> where a program with it ran first: path, device, inode
-    ran: HashMap<String, (String, u64, u64)>,
+    ran: HashMap<Print, (String, u64, u64)>,
+    ran_bytes: usize,
     told: Told,
 }
 
@@ -63,9 +88,10 @@ pub(crate) fn here(pid: i32) -> bool {
 
 /// The directories where the shell looks for commands, as the process has them.
 fn search(pid: i32) -> Vec<String> {
-    let e = std::fs::read(format!("/proc/{}/environ", pid)).unwrap_or_default();
+    let mut e = Vec::new();
+    let _ = std::fs::File::open(format!("/proc/{}/environ", pid)).and_then(|f| f.take(MAX_ENVIRON).read_to_end(&mut e));
     let p = e.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"PATH=")).unwrap_or(b"");
-    String::from_utf8_lossy(p).split(':').map(|d| d.trim_end_matches('/').to_string()).collect()
+    String::from_utf8_lossy(p).split(':').take(MAX_DIRS).map(|d| d.trim_end_matches('/').to_string()).collect()
 }
 
 /// The directory comes before the one of the installed program in PATH.
@@ -79,12 +105,13 @@ fn first_in_path(path: &[String], dir: &str, installed: &str) -> bool {
 
 impl Programs {
     pub(crate) fn new(ignore: Vec<String>, made: Arc<Mutex<Made>>) -> Programs {
-        Programs { packages: Packages::new(), installed: Installed::new(), ignore, made, known: HashMap::new(), ran: HashMap::new(), told: Told::default() }
+        Programs { packages: Packages::new(), installed: Installed::new(), ignore, made, known: HashMap::new(), ran: HashMap::new(), ran_bytes: 0, told: Told::default() }
     }
 
     pub(crate) fn run(mut self, rx: Receiver<Start>) {
         self.installed.refresh(&mut self.packages);
         for s in rx {
+            WAITING_BYTES.fetch_sub(s.weight(), Ordering::Relaxed);
             if let Some(r) = self.start(&s) {
                 report(&r);
             }
@@ -97,23 +124,33 @@ impl Programs {
             return None;
         }
         let exe = std::str::from_utf8(&p.exe).ok()?;
-        let r = ran(exe, &p.argv, p.cwd.as_deref(), "");
-        if !matches!(r.kind, "file" | "script") || !r.path.starts_with('/') {
+        let r = p.ran(exe);
+        // (".../NAME": a path that is too long to be told, starts.rs)
+        if !matches!(r.kind, "file" | "script") || !["/", ".../"].iter().any(|s| r.path.starts_with(s)) {
             return None;
         }
         self.installed.refresh(&mut self.packages);
         let path = r.path.trim_end_matches(" (deleted)").to_string();
-        let mut signs = names::odd(path.as_bytes());
+        // these three dots are no directory
+        let mut signs = names::odd(path.strip_prefix(".../").unwrap_or(&path).as_bytes());
         let mut more = String::new();
         let (dir, name) = path.rsplit_once('/')?;
-        let file = if r.kind == "file" { open(&format!("/proc/{}/exe", p.pid)) } else { None }.or_else(|| open(&path));
-        let facts = file.as_ref().and_then(|f| Some((f, f.metadata().ok()?))).map(|(f, m)| (self.facts(f, &m, name, r.kind == "file"), m));
+        // the file that runs, also when another one is at its path by now; of a process that is gone not that other one
+        let there = (r.kind != "file" || p.at == At::Exe).then(|| path.clone());
+        let link = format!("/proc/{}/exe", p.pid);
+        let runs = r.kind == "file" && p.file.is_some() && id_of(&link) == p.file;
+        // its number first: the process may end, or run another program, while its file is read
+        let (id, facts) = [runs.then_some(link), there].into_iter().flatten().find_map(|f| {
+            std::fs::metadata(&f).ok().filter(|m| m.is_file())?;
+            let id = kernel_id(&f)?;
+            Some((id, self.facts(&f, name, r.kind == "file")?))
+        }).unzip();
         let original = facts.as_ref().and_then(|f| f.0.original.clone());
         if let Some(o) = &original {
             let same = self.installed.named(name).map_or(false, |n| n == o) || o.file_name().map_or(false, |n| n == name);
             signs.push(if same { "copy" } else { "renamed_copy" });
             more += &format!(" original={}", text(o.as_os_str().as_encoded_bytes()));
-        } else if ["/usr/bin/", "/usr/sbin/", "/usr/lib", "/bin/", "/sbin/", "/lib"].iter().any(|d| path.starts_with(d)) {
+        } else if in_system(&path) {
             signs.push("system_directory");
         }
         if let Some(o) = self.installed.named(name).filter(|o| o.to_str() != Some(&path)).cloned() {
@@ -140,14 +177,12 @@ impl Programs {
             if original.is_none() && born > m.mtime() + 86400 && self.installed.time(m.mtime(), m.mtime_nsec()) {
                 signs.push("borrowed_time");
             }
-            // the kernel's own form of a device number, as the probe tells it
-            let dev = (libc::major(m.dev()) << 20) | libc::minor(m.dev());
-            if let Some(k) = self.made.lock().unwrap().maker((dev, m.ino()), &path).filter(|k| k.how != "copied") {
+            if let Some(k) = id.and_then(|id| self.made.lock().unwrap().maker(id, &path)).filter(|k| k.how != "copied") {
                 signs.push(match k.how { "decoded" => "made_decoded", "compiled" => "made_compiled", "received" => "made_received", "itself" => "made_itself", _ => "made_dropped" });
                 more += &format!(" maker={} maker_pid={}", text(&k.exe), k.pid);
             }
             if original.is_none() {
-                if let Some(old) = self.moved(&f.content.1, &path, m, p) {
+                if let Some(old) = self.moved(f.content.1, &path, m, p) {
                     signs.push("moved_copy");
                     more += &format!(" earlier={}", text(old.as_bytes()));
                 }
@@ -156,7 +191,7 @@ impl Programs {
         if let Some(b) = s.before.as_ref().filter(|_| r.kind == "file") {
             let e = String::from_utf8_lossy(&b.exe).into_owned();
             if b.pid == p.pid && !listed(&e, &[STARTERS], &[]) && whose(b, &mut self.packages, &[OWN], &[]) == Whose::Packaged 
-                && ran(&e, &b.argv, None, "").kind == "file" {
+                && b.ran(&e).kind == "file" {
                 signs.push("through");
                 more += &format!(" through={}", text(&b.exe));
             }
@@ -167,26 +202,32 @@ impl Programs {
         Some(by(&format!("PROGRAM signs={} kind={} file={}{}", signs.join(","), r.kind, text(path.as_bytes()), more), Whose::Foreign, p))
     }
 
-    fn facts(&mut self, f: &std::fs::File, m: &std::fs::Metadata, name: &str, program: bool) -> Facts {
-        let id = (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len());
-        if let Some(k) = self.known.get(&id) {
-            return k.clone();
+    /// What the file at `path` holds. One that is known is not opened.
+    fn facts(&mut self, path: &str, name: &str, program: bool) -> Option<(Facts, std::fs::Metadata)> {
+        let id = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len());
+        let m = std::fs::metadata(path).ok()?;
+        if let Some(k) = self.known.get(&id(&m)) {
+            return Some((k.clone(), m));
         }
+        let f = open(path)?;
+        let m = f.metadata().ok()?;
         if self.known.len() >= MAX {
             self.known.clear();
         }
-        let k = Facts { content: Rc::new(content::look(f, m.len())), original: if program { self.installed.original(f, name) } else { None } };
-        self.known.insert(id, k.clone());
-        k
+        let k = Facts { content: Rc::new(content::look(&f, m.len())), original: if program { self.installed.original(&f, name) } else { None } };
+        self.known.insert(id(&m), k.clone());
+        Some((k, m))
     }
 
     /// The same content ran from another place before, and that file is gone or has started this one.
-    fn moved(&mut self, hash: &str, path: &str, m: &std::fs::Metadata, p: &Proc) -> Option<String> {
-        if self.ran.len() >= MAX {
+    fn moved(&mut self, print: Print, path: &str, m: &std::fs::Metadata, p: &Proc) -> Option<String> {
+        if self.ran.len() >= MAX || self.ran_bytes >= MAX_BYTES {
             self.ran.clear();
+            self.ran_bytes = 0;
         }
-        let Some((old, dev, ino)) = self.ran.get(hash).cloned() else {
-            self.ran.insert(hash.into(), (path.into(), m.dev(), m.ino()));
+        let Some((old, dev, ino)) = self.ran.get(&print).cloned() else {
+            self.ran_bytes += path.len();
+            self.ran.insert(print, (path.into(), m.dev(), m.ino()));
             return None;
         };
         if old == path {
@@ -195,7 +236,8 @@ impl Programs {
         let gone = id_of(&old) != Some((dev, ino));
         let parent = p.ppid > 0 && id_of(&format!("/proc/{}/exe", p.ppid)) == Some((dev, ino));
         if gone {
-            self.ran.insert(hash.into(), (path.into(), m.dev(), m.ino()));
+            self.ran_bytes += path.len();
+            self.ran.insert(print, (path.into(), m.dev(), m.ino()));
         }
         (gone || parent).then_some(old)
     }
@@ -219,9 +261,8 @@ mod tests {
                 std::fs::copy(&sleep, &f).unwrap();
             }
             if decoded {
-                let m = std::fs::metadata(&f).unwrap();
                 let by = Proc { exe: b"/usr/bin/base64".to_vec(), ..auditd_modular::procs::nobody(1) };
-                made.lock().unwrap().writes(((libc::major(m.dev()) << 20) | libc::minor(m.dev()), m.ino()), &by, Whose::Packaged);
+                made.lock().unwrap().writes(kernel_id(&f).unwrap(), &by, Whose::Packaged, auditd_modular::starts::now());
             }
             let mut c = std::process::Command::new(&f).arg("5").spawn().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -237,6 +278,20 @@ mod tests {
             assert!(go("photo.jpg", false).unwrap().contains("signs=false_type,renamed_copy kind"));
         }
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_path_that_was_too_long_to_be_told() {
+        use auditd_modular::cmdline::Line;
+        let mut w = Programs::new(vec![], Default::default());
+        let mut go = |exe: &str| {
+            let p = Proc { exe: exe.into(), file: Some((1, 1)), at: At::Elsewhere, line: Some(Line::told(b"x\0", false)), ..auditd_modular::procs::nobody(5_000_040) };
+            w.start(&Start { p, before: None })
+        };
+        // it is gone, and only the name of its file is known
+        let r = go(".../sort").unwrap_or_default();
+        assert!(r.starts_with("PROGRAM signs=installed_name kind=file file=\".../sort\" "), "{}", r);
+        assert!(go("sort").is_none() && go(".../x").is_none());
     }
 
     #[test]

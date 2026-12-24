@@ -11,14 +11,16 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use auditd_modular::audit_text;
+use auditd_modular::process::read_text;
 
 /// Files that programs append to. Those of less, fish, node and redis-cli are written anew in another order each time.
 const FILES: &[&str] = &[".bash_history", ".zsh_history", ".python_history", ".mysql_history", ".psql_history"];
 const EVERY: Duration = Duration::from_secs(2);
 const MAX_SIZE: u64 = 8 << 20;
+/// The hashes of so many lines are kept for the files of one user: an own file with millions of empty lines must not fill the memory
+const MAX_LINES: usize = 500_000;
 /// A file cut from the top that keeps this many lines was shortened by its shell
 const TRIMMED: usize = 500;
 
@@ -26,7 +28,7 @@ const TRIMMED: usize = 500;
 pub(crate) enum State {
     Missing,
     Link(Vec<u8>),
-    /// not a file, or too large to compare
+    /// not a file, or too large to compare, or with too many lines
     Other,
     Lines(Vec<u64>),
 }
@@ -45,18 +47,43 @@ fn lines(data: &[u8]) -> Vec<u64> {
 /// What tells that a file has changed
 type Sign = Option<(u64, u64, u64, i64, i64, i64, i64)>;
 
-fn sign(p: &Path) -> Sign {
-    let m = std::fs::symlink_metadata(p).ok()?;
+fn sign(m: &std::fs::Metadata) -> Sign {
     Some((m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
 }
 
-pub(crate) fn state(p: &Path) -> State {
+/// `room`: so many lines may be kept.
+fn state(p: &Path, room: usize) -> State {
     match std::fs::symlink_metadata(p) {
         Err(_) => State::Missing,
         Ok(m) if m.file_type().is_symlink() => State::Link(std::fs::read_link(p).map(|l| l.as_os_str().as_encoded_bytes().to_vec()).unwrap_or_default()),
         Ok(m) if !m.is_file() || m.len() > MAX_SIZE => State::Other,
-        Ok(_) => std::fs::read(p).map_or(State::Other, |d| State::Lines(lines(&d))),
+        Ok(_) => match std::fs::read(p) {
+            Ok(d) if d.iter().filter(|c| **c == b'\n').count() <= room => State::Lines(lines(&d)),
+            _ => State::Other,
+        },
     }
+}
+
+/// `new` begins with the end of `old`, which lost some of its first lines: the longest such piece is found with one pass over each (the failure
+/// function of Knuth, Morris and Pratt), whatever is in the files.
+fn cut_from_top(old: &[u64], new: &[u64]) -> bool {
+    let mut back = vec![0u32; new.len()];
+    // the length of the longest piece at the start of `new` that ends here
+    let next = |back: &[u32], mut n: usize, h: u64| loop {
+        if n < new.len() && new[n] == h {
+            return n + 1;
+        }
+        if n == 0 {
+            return 0;
+        }
+        n = back[n - 1] as usize;
+    };
+    let mut n = 0;
+    for i in 1..new.len() {
+        n = next(&back, n, new[i]);
+        back[i] = n as u32;
+    }
+    old.iter().skip(1).fold(0, |n, h| next(&back, n, *h)) > 0
 }
 
 /// "action=... removed=.. left=.. added=..": what the change from `old` to `new` took away; None for the work of a shell.
@@ -77,7 +104,7 @@ pub(crate) fn lost(old: &State, new: &State) -> Option<String> {
         return Some(format!("action=emptied removed={} left=0", o.len()));
     }
     // cut from the top, and perhaps appended to
-    if n.len() >= TRIMMED && (1..o.len()).any(|k| o.len() - k <= n.len() && n.starts_with(&o[k..])) {
+    if n.len() >= TRIMMED && cut_from_top(o, n) {
         return None;
     }
     let mut count: HashMap<u64, i64> = HashMap::new();
@@ -110,55 +137,99 @@ struct Watched {
     moving: bool,
 }
 
-pub(crate) fn watch(tx: Sender<String>) {
-    let mut seen: HashMap<(String, String), Watched> = HashMap::new();
-    let mut users = Vec::new();
-    let mut read: Option<Instant> = None;
-    loop {
-        let first = read.is_none();
-        if read.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
-            read = Some(Instant::now());
-            users = homes(&std::fs::read_to_string("/etc/passwd").unwrap_or_default());
-        }
-        for (user, home) in &users {
-            // a home that is not there (not mounted) says nothing about its files
-            if !Path::new(home).is_dir() {
+/// One user's files.
+struct Home {
+    user: String,
+    dir: String,
+    /// that of the directory at the last look; None: a file may have been made in it since, and its times would not tell
+    sign: Sign,
+    files: Vec<(String, Option<Watched>)>,
+}
+
+/// An entry that is made or renamed changes the times of its directory; of two changes in one moment only the first may show
+/// (inode(7) https://man7.org/linux/man-pages/man7/inode.7.html, the kernel's clock for this has ticks of some milliseconds).
+const SETTLED: Duration = Duration::from_secs(1);
+
+impl Home {
+    fn new(user: String, dir: String) -> Home {
+        let files = FILES.iter().map(|f| (format!("{}/{}", dir, f), None)).collect();
+        Home { user, dir, sign: None, files }
+    }
+
+    /// The records of what was lost since the last look. `start`: the watcher has just started.
+    fn look(&mut self, start: bool) -> Vec<String> {
+        // a home that is not there (not mounted) says nothing about its files
+        let Some(m) = std::fs::metadata(&self.dir).ok().filter(|m| m.is_dir()) else {
+            self.sign = None;
+            return Vec::new();
+        };
+        // what was not there is not there now
+        let same = self.sign.is_some() && self.sign == sign(&m);
+        let changed = m.modified().ok().max(SystemTime::UNIX_EPOCH.checked_add(Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32)));
+        let settled = changed.and_then(|t| SystemTime::now().duration_since(t).ok()).map_or(false, |d| d > SETTLED);
+        self.sign = if settled { sign(&m) } else { None };
+        let mut out = Vec::new();
+        for i in 0..self.files.len() {
+            if same && self.files[i].1.as_ref().map_or(false, |w| w.sign.is_none() && !w.moving) {
                 continue;
             }
-            for f in FILES {
-                let file = format!("{}/{}", home, f);
-                let p = Path::new(&file);
-                let now = sign(p);
-                let tell = |what: String| tx.send(format!("HISTORY_FILE {} user={} file={}", what, audit_text(user.as_bytes()), audit_text(file.as_bytes()))).is_ok();
-                let Some(w) = seen.get_mut(&(user.clone(), file.clone())) else {
-                    let state = state(p);
-                    // linked away before the watcher started: told at each start
-                    if let (true, State::Link(_)) = (first, &state) {
-                        lost(&State::Missing, &state).map(&tell);
-                    }
-                    seen.insert((user.clone(), file.clone()), Watched { sign: now, state, moving: false });
-                    continue;
-                };
-                if now != w.sign {
-                    w.sign = now;
-                    // gone or a link is told at once; a file may still be being written
-                    w.moving = now.is_some();
-                    if now.is_some() && !matches!(state(p), State::Link(_)) {
-                        continue;
-                    }
-                } else if !w.moving {
-                    continue;
+            let room = MAX_LINES - self.files.iter().enumerate().filter(|f| f.0 != i).filter_map(|f| f.1 .1.as_ref()).map(|w| w.state.lines()).sum::<usize>().min(MAX_LINES);
+            let (file, w) = &mut self.files[i];
+            let what = Self::file(Path::new(&file), w, room, start);
+            out.extend(what.map(|what| format!("HISTORY_FILE {} user={} file={}", what, audit_text(self.user.as_bytes()), audit_text(file.as_bytes()))));
+        }
+        out
+    }
+
+    fn file(p: &Path, w: &mut Option<Watched>, room: usize, start: bool) -> Option<String> {
+        let m = std::fs::symlink_metadata(p).ok();
+        let now = m.as_ref().and_then(sign);
+        let Some(w) = w else {
+            let state = state(p, room);
+            // linked away before the watcher started: told at each start
+            let told = if start && matches!(state, State::Link(_)) { lost(&State::Missing, &state) } else { None };
+            *w = Some(Watched { sign: now, state, moving: false });
+            return told;
+        };
+        if now != w.sign {
+            w.sign = now;
+            // gone or a link is told at once; a file may still be being written
+            w.moving = now.is_some();
+            if m.map_or(false, |m| !m.file_type().is_symlink()) {
+                return None;
+            }
+        } else if !w.moving {
+            return None;
+        }
+        w.moving = false;
+        let old = std::mem::replace(&mut w.state, state(p, room));
+        lost(&old, &w.state)
+    }
+}
+
+impl State {
+    fn lines(&self) -> usize {
+        match self { State::Lines(l) => l.len(), _ => 0 }
+    }
+}
+
+pub(crate) fn watch(tell: impl Fn(&str)) {
+    let mut all: Vec<Home> = Vec::new();
+    let mut read: Option<Instant> = None;
+    loop {
+        let start = read.is_none();
+        if read.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+            read = Some(Instant::now());
+            // what a file held is still known when the list of the users cannot be read for once
+            if let Ok(passwd) = read_text("/etc/passwd") {
+                let mut old = std::mem::take(&mut all);
+                for (user, dir) in homes(&passwd) {
+                    let known = old.iter().position(|h| h.user == user && h.dir == dir).map(|i| old.swap_remove(i));
+                    all.push(known.unwrap_or_else(|| Home::new(user, dir)));
                 }
-                w.moving = false;
-                let new = state(p);
-                if let Some(what) = lost(&w.state, &new) {
-                    if !tell(what) {
-                        return;
-                    }
-                }
-                w.state = new;
             }
         }
+        all.iter_mut().flat_map(|h| h.look(start)).for_each(|r| tell(&r));
         std::thread::sleep(EVERY);
     }
 }
@@ -195,6 +266,62 @@ mod tests {
         assert_eq!(lost(&l("a\n"), &State::Missing).unwrap(), "action=file_deleted removed=1");
         assert_eq!(lost(&l("a\n"), &State::Link(b"/dev/null".to_vec())).unwrap(), "action=linked target=\"/dev/null\" removed=1");
         assert_eq!(lost(&State::Missing, &l("a\n")), None);
+    }
+
+    /// The same answer as trying every piece, and in no time for a file that would take that for minutes.
+    #[test]
+    fn cut_at_the_top() {
+        let slow = |o: &[u64], n: &[u64]| (1..o.len()).any(|k| o.len() - k <= n.len() && n.starts_with(&o[k..]));
+        // all texts of up to 5 lines of two kinds
+        let all: Vec<Vec<u64>> = (0..=5u32).flat_map(|len| (0..1u32 << len).map(move |x| (0..len).map(|i| (x >> i & 1) as u64).collect())).collect();
+        for o in &all {
+            for n in &all {
+                assert_eq!(cut_from_top(o, n), slow(o, n), "{:?} {:?}", o, n);
+            }
+        }
+        let (mut o, n) = (vec![1u64; 400_000], vec![1u64; 400_000]);
+        *o.last_mut().unwrap() = 2;
+        let t = Instant::now();
+        assert!(lost(&State::Lines(o), &State::Lines(n)).unwrap().starts_with("action=lines_removed removed=1 ") && t.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_home() {
+        let dir = std::env::temp_dir().join(format!("amod-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (f, g) = (dir.join(".bash_history"), dir.join(".zsh_history"));
+        std::fs::write(&f, "a\nb\n").unwrap();
+        let mut h = Home::new("al".into(), dir.to_str().unwrap().into());
+        assert!(h.look(true).is_empty() && h.sign.is_none()); // made just now: a file could follow in the same moment
+        // written: compared when it stands still
+        std::fs::write(&f, "a\n").unwrap();
+        assert!(h.look(false).is_empty());
+        let r = h.look(false);
+        assert!(r.len() == 1 && r[0].starts_with("HISTORY_FILE action=lines_removed removed=1 left=1 added=0 user=\"al\" file="), "{:?}", r);
+        // a file of its own that is new, after the directory was left alone for a while
+        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        assert!(h.look(false).is_empty() && h.sign.is_some());
+        std::os::unix::fs::symlink("/dev/null", &g).unwrap();
+        assert!(h.look(false)[0].starts_with("HISTORY_FILE action=linked target=\"/dev/null\" removed=0 "));
+        assert!(h.sign.is_none());
+        std::fs::remove_file(&f).unwrap();
+        assert!(h.look(false)[0].starts_with("HISTORY_FILE action=file_deleted removed=1 "));
+        // too many lines for one user: told once, like a file that is too large
+        std::fs::remove_file(&g).unwrap();
+        std::fs::write(&f, "a\n").unwrap();
+        (0..3).for_each(|_| assert!(h.look(false).is_empty()));
+        std::fs::write(&g, "\n".repeat(MAX_LINES)).unwrap();
+        assert_eq!((h.look(false), h.look(false)), (vec![], vec![]));
+        assert_eq!(h.files[1].1.as_ref().unwrap().state, State::Other);
+        std::fs::write(&g, "\n".repeat(MAX_LINES - 1)).unwrap();
+        assert_eq!((h.look(false), h.look(false)), (vec![], vec![]));
+        assert_eq!(h.files[1].1.as_ref().unwrap().state.lines(), MAX_LINES - 1);
+        std::fs::write(&f, "a\nb\n").unwrap();
+        h.look(false);
+        assert!(h.look(false)[0].starts_with("HISTORY_FILE action=replaced removed=1 "));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(h.look(false).is_empty()); // not mounted
     }
 
     #[test]

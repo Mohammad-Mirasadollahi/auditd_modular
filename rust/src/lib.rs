@@ -18,13 +18,17 @@ pub use signals::{install_reload_signal, install_signals, reload_pending, stop_s
 pub use sha256::{sha256_hex, sha256_reader};
 pub use time::{now_s, sleep_s, strftime};
 
+pub mod cmdline;
 pub mod config;
 pub mod identity;
 pub mod package;
 pub mod process;
 pub mod procs;
 pub mod program;
+pub mod ring;
 pub mod sockowner;
+pub mod starts;
+pub mod told;
 pub mod tracefs;
 pub mod whose;
 
@@ -36,6 +40,18 @@ pub const VERSION_MARK: &str = concat!("auditd-modular-version=", env!("CARGO_PK
 /// The version of this build ("1.4.1").
 pub fn version() -> &'static str {
     VERSION_MARK.split(['=', ';']).nth(1).unwrap_or("")
+}
+
+/// For a watcher that now and then reads a file of many megabytes. Whenever such a buffer is freed, glibc raises the size from which it asks
+/// the kernel for a mapping of its own (up to 32 MB), and later buffers below it stay with the process after they were freed: 45 MB in the lab,
+/// against 0.1 MB with fixed sizes (mallopt(3) https://man7.org/linux/man-pages/man3/mallopt.3.html, "dynamic mmap threshold"). Call it before
+/// the first thread.
+pub fn small_heap() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 256 << 10);
+    }
 }
 
 /// `--version` or `-V` anywhere in the arguments: print "NAME VERSION" and exit, before the program opens or

@@ -7,7 +7,9 @@
 //! Limits (this project's choice): machine code has 5.5 to 6.6 bits of information a byte, compressed or encrypted data nearly 8.
 
 use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::FileExt;
+use std::sync::OnceLock;
 use memchr::memmem;
 use super::names::{turns, unseen};
 
@@ -175,8 +177,17 @@ fn judge(b: &[u8], size: u64) -> Content {
     Content { kind: "elf", signs }
 }
 
-/// The facts, and a hash of what was read (with the size) to know the same content again.
-pub(crate) fn look(f: &File, size: u64) -> (Content, String) {
+/// What content is known by: its size and two hashes with keys that this process chose at random, so nobody can make another file for it.
+pub(crate) type Print = (u64, u64, u64);
+
+fn print(b: &[u8], size: u64) -> Print {
+    static KEYS: OnceLock<[RandomState; 2]> = OnceLock::new();
+    let k = KEYS.get_or_init(Default::default);
+    (size, k[0].hash_one(b), k[1].hash_one(b))
+}
+
+/// The facts, and what the same content is known by.
+pub(crate) fn look(f: &File, size: u64) -> (Content, Print) {
     let mut b = vec![0u8; (size as usize).min(MAX)];
     let mut n = 0;
     while n < b.len() {
@@ -185,7 +196,7 @@ pub(crate) fn look(f: &File, size: u64) -> (Content, String) {
             Ok(k) => n += k,
         }
     }
-    (judge(&b[..n], size), format!("{}:{}", size, auditd_modular::sha256_hex(&b[..n])))
+    (judge(&b[..n], size), print(&b[..n], size))
 }
 
 #[cfg(test)]

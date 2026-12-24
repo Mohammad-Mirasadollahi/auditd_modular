@@ -9,27 +9,38 @@
 //! https://attack.mitre.org/techniques/T1027/009/, T1027.014 https://attack.mitre.org/techniques/T1027/014/, T1105 https://attack.mitre.org/techniques/T1105/.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 use auditd_modular::process::Proc;
 use auditd_modular::program::base;
+use auditd_modular::starts::now;
+use auditd_modular::told::number;
 use auditd_modular::whose::Whose;
 
-const KEEP: Duration = Duration::from_secs(3600);
+/// All times are those of the kernel's events, in nanoseconds: what is told late does not count as done late
+const KEEP: u64 = 3600 * 1_000_000_000;
 const MAX: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Maker {
     pub(crate) how: &'static str,
     pub(crate) pid: i32,
+    /// as much of it as a record shows
     pub(crate) exe: Vec<u8>,
+    /// the number of all of it
+    path: u64,
+}
+
+const SHOWN: usize = 1024;
+
+fn path(exe: &str) -> u64 {
+    number(exe.trim_end_matches(" (deleted)"))
 }
 
 #[derive(Default)]
 pub(crate) struct Made {
     /// process -> it read an executable file; it connected
-    read: HashMap<i32, Instant>,
-    connected: HashMap<i32, Instant>,
-    files: HashMap<(u32, u64), (Instant, Maker)>,
+    read: HashMap<i32, u64>,
+    connected: HashMap<i32, u64>,
+    files: HashMap<(u32, u64), (u64, Maker)>,
 }
 
 /// Programs that turn objects into a program: their package says what they are.
@@ -44,9 +55,10 @@ fn receiver(exe: &str) -> bool {
     matches!(base(exe), "sftp-server" | "scp" | "sshd" | "sshd-session" | "rsync")
 }
 
-fn prune<K: std::hash::Hash + Eq, V>(m: &mut HashMap<K, V>, at: impl Fn(&V) -> Instant) {
+fn prune<K: std::hash::Hash + Eq, V>(m: &mut HashMap<K, V>, at: impl Fn(&V) -> u64) {
     if m.len() >= MAX {
-        m.retain(|_, v| at(v).elapsed() < KEEP);
+        let old = now().saturating_sub(KEEP);
+        m.retain(|_, v| at(v) > old);
         if m.len() >= MAX {
             m.clear();
         }
@@ -54,27 +66,32 @@ fn prune<K: std::hash::Hash + Eq, V>(m: &mut HashMap<K, V>, at: impl Fn(&V) -> I
 }
 
 impl Made {
-    pub(crate) fn began(&mut self, pid: i32) {
-        self.read.remove(&pid);
-        self.connected.remove(&pid);
+    /// A new process has this number: what was done before, another one did.
+    pub(crate) fn began(&mut self, pid: i32, at: u64) {
+        self.runs(pid, at);
+        if self.connected.get(&pid).map_or(false, |t| *t < at) {
+            self.connected.remove(&pid);
+        }
     }
 
     /// It runs another program now; a connection stays open.
-    pub(crate) fn runs(&mut self, pid: i32) {
-        self.read.remove(&pid);
+    pub(crate) fn runs(&mut self, pid: i32, at: u64) {
+        if self.read.get(&pid).map_or(false, |t| *t < at) {
+            self.read.remove(&pid);
+        }
     }
 
-    pub(crate) fn reads(&mut self, pid: i32) {
+    pub(crate) fn reads(&mut self, pid: i32, at: u64) {
         prune(&mut self.read, |v| *v);
-        self.read.insert(pid, Instant::now());
+        self.read.insert(pid, at);
     }
 
-    pub(crate) fn connects(&mut self, pid: i32) {
+    pub(crate) fn connects(&mut self, pid: i32, at: u64) {
         prune(&mut self.connected, |v| *v);
-        self.connected.insert(pid, Instant::now());
+        self.connected.insert(pid, at);
     }
 
-    pub(crate) fn writes(&mut self, file: (u32, u64), p: &Proc, w: Whose) {
+    pub(crate) fn writes(&mut self, file: (u32, u64), p: &Proc, w: Whose, at: u64) {
         let exe = String::from_utf8_lossy(&p.exe);
         let how = if self.connected.contains_key(&p.pid) || receiver(&exe) && w == Whose::Packaged {
             "received"
@@ -88,18 +105,17 @@ impl Made {
             "dropped"
         };
         prune(&mut self.files, |v| v.0);
-        self.files.insert(file, (Instant::now(), Maker { how, pid: p.pid, exe: p.exe.clone() }));
+        self.files.insert(file, (at, Maker { how, pid: p.pid, exe: p.exe[..p.exe.len().min(SHOWN + 1)].to_vec(), path: path(&exe) }));
     }
 
-    /// Who made the program that runs from `path` now.
-    pub(crate) fn maker(&self, file: (u32, u64), path: &str) -> Option<Maker> {
+    /// Who made the program that runs `from` a path now.
+    pub(crate) fn maker(&self, file: (u32, u64), from: &str) -> Option<Maker> {
         let (t, m) = self.files.get(&file)?;
-        if t.elapsed() >= KEEP {
+        if t + KEEP < now() {
             return None;
         }
         // a program that puts another in its own place
-        let own = String::from_utf8_lossy(&m.exe).trim_end_matches(" (deleted)") == path;
-        Some(if own { Maker { how: "itself", ..m.clone() } } else { m.clone() })
+        Some(if m.path == path(from) { Maker { how: "itself", ..m.clone() } } else { m.clone() })
     }
 }
 
@@ -112,18 +128,24 @@ mod tests {
     fn how_a_program_was_made() {
         let p = |pid: i32, exe: &str| Proc { exe: exe.as_bytes().to_vec(), ..nobody(pid) };
         let mut m = Made::default();
-        let how = |m: &mut Made, p: &Proc, w| { m.writes((1, 7), p, w); m.maker((1, 7), "/tmp/new").unwrap().how };
+        let how = |m: &mut Made, p: &Proc, w| { m.writes((1, 7), p, w, now()); m.maker((1, 7), "/tmp/new").unwrap().how };
         assert_eq!(how(&mut m, &p(1, "/usr/bin/base64"), Whose::Packaged), "decoded");
-        m.reads(2);
+        m.reads(2, 20);
+        // the beginning of this very program is told after what it did
+        m.runs(2, 10);
         assert_eq!(how(&mut m, &p(2, "/usr/bin/cp"), Whose::Packaged), "copied");
-        m.began(2);
+        m.began(2, 30);
         assert_eq!(how(&mut m, &p(2, "/usr/bin/gzip"), Whose::Packaged), "decoded");
         assert_eq!(how(&mut m, &p(3, "/usr/bin/x86_64-linux-gnu-ld.bfd"), Whose::Packaged), "compiled");
         assert_eq!(how(&mut m, &p(3, "/tmp/ld"), Whose::Foreign), "dropped");
         assert_eq!(how(&mut m, &p(4, "/usr/lib/openssh/sftp-server"), Whose::Packaged), "received");
-        m.connects(5);
+        m.connects(5, 20);
+        m.began(5, 10);
         assert_eq!(how(&mut m, &p(5, "/usr/bin/curl"), Whose::Packaged), "received");
         assert_eq!(how(&mut m, &p(6, "/tmp/new (deleted)"), Whose::Foreign), "itself");
+        let long = format!("/tmp/{}x", "a/".repeat(2000));
+        m.writes((1, 9), &p(7, &long), Whose::Foreign, now());
+        assert_eq!((m.maker((1, 9), &long).unwrap().how, m.maker((1, 9), &long[..3000]).unwrap()), ("itself", Maker { how: "dropped", pid: 7, exe: long.as_bytes()[..SHOWN + 1].to_vec(), path: path(&long) }));
         assert_eq!(m.maker((1, 8), "/tmp/new"), None);
     }
 }

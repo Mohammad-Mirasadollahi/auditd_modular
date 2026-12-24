@@ -31,31 +31,37 @@ pub struct Ran {
 
 /// `argv` decoded, `cwd` the directory a relative script name starts from (if known).
 pub fn ran(exe: &str, argv: &[String], cwd: Option<&[u8]>, id: &str) -> Ran {
-    let name = program(exe, argv.first().map_or("", |s| s.as_str()));
-    let args = argv.get(1..).unwrap_or(&[]);
-    let (mut path, mut kind) = (exe.to_string(), "file");
-    let shell = SHELLS.contains(&name);
-    if shell || INTERPRETERS.contains(&name) {
-        match program_of(name, args) {
-            Program::File(f) => {
-                kind = "script";
-                path = match cwd {
-                    Some(d) if !f.starts_with('/') => String::from_utf8_lossy(&normalize_path(&[d, b"/", f.as_bytes()].concat())).into_owned(),
-                    _ => f.to_string(),
-                };
-            }
-            // `sh -c` and an interactive shell are everywhere: the shell itself counts
-            Program::Text if !shell => kind = "inline",
-            Program::Stdin if !shell => kind = "stdin",
-            _ => {}
-        }
-    }
+    let (path, kind) = runs(exe, argv.iter().map(|a| a.as_str()), cwd);
     let mut cmd = argv.join(" ");
     if cmd.len() > 512 {
         let cut = (0..=512).rev().find(|i| cmd.is_char_boundary(*i)).unwrap_or(0);
         cmd.truncate(cut);
     }
     Ran { exe: exe.to_string(), path, kind, cmd, id: id.to_string() }
+}
+
+/// What a program runs: `path` and `kind` of Ran. No more of the arguments are taken than are needed.
+pub fn runs<A: AsRef<[u8]>>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: Option<&[u8]>) -> (String, &'static str) {
+    let first = argv.next();
+    let first = first.as_ref().map_or("".into(), |a| String::from_utf8_lossy(a.as_ref()));
+    let name = program(exe, &first);
+    let shell = SHELLS.contains(&name);
+    if shell || INTERPRETERS.contains(&name) {
+        match program_in(name, argv) {
+            Program::File(f) => {
+                let path = match cwd {
+                    Some(d) if !f.as_ref().starts_with(b"/") => String::from_utf8_lossy(&normalize_path(&[d, b"/", f.as_ref()].concat())).into_owned(),
+                    _ => String::from_utf8_lossy(f.as_ref()).into_owned(),
+                };
+                return (path, "script");
+            }
+            // `sh -c` and an interactive shell are everywhere: the shell itself counts
+            Program::Text if !shell => return (exe.into(), "inline"),
+            Program::Stdin if !shell => return (exe.into(), "stdin"),
+            _ => {}
+        }
+    }
+    (exe.into(), "file")
 }
 
 /// The name of the program: that of the file the kernel ran; for a program with many names in one file (busybox), the
@@ -65,48 +71,62 @@ pub fn program<'a>(exe: &'a str, argv0: &'a str) -> &'a str {
     if matches!(e, "busybox" | "toybox" | "coreutils" | "lvm" | "kmod" | "xtables-nft-multi") && !argv0.is_empty() { stem(base(argv0).trim_start_matches('-')) } else { e }
 }
 
+/// What a program does depends on its arguments: a shell, an interpreter, or a program with many names that can be one.
+pub fn by_arguments(exe: &str) -> bool {
+    let e = stem(base(exe));
+    SHELLS.contains(&e) || INTERPRETERS.contains(&e) || matches!(e, "busybox" | "toybox")
+}
+
 /// How an interpreter got its program.
 #[derive(Debug, PartialEq)]
-pub enum Program<'a> {
+pub enum Program<A> {
     /// -c, -e, -m: in the arguments
     Text,
-    File(&'a str),
+    File(A),
     /// from standard input: a pipe or a terminal
     Stdin,
 }
 
-pub fn program_of<'a>(name: &str, args: &'a [String]) -> Program<'a> {
+pub fn program_of<'a>(name: &str, args: &'a [String]) -> Program<&'a str> {
+    program_in(name, args.iter().map(|a| a.as_str()))
+}
+
+/// `args`: those behind the name it was called by. They are taken one by one, up to the program.
+pub fn program_in<A: AsRef<[u8]>>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
     let shell = SHELLS.contains(&name);
-    let text = match name {
-        _ if shell => "c",
-        "python" => "cm",
-        "perl" | "ruby" | "lua" => "eE",
-        "php" => "r",
-        _ => "ep",
+    let text: &[u8] = match name {
+        _ if shell => b"c",
+        "python" => b"cm",
+        "perl" | "ruby" | "lua" => b"eE",
+        "php" => b"r",
+        _ => b"ep",
     };
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "-" {
+    while let Some(arg) = args.next() {
+        let a = arg.as_ref();
+        if a == b"-" {
             return Program::Stdin;
-        } else if a == "--" {
-            return args.get(i + 1).map_or(Program::Stdin, |f| Program::File(f));
-        } else if let Some(long) = a.strip_prefix("--") {
+        } else if a == b"--" {
+            return args.next().map_or(Program::Stdin, Program::File);
+        } else if let Some(long) = a.strip_prefix(b"--") {
             // the options of bash with a value
-            i += if shell && matches!(long, "rcfile" | "init-file") { 2 } else { 1 };
-        } else if a.len() > 1 && (a.starts_with('-') || (shell && a.starts_with('+'))) {
+            if shell && matches!(long, b"rcfile" | b"init-file") {
+                args.next();
+            }
+        } else if a.len() > 1 && (a[0] == b'-' || shell && a[0] == b'+') {
             let f = &a[1..];
-            if f.contains(|c| text.contains(c)) {
+            if f.iter().any(|c| text.contains(c)) {
                 return Program::Text;
             }
-            if shell && f.contains('s') {
+            if shell && f.contains(&b's') {
                 return Program::Stdin;
             }
-            i += if shell && (f.ends_with('o') || f.ends_with('O')) { 2 } else { 1 };
-        } else if a == "/dev/stdin" || a == "/proc/self/fd/0" || a == "/dev/fd/0" {
+            if shell && matches!(f.last(), Some(b'o' | b'O')) {
+                args.next();
+            }
+        } else if matches!(a, b"/dev/stdin" | b"/proc/self/fd/0" | b"/dev/fd/0") {
             return Program::Stdin;
         } else {
-            return Program::File(a);
+            return Program::File(arg);
         }
     }
     Program::Stdin
