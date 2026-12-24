@@ -1,7 +1,14 @@
 //! Command lines of live processes from /proc (proc(5)), and the age check that allows the read.
 
+use std::fs::File;
+use std::io::Read;
 use auditd_modular::{laurel_decode, laurel_encode};
 use serde_json::Value;
+
+/// Laurel cuts the command lines that it logs shorter than this. Without a limit one process could fill the memory: its arguments
+/// can be 6 MB (execve(2) https://man7.org/linux/man-pages/man2/execve.2.html), and it can say that they are a terabyte that it
+/// never touched (prctl(2) PR_SET_MM_MAP https://man7.org/linux/man-pages/man2/prctl.2.html).
+const MAX_LINE: u64 = 256 << 10;
 
 /// comm check: None = no check; Some(None) = a logged comm that is not a string (never matches).
 pub(crate) type CommCheck = Option<Option<String>>;
@@ -32,7 +39,8 @@ pub(crate) fn read_proc(pid: i64, comm: &CommCheck) -> Option<Vec<String>> {
             return None;
         }
     }
-    let mut raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+    let mut raw = Vec::new();
+    File::open(format!("/proc/{}/cmdline", pid)).ok()?.take(MAX_LINE).read_to_end(&mut raw).ok()?;
     if raw.is_empty() {
         return None; // kernel threads and zombies have an empty cmdline
     }
@@ -57,6 +65,21 @@ pub(crate) fn is_recent(t: f64, now: f64, max_age: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_command_line_is_cut() {
+        // 300 kB in three arguments, each shorter than the limit that the kernel has for one
+        let mut c = std::process::Command::new("sh").args(["-c", "read x"]).args(vec!["a".repeat(100_000); 3])
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let read = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            read_proc(c.id() as i64, &None).filter(|a| a[0] == "sh")
+        });
+        c.kill().unwrap();
+        c.wait().unwrap();
+        let a = read.unwrap();
+        assert_eq!((a.len(), a.iter().map(|x| x.len() + 1).sum::<usize>() as u64), (6, MAX_LINE + 1));
+    }
 
     #[test]
     fn recent_is_symmetric() {
