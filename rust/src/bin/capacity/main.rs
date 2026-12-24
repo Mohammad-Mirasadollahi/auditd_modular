@@ -75,8 +75,9 @@ fn main() {
         return;
     }
     let input = arg(&args, "--input").unwrap_or_else(|| "/var/log/laurel/audit.log".into());
-    if let Some(s) = arg(&args, "--top") {
-        let secs: u64 = s.parse().unwrap_or(0);
+    // without a number it is no reason to start as the service does, a second time beside it
+    if args.iter().any(|a| a == "--top") {
+        let secs: u64 = arg(&args, "--top").and_then(|s| s.parse().ok()).unwrap_or(0);
         if secs == 0 {
             eprintln!("--top needs a number of seconds, for example --top 60");
             std::process::exit(2);
