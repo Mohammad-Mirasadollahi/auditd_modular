@@ -8,7 +8,9 @@
 //! kernel/cgroup/cgroup.c, proc_cgroup_show(), and tested in the lab).
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::time::{Duration, Instant};
+use auditd_modular::identity::open;
 use auditd_modular::process::{lines, Again};
 use crate::output::enc_cap;
 
@@ -40,6 +42,14 @@ fn value(text: Option<Vec<u8>>) -> Option<Vec<u8>> {
         v.pop();
     }
     v.truncate(4096);
+    Some(v)
+}
+
+/// The start of a release_agent file. A container can have mounted something else over it, with a pipe, or a file without an end, of that name: only
+/// a regular file is opened, and no more read than a record shows.
+fn agent(path: &str) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    open(path)?.take(4096).read_to_end(&mut v).ok()?;
     Some(v)
 }
 
@@ -100,7 +110,7 @@ impl Helpers {
                     if done.contains(&name) {
                         continue;
                     }
-                    if let Some(v) = value(std::fs::read(format!("/proc/{}/root{}/release_agent", pid, path)).ok()) {
+                    if let Some(v) = value(agent(&format!("/proc/{}/root{}/release_agent", pid, path))) {
                         if let Some(l) = &mut left {
                             // "name=systemd" is mounted with "xattr,name=systemd"
                             l.retain(|h| !h.split(',').all(|c| ctl.split(',').any(|o| o == c)));
@@ -145,5 +155,19 @@ mod tests {
         assert!(h.look(&HashSet::new()).is_empty());
         assert_eq!(hierarchies("15:name=x:/\n4:cpu,cpuacct:/a:b\n0::/user.slice\n"), ["name=x".to_string(), "cpu,cpuacct".to_string()].into());
         assert!(hierarchies("0::/\n").is_empty());
+    }
+
+    #[test]
+    fn a_file_that_a_container_put_there() {
+        let d = std::env::temp_dir().join(format!("amod-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |n: &str| d.join(n).to_str().unwrap().to_string();
+        std::fs::write(at("a"), "/tmp/x\n").unwrap();
+        std::fs::File::create(at("long")).unwrap().set_len(1 << 40).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(std::ffi::CString::new(at("pipe")).unwrap().as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink("/dev/zero", at("zero")).unwrap();
+        let read = ["a", "long", "pipe", "zero", "none"].map(|n| agent(&at(n)).map(|v| v.len()));
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(read, [Some(7), Some(4096), None, None, None]);
     }
 }
