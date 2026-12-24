@@ -48,6 +48,9 @@ const YOUNG: f64 = 20.0;
 const MAPS: Duration = Duration::from_secs(300);
 /// So many files with code of one process are looked at: browsers have some hundred
 const MAX_FILES: usize = 1024;
+/// So many lines of /proc/locks are read. For each page of it the kernel goes through the locks from the first one again, and lets no other lock be
+/// made meanwhile (fs/locks.c, locks_start()): 20 000 locks, which any user can have, took half a second (lab)
+const MAX_LOCKS: usize = 4096;
 const SIGHUP: u64 = 1;
 const SIGTERM: u64 = 1 << 14;
 /// Installed programs that translate code while they run, and libraries that do it for others
@@ -169,23 +172,30 @@ fn group(pid: i32) -> String {
     s.lines().find_map(|l| l.strip_prefix("0::").or_else(|| l.split_once(":name=systemd:").map(|x| x.1))).unwrap_or("").to_string()
 }
 
-/// Locks on whole files for writing: process -> (device, inode).
-fn locks(t: impl Iterator<Item = impl AsRef<str>>) -> Vec<(i32, (u64, u64))> {
-    t.filter_map(|l| {
+/// The major number of a device, and an inode there
+type Place = (u32, u64);
+type Locks = HashMap<i32, HashSet<Place>>;
+
+/// Locks on whole files for writing: process -> files.
+fn locks(t: impl Iterator<Item = impl AsRef<str>>) -> Locks {
+    let mut out = Locks::new();
+    for l in t {
         let f: Vec<&str> = l.as_ref().split_ascii_whitespace().filter(|w| *w != "->").collect();
         if f.len() < 8 || !matches!(f[1], "FLOCK" | "POSIX") || f[3] != "WRITE" || f[6] != "0" || f[7] != "EOF" {
-            return None;
+            continue;
         }
         let mut n = f[5].split(':');
-        let (a, b, i) = (n.next()?, n.next()?, n.next()?);
-        Some((f[4].parse().ok()?, (libc::makedev(u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?), i.parse().ok()?)))
-    }).collect()
+        if let (Ok(pid), Some(Ok(major)), Some(Ok(ino))) = (f[4].parse(), n.next().map(|a| u32::from_str_radix(a, 16)), n.nth(1).map(|i| i.parse())) {
+            out.entry(pid).or_default().insert((major, ino));
+        }
+    }
+    out
 }
 
-/// The name of an open file of a process.
-fn open_file(pid: i32, id: (u64, u64)) -> Option<Vec<u8>> {
+/// The name of the first of these files that a process has open.
+fn open_file(pid: i32, files: &HashSet<Place>) -> Option<Vec<u8>> {
     std::fs::read_dir(format!("/proc/{}/fd", pid)).ok()?.flatten().take(4096)
-        .find(|e| std::fs::metadata(e.path()).map_or(false, |m| m.ino() == id.1 && m.is_file() && (m.dev() == id.0 || libc::major(m.dev()) == libc::major(id.0))))
+        .find(|e| std::fs::metadata(e.path()).map_or(false, |m| files.contains(&(libc::major(m.dev()), m.ino())) && m.is_file()))
         .and_then(|e| Some(std::fs::read_link(e.path()).ok()?.as_os_str().as_encoded_bytes().to_vec()))
 }
 
@@ -221,7 +231,9 @@ pub(crate) struct Processes {
     /// the last look at every process
     all: Option<Instant>,
     /// of this look, when they were needed
-    locks: Option<Vec<(i32, (u64, u64))>>,
+    locks: Option<Locks>,
+    /// of this look: the control group of a service -> when the first program of a package began that init has there
+    services: HashMap<String, Option<u64>>,
     own: Own,
     /// the processes whose threads `own` has
     own_pids: Vec<i32>,
@@ -233,7 +245,7 @@ pub(crate) struct Processes {
 
 impl Processes {
     pub(crate) fn new(ignore: Vec<String>, news: Changed, tells: bool, own: Own) -> Processes {
-        Processes { packages: Packages::new(), installed: Installed::new(), ignore, news, tells, started: HashMap::new(), all: None, locks: None, own, own_pids: Vec::new(), seen: HashMap::new(), kernel: HashMap::new(),
+        Processes { packages: Packages::new(), installed: Installed::new(), ignore, news, tells, started: HashMap::new(), all: None, locks: None, services: HashMap::new(), own, own_pids: Vec::new(), seen: HashMap::new(), kernel: HashMap::new(),
                     told: Told::default() }
     }
 
@@ -273,6 +285,7 @@ impl Processes {
             }
         }
         self.locks = None;
+        self.services.clear();
         self.started = HashMap::new();
         let mut own: Vec<i32> = self.seen.iter().filter(|s| s.1.own).map(|s| *s.0).chain([me]).collect();
         own.sort_unstable();
@@ -341,7 +354,7 @@ impl Processes {
         let old = since(start, up);
         let s = self.seen.get_mut(&pid)?;
         s.read = Instant::now();
-        let (w, was) = (s.whose, s.first.clone());
+        let (w, was, orphan) = (s.whose, s.first.clone(), s.told.contains("orphan"));
         if w == Whose::Known {
             return None;
         }
@@ -351,7 +364,7 @@ impl Processes {
         let mut more = String::new();
         signs.extend(self.name(&p, foreign));
         if foreign {
-            if self.orphan(pid, ppid, start, &p) {
+            if !orphan && self.orphan(pid, ppid, start, &p) {
                 signs.push("orphan");
             }
             let i = ignored(pid);
@@ -362,8 +375,8 @@ impl Processes {
                 signs.push("arguments_changed");
                 more += &format!(" was={}", text(&was.text()));
             }
-            let all = self.locks.get_or_insert_with(|| locks(lines("/proc/locks")));
-            if let Some(f) = all.iter().filter(|l| l.0 == pid).find_map(|l| open_file(pid, l.1)) {
+            let all = self.locks.get_or_insert_with(|| locks(lines("/proc/locks").take(MAX_LOCKS)));
+            if let Some(f) = all.get(&pid).and_then(|l| open_file(pid, l)) {
                 signs.push("single_instance");
                 more += &format!(" lock={}", text(&f));
             }
@@ -424,10 +437,13 @@ impl Processes {
         if !g.ends_with(".service") {
             return false;
         }
-        let all = std::fs::read_to_string(format!("/sys/fs/cgroup{}/cgroup.procs", g)).unwrap_or_default();
-        all.lines().filter_map(|l| l.parse::<i32>().ok()).filter(|q| *q != pid).any(|q| {
-            stat(q).map_or(false, |(pp, t, _)| pp == 1 && t < start) && read_process(q).map_or(false, |x| whose(&x, &mut self.packages, &[OWN], &[]) != Whose::Foreign)
-        })
+        let packages = &mut self.packages;
+        self.services.entry(g).or_insert_with_key(|g| {
+            let mut all: Vec<(u64, i32)> = lines(format!("/sys/fs/cgroup{}/cgroup.procs", g)).filter_map(|l| l.parse().ok())
+                .filter_map(|q| stat(q).filter(|s| s.0 == 1).map(|s| (s.1, q))).collect();
+            all.sort_unstable();
+            all.into_iter().find(|q| read_process(q.1).map_or(false, |x| whose(&x, packages, &[OWN], &[]) != Whose::Foreign)).map(|q| q.0)
+        }).map_or(false, |t| t < start)
     }
 }
 
@@ -446,10 +462,22 @@ mod tests {
     #[test]
     fn tables() {
         let t = "1: POSIX  ADVISORY  WRITE 703 00:1c:1069 0 EOF\n2: FLOCK  ADVISORY  WRITE 2565 fc:00:552662 0 EOF\n3: POSIX  ADVISORY  READ 9 fc:00:1 0 EOF\n4: POSIX  ADVISORY  WRITE 9 fc:00:1 1073741824 1073741825\n2: -> FLOCK  ADVISORY  WRITE 7 fc:00:552662 0 EOF\n5: FLOCK  ADVISORY  WRITE -1 fc:00:5 0 EOF\n";
-        assert_eq!(locks(t.lines()).iter().map(|l| (l.0, l.1.1)).collect::<Vec<_>>(), [(703, 1069), (2565, 552662), (7, 552662), (-1, 5)]);
+        assert_eq!(locks(t.lines()), [(703, 0, 1069), (2565, 0xfc, 552662), (7, 0xfc, 552662), (-1, 0xfc, 5)].map(|l| (l.0, HashSet::from([(l.1, l.2)]))).into());
         let m = "00400000-00401000 r-xp 00000000 fc:00 12  /tmp/a b\n7f00-7f01 rw-p 00000000 00:00 0 \n7f01-7f02 r-xp 00000000 fc:00 13                         /usr/lib/x.so\nff-ff r-xp 00000000 00:00 0                  [vdso]\n";
         assert_eq!(code(m.lines()), (false, vec!["/tmp/a b".to_string(), "/usr/lib/x.so".to_string()]));
         assert!(code("7f00-7f01 r-xp 00000000 00:00 0 \n".lines()).0 && code("7f00-7f01 rwxp 00000000 00:01 5   /memfd:x (deleted)\n".lines()).0);
+    }
+
+    #[test]
+    fn a_locked_file() {
+        let path = std::env::temp_dir().join(format!("amod-lock-{}", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX) }, 0);
+        let me = std::process::id() as i32;
+        let found = locks(lines("/proc/locks")).get(&me).and_then(|l| open_file(me, l));
+        drop(f);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found, Some(path.into_os_string().into_encoded_bytes()));
     }
 
     #[test]
