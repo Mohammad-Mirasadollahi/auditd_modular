@@ -2,21 +2,26 @@
 //!
 //! The kernel walks and prints its whole table for each look. So it is asked for only when the kernel's count of accepted connections
 //! (PassiveOpens, /proc/net/snmp) has changed, and a socket is known again by its cookie, a number the kernel never gives twice.
+//! The older form of the request (TCPDIAG_GETSOCK) gives IPv4 and IPv6 in one walk through the table.
 //! Sources: sock_diag(7) https://man7.org/linux/man-pages/man7/sock_diag.7.html, PassiveOpens
 //! https://docs.kernel.org/networking/snmp_counter.html, RFC 4022 (tcpPassiveOpens) https://www.rfc-editor.org/rfc/rfc4022.
 
 use std::time::Instant;
 use auditd_modular::{Netlink, nlmsg, stop_signal};
 use std::collections::{HashMap, HashSet};
-use crate::output::{emit, emit_as, enc, enc_cap};
-use auditd_modular::sockowner::{find_owners, Owner, BUDGET};
+use auditd_modular::process::Again;
+use auditd_modular::sockowner::{Owner, Owners, Wanted, BUDGET};
+use crate::output::{emit, enc, enc_cap, record_as};
 
 const NETLINK_SOCK_DIAG: i32 = 4;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
+const TCPDIAG_GETSOCK: u16 = 18;
 const NLM_F_DUMP: u16 = 0x300;
 const NLMSG_ERROR_T: u16 = 2;
 const CONN_TAG: &str = "auditd-modular-connwatch";
 const MAX_PER_TICK: usize = 200;
+/// Looks at a connection that the server has not taken from the kernel yet, before it is told without a process
+const EARLY: u8 = 3;
 /// TCP_ESTABLISHED = 1, TCP_LISTEN = 10 (linux/tcp.h); the request mask has bit n for state n.
 const STATES: u32 = (1 << 1) | (1 << 10);
 
@@ -64,7 +69,7 @@ fn parse_diag(buf: &[u8], out: &mut Vec<Sock>) -> Result<bool, i32> {
                 let e = if len >= 20 { i32::from_ne_bytes(buf[off + 16..off + 20].try_into().unwrap()) } else { -1 };
                 return Err(-e);
             }
-            SOCK_DIAG_BY_FAMILY if len >= 16 + 72 => {
+            SOCK_DIAG_BY_FAMILY | TCPDIAG_GETSOCK if len >= 16 + 72 => {
                 let m = &buf[off + 16..off + len];
                 let family = m[0];
                 out.push(Sock {
@@ -86,27 +91,52 @@ fn parse_diag(buf: &[u8], out: &mut Vec<Sock>) -> Result<bool, i32> {
     Ok(false)
 }
 
-/// All TCP sockets in LISTEN or ESTABLISHED, IPv4 and IPv6.
-fn diag_dump() -> std::io::Result<Vec<Sock>> {
-    let mut all = Vec::new();
-    for family in [libc::AF_INET as u8, libc::AF_INET6 as u8] {
-        let s = Netlink::open(NETLINK_SOCK_DIAG, libc::SOCK_RAW, 5)?;
-        // struct inet_diag_req_v2: family, protocol (TCP 6), ext, pad, states, then 48 bytes of socket id (0 = any)
-        let mut req = vec![family, 6, 0, 0];
-        req.extend_from_slice(&STATES.to_ne_bytes());
-        req.extend_from_slice(&[0u8; 48]);
-        s.send(&nlmsg(SOCK_DIAG_BY_FAMILY, 1 | NLM_F_DUMP, 1, &req))?;
-        let mut buf = vec![0u8; 262144];
+/// All TCP sockets in LISTEN or ESTABLISHED, IPv4 and IPv6: asks for them again and again.
+#[derive(Default)]
+struct Table {
+    socket: Option<Netlink>,
+    buf: Vec<u8>,
+    /// this kernel does not answer the older request
+    apart: bool,
+}
+
+impl Table {
+    fn read(&mut self) -> std::io::Result<Vec<Sock>> {
+        let mut all = Vec::new();
+        if !self.apart {
+            // struct inet_diag_req: family, two prefix lengths and ext, 48 bytes of socket id (0 = any), states, dbs
+            let req = [&[libc::AF_INET as u8, 0, 0, 0][..], &[0u8; 48], &STATES.to_ne_bytes(), &[0; 4]].concat();
+            match self.ask(TCPDIAG_GETSOCK, &req, &mut all) {
+                Ok(()) => return Ok(all),
+                Err(e) => {
+                    all.clear();
+                    self.apart = !matches!(e.raw_os_error(), Some(libc::ENOBUFS | libc::EAGAIN | libc::EINTR | libc::ENOMEM));
+                }
+            }
+        }
+        for family in [libc::AF_INET as u8, libc::AF_INET6 as u8] {
+            // struct inet_diag_req_v2: family, protocol (TCP 6), ext, pad, states, then 48 bytes of socket id
+            self.ask(SOCK_DIAG_BY_FAMILY, &[&[family, 6, 0, 0][..], &STATES.to_ne_bytes(), &[0; 48]].concat(), &mut all)?;
+        }
+        Ok(all)
+    }
+
+    fn ask(&mut self, kind: u16, req: &[u8], all: &mut Vec<Sock>) -> std::io::Result<()> {
+        let s = match self.socket.take() {
+            Some(s) => s,
+            None => Netlink::open(NETLINK_SOCK_DIAG, libc::SOCK_RAW, 5)?,
+        };
+        self.buf.resize(65536, 0);
+        s.send(&nlmsg(kind, 1 | NLM_F_DUMP, 1, req))?;
         loop {
-            let n = s.recv(&mut buf)?;
-            match parse_diag(&buf[..n], &mut all) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(e) => return Err(std::io::Error::from_raw_os_error(e)),
+            let n = s.recv(&mut self.buf)?;
+            if parse_diag(&self.buf[..n], all).map_err(std::io::Error::from_raw_os_error)? {
+                // after an error the socket is not used again: more of the answer may come
+                self.socket = Some(s);
+                return Ok(());
             }
         }
     }
-    Ok(all)
 }
 
 /// How many connections the kernel has accepted in this network namespace since boot.
@@ -145,11 +175,31 @@ fn owner_text(o: Option<&Owner>) -> String {
     }
 }
 
+/// Takes out of `new` what no process has accepted yet: these sockets have no inode. They are told when they have one, or without a process
+/// at the last of EARLY looks. `early`: how often each was seen so. The second value: those that are not there any more, because the client
+/// has closed its side before the server took them. They are told now; the server may still read what was sent.
+fn not_yet(new: &mut Vec<&Sock>, early: &mut HashMap<u64, (u8, Sock)>) -> (HashSet<u64>, Vec<Sock>) {
+    let mut was = std::mem::take(early);
+    new.retain(|s| {
+        let n = was.remove(&s.cookie).map_or(1, |w| w.0 + 1);
+        let wait = s.inode == 0 && n < EARLY;
+        if wait {
+            early.insert(s.cookie, (n, (*s).clone()));
+        }
+        !wait
+    });
+    (early.keys().copied().collect(), was.into_values().map(|w| w.1).collect())
+}
+
 pub(crate) fn conn_watch() {
+    let mut table = Table::default();
+    let mut owners = Owners::new(std::path::Path::new("/proc"));
+    let mut snmp = Again::new("/proc/net/snmp");
     let mut before: Option<HashSet<u64>> = None;
-    let mut count = None;
+    let mut count: Option<u64> = None;
     let mut unsure = HashSet::new();
-    // one look more after the last change: a connection is counted a moment before the table shows it as established
+    let mut early = HashMap::new();
+    // one look more when fewer were found than the kernel counted: it counts a connection a moment before the table shows it as established
     let mut again = true;
     let mut warned = false;
     let mut warned_owner = false;
@@ -158,28 +208,36 @@ pub(crate) fn conn_watch() {
     let mut dropped = 0usize;
     while stop_signal() == 0 {
         // read before the table: what comes in between is in the table now and counted at the next look
-        let n = std::fs::read_to_string("/proc/net/snmp").ok().and_then(|s| passive_opens(&s));
+        let n = snmp.read().and_then(|s| passive_opens(&String::from_utf8_lossy(&s)));
         let same = n.is_some() && n == count;
         if before.is_some() && dropped == 0 && same && !again {
             std::thread::sleep(std::time::Duration::from_secs(1));
             continue;
         }
-        match diag_dump() {
+        match table.read() {
             Ok(now) => {
+                let grown = n.zip(count).map(|(n, c)| n.saturating_sub(c));
                 count = n;
-                again = !same;
                 let known = before.take();
+                again = known.is_none();
+                let mut wait = HashSet::new();
                 if let Some(k) = &known {
-                    let new = accepted(k, &now);
+                    let mut new = accepted(k, &now);
+                    // those that waited were counted before
+                    again = grown.map_or(true, |g| (new.iter().filter(|s| !early.contains_key(&s.cookie)).count() as u64) < g);
+                    let closed;
+                    (wait, closed) = not_yet(&mut new, &mut early);
+                    new.extend(&closed);
+                    again |= !wait.is_empty();
                     // the processes of the connections to be written: one look at /proc for the whole batch
-                    let wanted: HashMap<u32, u32> = new.iter().take(MAX_PER_TICK).map(|s| (s.inode, s.uid)).collect();
-                    let (owners, denied) = if wanted.is_empty() { (HashMap::new(), 0) } else { find_owners(std::path::Path::new("/proc"), &wanted, BUDGET) };
+                    let wanted: Vec<Wanted> = new.iter().take(MAX_PER_TICK).filter(|s| s.inode != 0).map(|s| Wanted { inode: s.inode, uid: s.uid, port: s.lport }).collect();
+                    let (owners, denied) = if wanted.is_empty() { (HashMap::new(), 0) } else { owners.find(&wanted, &now.iter().map(|s| s.inode).collect(), BUDGET) };
                     if denied > 0 && !warned_owner {
                         emit("WARN inbound connections without their process: cannot list /proc/PID/fd (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH)");
                         warned_owner = true;
                     }
                     for s in new.iter().take(MAX_PER_TICK) {
-                        emit_as(CONN_TAG, &format!("ACCEPT proto=tcp laddr={} lport={} raddr={} rport={} uid={} inode={}{}",
+                        record_as(CONN_TAG, &format!("ACCEPT proto=tcp laddr={} lport={} raddr={} rport={} uid={} inode={}{}",
                                                    addr_text(s.family, &s.laddr), s.lport, addr_text(s.family, &s.raddr), s.rport, s.uid, s.inode, owner_text(owners.get(&s.inode))));
                     }
                     dropped += new.len().saturating_sub(MAX_PER_TICK);
@@ -190,7 +248,9 @@ pub(crate) fn conn_watch() {
                     }
                 }
                 // the first look only records what is there: connections from before the start are not "new"
-                before = Some(remember(known.as_ref(), &mut unsure, &now));
+                let mut all = remember(known.as_ref(), &mut unsure, &now);
+                all.retain(|c| !wait.contains(c));
+                before = Some(all);
                 warned = false;
             }
             Err(e) => {
@@ -259,9 +319,35 @@ mod tests {
         let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
         assert!(now() > before);
         let port = l.local_addr().unwrap().port();
-        let all = diag_dump().unwrap();
-        let mine: Vec<_> = accepted(&HashSet::new(), &all).into_iter().filter(|s| s.lport == port).collect();
-        assert!(mine.len() == 1 && mine[0].cookie != 0);
+        let mut t = Table::default();
+        let of = |all: &[Sock]| { let mut v: Vec<_> = accepted(&HashSet::new(), all).into_iter().filter(|s| s.lport == port).cloned().collect(); v.sort(); v };
+        let all = of(&t.read().unwrap());
+        // nobody called accept(2) yet
+        assert!(all.len() == 1 && all[0].cookie != 0 && all[0].inode == 0);
+        let _s = l.accept().unwrap();
+        let l6 = std::net::TcpListener::bind("[::1]:0");
+        let all = t.read().unwrap();
+        assert!(of(&all)[0].inode != 0 && t.socket.is_some());
+        if let Ok(l6) = l6 {
+            let p = l6.local_addr().unwrap().port();
+            assert!(all.iter().any(|s| s.state == 10 && s.lport == p && s.family == libc::AF_INET6 as u8));
+        }
+        // the same from a kernel without the older request
+        let mut apart = Table { apart: true, ..Default::default() };
+        assert_eq!(of(&apart.read().unwrap()), of(&all));
+    }
+
+    #[test]
+    fn one_that_waits_for_the_server() {
+        let sock = |cookie: u64, inode: u32| Sock { state: 1, lport: 80, rport: 4000, family: 2, laddr: [0; 16], raddr: [0; 16], uid: 0, inode, cookie };
+        let (a, b, taken) = (sock(1, 0), sock(2, 7), sock(1, 9));
+        let mut early = HashMap::new();
+        let mut look = |v: Vec<&Sock>| { let mut v = v; let (w, closed) = not_yet(&mut v, &mut early); v.extend(&closed); (v.iter().map(|s| s.cookie).collect::<Vec<_>>(), w.len()) };
+        assert_eq!((look(vec![&a, &b]), look(vec![&taken])), ((vec![2], 1), (vec![1], 0)));
+        // it never takes it
+        assert_eq!((look(vec![&a]), look(vec![&a]), look(vec![&a])), ((vec![], 1), (vec![], 1), (vec![1], 0)));
+        // the client closes before the server takes it: told once
+        assert_eq!((look(vec![&a]), look(vec![]), look(vec![])), ((vec![], 1), (vec![1], 0), (vec![], 0)));
     }
 
     #[test]

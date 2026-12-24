@@ -4,21 +4,23 @@ use auditd_modular::{Netlink, nlmsg};
 use crate::{CN_IDX_PROC, CN_VAL_PROC, NETLINK_CONNECTOR, NLMSG_DONE, PROC_EVENT_EXEC, PROC_EVENT_EXIT, RCVBUF,
             SO_RCVBUFFORCE};
 
-/// Classic BPF (socket(7), SO_ATTACH_FILTER) that leaves the end of a thread that is not the main one in the kernel: main.rs does
-/// nothing with it, and a server with a thread for each request would wake the watcher each time. Offsets: nlmsghdr 16, cn_msg 20,
-/// then struct proc_event: what 0, and of an exit the thread 16 and its process 20. A load gives the bytes in network order, so the
-/// constant is turned instead.
+/// Classic BPF (socket(7), SO_ATTACH_FILTER) that leaves in the kernel the end of a process that no signal ended, and that of a thread which
+/// is not the main one: main.rs does nothing with them, and most programs that start on a host end so a moment later. Offsets: nlmsghdr 16,
+/// cn_msg 20, then struct proc_event: what 0, and of an exit the thread 16, its process 20 and the exit code 24 (its lowest seven bits are
+/// the signal, as in wait(2)). A load gives the bytes in network order, so the constants are turned instead.
 fn filter() -> Vec<libc::sock_filter> {
     let f = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
     vec![
         f(0x20, 0, 0, 36),                       // 0 ld what
-        f(0x15, 0, 4, PROC_EVENT_EXIT.to_be()),  // 1 another event -> 6
+        f(0x15, 0, 6, PROC_EVENT_EXIT.to_be()),  // 1 another event -> 8
         f(0x20, 0, 0, 52),                       // 2 ld the thread
         f(0x07, 0, 0, 0),                        // 3 tax
         f(0x20, 0, 0, 56),                       // 4 ld its process
-        f(0x1d, 0, 1, 0),                        // 5 the same -> 6, else 7
-        f(0x06, 0, 0, 0x40000),                  // 6 accept
-        f(0x06, 0, 0, 0),                        // 7 leave out
+        f(0x1d, 0, 3, 0),                        // 5 not the same -> 9
+        f(0x20, 0, 0, 60),                       // 6 ld the exit code
+        f(0x45, 0, 1, 0x7fu32.to_be()),          // 7 a signal -> 8, else 9
+        f(0x06, 0, 0, 0x40000),                  // 8 accept
+        f(0x06, 0, 0, 0),                        // 9 leave out
     ]
 }
 
@@ -87,23 +89,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_end_of_a_process() {
+    fn only_the_end_of_a_process_by_a_signal() {
         let mut s = [0i32; 2];
         assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_NONBLOCK, 0, s.as_mut_ptr()) }, 0);
         assert!(attach(s[1], &mut filter()));
-        let comes = |what: u32, pid: i32, tgid: i32| {
+        let comes = |what: u32, pid: i32, tgid: i32, code: u32| {
             let mut m = [0u8; 76];
             m[36..40].copy_from_slice(&what.to_ne_bytes());
             m[52..56].copy_from_slice(&pid.to_ne_bytes());
             m[56..60].copy_from_slice(&tgid.to_ne_bytes());
+            m[60..64].copy_from_slice(&code.to_ne_bytes());
             let mut b = [0u8; 80];
             unsafe {
                 libc::send(s[0], m.as_ptr() as *const _, m.len(), 0);
                 libc::recv(s[1], b.as_mut_ptr() as *mut _, b.len(), 0) == m.len() as isize
             }
         };
-        assert!(comes(PROC_EVENT_EXIT, 70000, 70000) && !comes(PROC_EVENT_EXIT, 70001, 70000));
-        assert!(comes(PROC_EVENT_EXEC, 70001, 70000) && comes(0, 1, 2)); // the answer to the subscription
+        assert!(comes(PROC_EVENT_EXIT, 70000, 70000, 9) && comes(PROC_EVENT_EXIT, 70000, 70000, 0x8b) && !comes(PROC_EVENT_EXIT, 70001, 70000, 9));
+        // exit(0), exit(1), exit(127)
+        assert!([0, 0x100, 0x7f00].iter().all(|c| !comes(PROC_EVENT_EXIT, 70000, 70000, *c)));
+        assert!(comes(PROC_EVENT_EXEC, 70001, 70000, 0) && comes(0, 1, 2, 0)); // the answer to the subscription
         for f in s {
             unsafe { libc::close(f) };
         }

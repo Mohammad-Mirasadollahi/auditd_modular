@@ -118,7 +118,8 @@ impl MemOpen {
 /// The watch descriptors of the files opened within `t`, each once.
 fn opened(fd: i32, t: Duration) -> Vec<i32> {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    if unsafe { libc::poll(&mut p, 1, t.as_millis() as i32) } <= 0 {
+    // rounded up: with the rest of a millisecond this would come back at once, again and again
+    if unsafe { libc::poll(&mut p, 1, t.as_micros().div_ceil(1000) as i32) } <= 0 {
         return Vec::new();
     }
     let mut buf = [0u8; 4096];

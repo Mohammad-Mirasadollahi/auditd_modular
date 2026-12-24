@@ -1,8 +1,9 @@
 //! Processor time taken for a long time by a program of nobody's package that talks to another host (DET-098): what a miner
 //! does, whatever it is called, whatever its pool's name and port are.
 //!
-//! Every ten seconds the processor time of each process is read (proc_pid_stat(5), utime and stime). One that used half a
-//! core or more in every look for five minutes is reported once, if
+//! Every ten seconds, when the whole host used half a core or more since the last look (/proc/uptime), and once a minute in any case, the
+//! processor time of each program that runs is read (proc_pid_stat(5), utime and stime). One that used half a core or more from look to look
+//! for five minutes is reported once, if
 //! - its program, script or inline code belongs to no installed package (or its file is deleted, or in memory), and
 //! - it holds a connection to another host that it opened itself (its own port is not one it listens on: a client of a server
 //!   of one's own does not count, its database does).
@@ -10,17 +11,21 @@
 //! end sooner, one installed as a package. A long computation that fetches its input is reported too. The limits are this
 //! project's choice.
 //! Sources: T1496.001 https://attack.mitre.org/techniques/T1496/001/ ("may consume enough resources to negatively impact and/or
-//! cause affected machines to become unresponsive"), proc_pid_stat(5) https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html.
+//! cause affected machines to become unresponsive"), proc_pid_stat(5) https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html,
+//! proc_uptime(5) https://man7.org/linux/man-pages/man5/proc_uptime.5.html ("the sum of how much time each core has spent idle"; time in which a
+//! core waits for a disk is not in it, inferred from fs/proc/uptime.c).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use auditd_modular::cmdline::Begin;
 use auditd_modular::package::Packages;
-use auditd_modular::process::small;
-use auditd_modular::program::ran;
+use auditd_modular::process::{small, Again};
 use crate::hostwatch::{exe_path, who};
 use crate::stdio::{connections, Conn};
 
 const EVERY: Duration = Duration::from_secs(10);
+/// The processes are read this often on a host that rests
+const NET: Duration = Duration::from_secs(60);
 pub(crate) const LONG: Duration = Duration::from_secs(300);
 /// Share of one core
 const SHARE: f64 = 0.5;
@@ -36,7 +41,11 @@ struct Use {
 pub(crate) struct Busy {
     long: Duration,
     every: Duration,
-    last: Option<Instant>,
+    /// the last look, and the time since boot and the idle time of all cores by then, in seconds
+    last: Option<(Instant, Option<(f64, f64)>)>,
+    /// when the processes were read
+    read: Option<Instant>,
+    uptime: Again,
     /// (pid, start time)
     procs: HashMap<(i32, u64), Use>,
     hz: f64,
@@ -47,6 +56,18 @@ fn times(pid: i32) -> Option<(u64, u64)> {
     let s = String::from_utf8_lossy(&small(&format!("/proc/{}/stat", pid))?).into_owned();
     let f: Vec<&str> = s[s.rfind(')')? + 1..].split_ascii_whitespace().collect();
     Some((f.get(19)?.parse().ok()?, f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
+}
+
+/// The time since boot and the idle time of all cores together, in seconds.
+fn idle(uptime: &str) -> Option<(f64, f64)> {
+    let mut n = uptime.split_ascii_whitespace().map(|n| n.parse().ok());
+    Some((n.next()??, n.next()??))
+}
+
+/// All cores together used less than the share that counts for one process. A number that cannot be (cores that came or went) says nothing.
+fn nobody(cores: f64, seconds: f64, idle: f64) -> bool {
+    let used = cores * seconds - idle;
+    (-0.1 * cores * seconds..0.9 * SHARE * seconds).contains(&used)
 }
 
 fn loopback(peer: &str) -> bool {
@@ -68,34 +89,35 @@ pub(crate) fn packaged(pid: i32, exe: &str, packages: &mut Packages) -> bool {
         // replaced by an upgrade while it runs, or never an installed file
         return !exe.starts_with("/memfd:") && packages.has(exe) == Some(true);
     }
-    let cmd = std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
-    let argv: Vec<String> = cmd.strip_suffix(b"\0").unwrap_or(&cmd).split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
     let cwd = std::fs::read_link(format!("/proc/{}/cwd", pid)).ok().map(|c| c.as_os_str().as_encoded_bytes().to_vec());
-    packages.ran(&ran(exe, &argv, cwd.as_deref(), "")) != Some(false)
+    let line = Begin::read(pid).map(|b| b.line(exe.as_bytes(), cwd.as_deref())).unwrap_or_default();
+    packages.ran(&line.ran(exe, cwd.as_deref())) != Some(false)
 }
 
 impl Busy {
     pub(crate) fn new(long: Duration) -> Busy {
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        Busy { long, every: EVERY.min(long / 4), last: None, procs: HashMap::new(), hz: if hz > 0 { hz as f64 } else { 100.0 } }
+        Busy { long, every: EVERY.min(long / 4), last: None, read: None, uptime: Again::new("/proc/uptime"), procs: HashMap::new(), hz: if hz > 0 { hz as f64 } else { 100.0 } }
     }
 
-    pub(crate) fn look(&mut self, pids: &HashSet<i32>, packages: &mut Packages) -> Vec<String> {
+    /// `pids`: the processes that run a program.
+    pub(crate) fn look(&mut self, pids: impl Iterator<Item = i32>, packages: &mut Packages) -> Vec<String> {
         let now = Instant::now();
-        let Some(dt) = self.last.map(|l| now - l) else {
-            self.last = Some(now);
-            for (p, (s, t)) in pids.iter().filter_map(|p| Some((*p, times(*p)?))) {
-                self.procs.insert((p, s), Use { ticks: t, since: now, from: t, told: false });
-            }
-            return Vec::new();
-        };
-        if dt < self.every {
+        if self.last.map_or(false, |l| now - l.0 < self.every) {
             return Vec::new();
         }
-        self.last = Some(now);
+        let idle = self.uptime.read().and_then(|t| idle(&String::from_utf8_lossy(&t)));
+        let was = self.last.replace((now, idle)).and_then(|l| l.1);
+        let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as f64;
+        // a kernel that counts idle time by its clock ticks (nohz=off) takes a program that sleeps at each of them for idle time
+        if self.read.map_or(false, |r| now - r < NET) && was.zip(idle).map_or(false, |(a, b)| nobody(cores, b.0 - a.0, b.1 - a.1)) {
+            return Vec::new();
+        }
+        let dt = self.read.replace(now).map_or(Duration::ZERO, |r| now - r);
+        // of a process that was not read then this is the start
         let mut next = HashMap::with_capacity(self.procs.len());
         let mut out = Vec::new();
-        for (pid, (start, ticks)) in pids.iter().filter_map(|p| Some((*p, times(*p)?))) {
+        for (pid, (start, ticks)) in pids.filter_map(|p| Some((p, times(p)?))) {
             let mut u = self.procs.remove(&(pid, start)).unwrap_or(Use { ticks, since: now, from: ticks, told: false });
             if (ticks.saturating_sub(u.ticks)) as f64 / self.hz < SHARE * dt.as_secs_f64() {
                 (u.since, u.from) = (now, ticks);
@@ -133,7 +155,7 @@ pub(crate) fn scan_once(seconds: u64) -> i32 {
     let mut p = Packages::new();
     let start = Instant::now();
     while start.elapsed() < b.long + b.every * 2 {
-        b.look(&crate::hostwatch::listed(), &mut p).iter().for_each(|t| println!("{}", t));
+        b.look(crate::hostwatch::listed().into_iter(), &mut p).iter().for_each(|t| println!("{}", t));
         std::thread::sleep(Duration::from_millis(200));
     }
     0
@@ -154,20 +176,41 @@ mod tests {
     }
 
     #[test]
+    fn a_host_at_rest() {
+        assert_eq!((idle("350735.47 234388.90\n"), idle("x")), (Some((350735.47, 234388.9)), None));
+        // two cores for ten seconds: 0.4 seconds used, 4, 5; more idle time than there was
+        assert_eq!([19.6, 16.0, 15.0, 20.01, 25.0].map(|i| nobody(2.0, 10.0, i)), [true, true, false, true, false]);
+    }
+
+    #[test]
     fn a_busy_process_is_followed() {
         let me = std::process::id() as i32;
         let mut b = Busy::new(Duration::from_millis(400));
-        let (pids, mut p) = (HashSet::from([me]), Packages::new());
+        let mut p = Packages::new();
         let start = Instant::now();
         let mut x = 0u64;
-        while start.elapsed() < Duration::from_millis(900) {
+        // other programs may leave less than half a core to this one for a while: then it begins again
+        while start.elapsed() < Duration::from_secs(20) && b.procs.values().next().map_or(true, |u| u.since.elapsed() < Duration::from_millis(400)) {
             for i in 0..100_000u64 {
                 x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
             }
-            b.look(&pids, &mut p);
+            b.look([me].into_iter(), &mut p);
         }
         let u = b.procs.values().next().unwrap();
         assert!(u.since.elapsed() >= Duration::from_millis(400), "{:?}", u.since.elapsed());
+        // the host rests: nobody is read until a minute has passed, and what did little in that time begins again
+        let quiet = std::env::temp_dir().join(format!("amod-uptime-{}", me));
+        std::fs::write(&quiet, "1000.00 1000000.00\n").unwrap();
+        let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as f64;
+        b.uptime = Again::new(Box::leak(quiet.to_str().unwrap().to_string().into_boxed_str()));
+        let mut rest = |seconds: u64| {
+            b.last = Some((Instant::now() - Duration::from_secs(1), Some((999.0, 1_000_000.0 - cores))));
+            b.read = Some(Instant::now() - Duration::from_secs(seconds));
+            assert!(b.look([me].into_iter(), &mut p).is_empty());
+            (b.read.unwrap().elapsed() < Duration::from_secs(1), b.procs.values().next().unwrap().since.elapsed() < Duration::from_millis(400))
+        };
+        assert_eq!((rest(59), rest(60)), ((false, false), (true, true)));
+        std::fs::remove_file(&quiet).unwrap();
         assert!(!packaged(me, &exe_path(me).unwrap(), &mut p)); // the test binary
         assert!(packaged(me, "/usr/bin/env", &mut p) && !packaged(me, "/memfd:x (deleted)", &mut p));
     }

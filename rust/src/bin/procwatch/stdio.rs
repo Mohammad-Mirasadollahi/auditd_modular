@@ -15,10 +15,13 @@
 //! https://gtfobins.github.io/.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
+use auditd_modular::cmdline::Begin;
 use auditd_modular::package::Packages;
-use auditd_modular::process::small;
-use auditd_modular::program::{program_of, Program};
+use auditd_modular::process::{lines, small};
+use auditd_modular::program::{program_in, Program};
 use crate::hostwatch::who;
 
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash", "busybox"];
@@ -31,6 +34,7 @@ const CARRIERS: &[&str] = &["nc", "ncat", "netcat", "socat", "telnet", "openssl"
 pub(crate) struct Proc {
     pub(crate) ppid: i32,
     pub(crate) start: u64,
+    pub(crate) threads: u32,
     pub(crate) fds: [String; 3],
 }
 
@@ -48,7 +52,7 @@ pub(crate) fn read_process(pid: i32) -> Option<Proc> {
     let f: Vec<&str> = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().collect();
     let fd = |n: usize| std::fs::read_link(format!("/proc/{}/fd/{}", pid, n)).ok()
         .and_then(|p| p.to_str().map(String::from)).unwrap_or_default();
-    Some(Proc { ppid: f.get(1)?.parse().ok()?, start: f.get(19)?.parse().ok()?, fds: [fd(0), fd(1), fd(2)] })
+    Some(Proc { ppid: f.get(1)?.parse().ok()?, start: f.get(19)?.parse().ok()?, threads: f.get(17)?.parse().ok()?, fds: [fd(0), fd(1), fd(2)] })
 }
 
 fn inode<'a>(link: &'a str, kind: &str) -> Option<&'a str> {
@@ -75,9 +79,9 @@ fn address(s: &str) -> Option<String> {
 }
 
 /// The connection with this inode in the text of /proc/PID/net/{tcp,tcp6,udp,udp6}.
-fn find_conn(table: &str, proto: &'static str, ino: &str) -> Option<Conn> {
-    table.lines().skip(1).find_map(|l| {
-        let f: Vec<&str> = l.split_ascii_whitespace().collect();
+fn find_conn(table: impl Iterator<Item = impl AsRef<str>>, proto: &'static str, ino: &str) -> Option<Conn> {
+    table.skip(1).find_map(|l| {
+        let f: Vec<&str> = l.as_ref().split_ascii_whitespace().collect();
         if f.get(9) != Some(&ino) {
             return None;
         }
@@ -102,7 +106,7 @@ fn connection(pid: i32, fd: usize, ino: &str) -> Option<Conn> {
         return None;
     }
     [("tcp", "tcp"), ("tcp6", "tcp"), ("udp", "udp"), ("udp6", "udp")].iter().find_map(|(f, proto)| {
-        find_conn(&std::fs::read_to_string(format!("/proc/{}/net/{}", pid, f)).ok()?, proto, ino)
+        find_conn(lines(format!("/proc/{}/net/{}", pid, f)), proto, ino)
     })
 }
 
@@ -118,7 +122,7 @@ pub(crate) fn connections(pid: i32) -> Vec<Conn> {
     }
     let mut out = Vec::new();
     for (f, proto) in [("tcp", "tcp"), ("tcp6", "tcp"), ("udp", "udp"), ("udp6", "udp")] {
-        for l in std::fs::read_to_string(format!("/proc/{}/net/{}", pid, f)).unwrap_or_default().lines().skip(1) {
+        for l in lines(format!("/proc/{}/net/{}", pid, f)).skip(1) {
             let c: Vec<&str> = l.split_ascii_whitespace().collect();
             if !c.get(9).map_or(false, |i| mine.contains(*i)) {
                 continue;
@@ -139,15 +143,41 @@ fn carried(pid: i32) -> Option<Conn> {
     connections(pid).into_iter().find(|c| !c.listening)
 }
 
+/// A process looked at without a result.
+#[derive(Clone)]
+struct Asked {
+    p: Proc,
+    /// looks until it is asked again: the kernel walks its whole connection table for each read of /proc/PID/net/tcp
+    left: u32,
+    /// the other end of what a shell reads from, and whether it reads commands there
+    end: Option<(End, bool)>,
+}
+
 #[derive(Default)]
 pub(crate) struct Shells {
     /// (pid, start time) already reported, or found to be in order for good
     seen: HashSet<(i32, u64)>,
-    /// (pid, start time) looked at without a result -> its descriptors and the looks until it is asked again: the kernel
-    /// walks its whole connection table for each read of /proc/PID/net/tcp
-    other: HashMap<(i32, u64), ([String; 3], u32)>,
-    /// pid of a program that is no shell -> its file, how often it was looked at
-    rest: HashMap<i32, (String, u32)>,
+    /// (pid, start time)
+    other: HashMap<(i32, u64), Asked>,
+    /// pid of a program that is no shell -> how often it was looked at
+    rest: HashMap<i32, u32>,
+    /// shells -> how long each has run, as the kernel counts it
+    ran: HashMap<i32, (File, [u8; 48])>,
+    /// whether the program of a process can be what gives a shell its commands (carries()), and since when this is kept
+    carriers: HashMap<i32, bool>,
+    kept: Option<Instant>,
+}
+
+/// What carries() said of a process counts so long: a package may be installed or removed
+const KEPT: Duration = Duration::from_secs(300);
+/// Shells whose /proc/PID/schedstat is kept open
+const MAX_OPEN: usize = 256;
+
+/// The kernel's account of a thread in /proc/PID/schedstat: the time it ran, the time it waited to run, and how often it ran
+/// (https://docs.kernel.org/scheduler/sched-stats.html, "/proc/<pid>/schedstat"). None: gone, or a kernel that keeps no account ("0 0 0").
+fn account(f: &File) -> Option<[u8; 48]> {
+    let mut b = [0u8; 48];
+    (f.read_at(&mut b, 0).ok()? > 0 && !b.starts_with(b"0 ")).then_some(b)
 }
 
 /// Looks (two seconds each) before a process without a result is asked again
@@ -181,6 +211,13 @@ fn end(stdin: &str) -> Option<End> {
 fn holders(ends: &[(i32, End)], pids: &[i32]) -> Vec<(usize, i32)> {
     let start = Instant::now();
     let mut out = Vec::new();
+    let (mut pipes, mut terminals): (HashMap<&str, Vec<usize>>, HashMap<u32, Vec<usize>>) = Default::default();
+    for (i, (_, e)) in ends.iter().enumerate() {
+        match e {
+            End::Pipe(t) => pipes.entry(t).or_default().push(i),
+            End::Pty(n) => terminals.entry(*n).or_default().push(i),
+        }
+    }
     for pid in pids {
         if start.elapsed() > BUDGET {
             break;
@@ -188,14 +225,12 @@ fn holders(ends: &[(i32, End)], pids: &[i32]) -> Vec<(usize, i32)> {
         for e in std::fs::read_dir(format!("/proc/{}/fd", pid)).into_iter().flatten().flatten().take(1024) {
             let Ok(l) = std::fs::read_link(e.path()) else { continue };
             let Some(l) = l.to_str() else { continue };
-            if l.starts_with("pipe:") || l.starts_with('/') {
-                out.extend(ends.iter().enumerate().filter(|(_, (p, x))| p != pid && *x == End::Pipe(l.into())).map(|(i, _)| (i, *pid)));
-            }
+            out.extend(pipes.get(l).into_iter().flatten().filter(|i| ends[**i].0 != *pid).map(|i| (*i, *pid)));
             if l == "/dev/ptmx" || l == "/dev/pts/ptmx" {
                 // proc_pid_fdinfo(5): the number of the terminal
                 let n = std::fs::read_to_string(format!("/proc/{}/fdinfo/{}", pid, e.file_name().to_string_lossy())).unwrap_or_default();
                 let n = n.lines().find_map(|l| l.strip_prefix("tty-index:")?.trim().parse::<u32>().ok());
-                out.extend(ends.iter().enumerate().filter(|(_, (_, x))| n.map_or(false, |n| *x == End::Pty(n))).map(|(i, _)| (i, *pid)));
+                out.extend(n.and_then(|n| terminals.get(&n)).into_iter().flatten().map(|i| (*i, *pid)));
             }
         }
     }
@@ -204,34 +239,58 @@ fn holders(ends: &[(i32, End)], pids: &[i32]) -> Vec<(usize, i32)> {
 
 /// A shell that reads commands: from a terminal, a pipe or a socket, not a script or the text of -c.
 fn reads_commands(pid: i32, name: &str) -> bool {
-    let cmd = std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
-    let argv: Vec<String> = cmd.strip_suffix(b"\0").unwrap_or(&cmd).split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-    program_of(name, argv.get(1..).unwrap_or(&[])) == Program::Stdin
+    Begin::read(pid).map_or(true, |b| program_in(name, b.args().skip(1)) == Program::Stdin)
 }
 
 impl Shells {
-    /// The records of shells on a connection that were not there at the last look.
-    pub(crate) fn look(&mut self, names: &HashMap<i32, String>, exes: &HashMap<i32, String>, packages: &mut Packages,
+    /// A shell that did not run since the last look has done nothing: its descriptors are the same. No other process can change them: a program
+    /// begins with a table of its own (execve(2) undoes CLONE_FILES).
+    fn rests(&mut self, pid: i32) -> bool {
+        let Some((f, was)) = self.ran.get_mut(&pid) else { return false };
+        match account(f) {
+            Some(now) => std::mem::replace(was, now) == now,
+            None => {
+                self.ran.remove(&pid);
+                false
+            }
+        }
+    }
+
+    /// The records of shells on a connection that were not there at the last look. `new`: the processes that run another program since then.
+    pub(crate) fn look(&mut self, names: &HashMap<i32, String>, exes: &HashMap<i32, String>, new: &HashSet<i32>, packages: &mut Packages,
                        read: fn(i32) -> Option<Proc>) -> Vec<String> {
         let is = |p: &i32, l: &[&str]| names.get(p).map_or(false, |n| l.contains(&n.as_str()));
         let empty = String::new();
         let exe = |p: &i32| exes.get(p).unwrap_or(&empty);
         let mut now = HashSet::new();
-        let mut other = HashMap::new();
+        let mut other: HashMap<(i32, u64), Asked> = HashMap::new();
         let mut out = Vec::new();
         // programs that are no shell: when they are new, then once in a while; an interpreter every six seconds from its second minute on
-        self.rest.retain(|p, r| exes.get(p) == Some(&r.0));
+        let keep = |p: &i32| exes.contains_key(p) && !new.contains(p);
+        self.rest.retain(|p, _| keep(p));
+        self.ran.retain(|p, _| keep(p));
+        self.carriers.retain(|p, _| keep(p));
+        // (what was found of a program says nothing of the next one in its process)
+        self.other.retain(|k, _| keep(&k.0));
+        if self.kept.map_or(true, |t| t.elapsed() >= KEPT) {
+            (self.kept, self.carriers) = (Some(Instant::now()), HashMap::new());
+        }
         let mut pids: Vec<i32> = Vec::new();
         let mut later: HashSet<i32> = HashSet::new();
+        let due: HashSet<i32> = self.other.iter().filter(|o| o.1.left == 0).map(|o| o.0.0).collect();
         for p in names.keys() {
             if is(p, SHELLS) {
-                pids.push(*p);
+                if self.rests(*p) && !due.contains(p) {
+                    later.insert(*p);
+                } else {
+                    pids.push(*p);
+                }
                 continue;
             }
             let (young, step) = if is(p, INTERPRETERS) { (30, OLD_STEP) } else { (YOUNG, ASK_AGAIN) };
-            let r = self.rest.entry(*p).or_insert_with(|| (exe(p).clone(), 0));
-            r.1 += 1;
-            if r.1 <= young || (r.1 + *p as u32) % step == 0 {
+            let r = self.rest.entry(*p).or_insert(0);
+            *r += 1;
+            if *r <= young || (*r + *p as u32) % step == 0 {
                 pids.push(*p);
             } else {
                 later.insert(*p);
@@ -239,7 +298,14 @@ impl Shells {
         }
         // what was told of one that is not looked at now stays told
         now.extend(self.seen.iter().filter(|k| later.contains(&k.0)));
-        other.extend(self.other.iter().filter(|o| later.contains(&o.0.0)).map(|(k, o)| (*k, (o.0.clone(), o.1.saturating_sub(1)))));
+        let mut asked = HashMap::new();
+        for (k, o) in std::mem::take(&mut self.other) {
+            if later.contains(&k.0) {
+                other.insert(k, Asked { left: o.left.saturating_sub(1), ..o });
+            } else {
+                asked.insert(k, o);
+            }
+        }
         pids.sort_unstable();
         // shells whose input has another end: (pid, end)
         let mut ends: Vec<(i32, End)> = Vec::new();
@@ -262,9 +328,16 @@ impl Shells {
             }
             let shell = is(&pid, SHELLS);
             let known = shell || is(&pid, INTERPRETERS);
-            let wait = self.other.get(&k).filter(|o| o.0 == p.fds && o.1 > 0).map(|o| o.1);
-            if let Some(w) = wait {
-                other.insert(k, (p.fds.clone(), w - 1));
+            if p.threads != 1 {
+                self.ran.remove(&pid); // the account is that of one thread
+            } else if shell && !self.ran.contains_key(&pid) && self.ran.len() < MAX_OPEN {
+                if let Some(f) = File::open(format!("/proc/{}/schedstat", pid)).ok().filter(|f| account(f).is_some()) {
+                    // its descriptors were read before this: the next look reads them once more
+                    self.ran.insert(pid, (f, [0; 48]));
+                }
+            }
+            if let Some(o) = asked.remove(&k).filter(|o| o.p.fds == p.fds && o.left > 0) {
+                other.insert(k, Asked { p, left: o.left - 1, end: o.end });
                 continue;
             }
             let direct = p.fds.iter().enumerate().filter_map(|(i, l)| Some((i, inode(l, "socket")?)))
@@ -283,7 +356,7 @@ impl Shells {
             let reads = shell && reads_commands(pid, &names[&pid]);
             if !shell || !(reads || tools) {
                 if known {
-                    other.insert(k, (p.fds.clone(), ASK_AGAIN));
+                    other.insert(k, Asked { p, left: ASK_AGAIN, end: None });
                 }
                 continue;
             }
@@ -301,26 +374,41 @@ impl Shells {
                     waiting.insert(pid, (p, k));
                 }
                 None => {
-                    other.insert(k, (p.fds.clone(), ASK_AGAIN));
+                    other.insert(k, Asked { p, left: ASK_AGAIN, end: None });
                 }
             }
         }
         if !ends.is_empty() {
-            let mut all: Vec<i32> = names.keys().copied().collect();
+            // the search goes through the descriptors of many processes: one for all shells that wait for the next one. What those read from is
+            // the same: they were read just now, or did not run since
+            for (k, o) in &other {
+                let Some((e, reads)) = o.end.clone() else { continue };
+                ends.push((k.0, e));
+                reading.insert(k.0, reads);
+                waiting.insert(k.0, (o.p.clone(), *k));
+            }
+            let mut all: Vec<i32> = names.keys().copied().filter(|p| *self.carriers.entry(*p).or_insert_with(|| carries(*p, names, exe(p), packages))).collect();
             all.sort_unstable_by(|a, b| b.cmp(a));
+            // one terminal or relay often holds the ends of many
+            let mut conns: HashMap<i32, Option<Conn>> = HashMap::new();
             for (i, holder) in holders(&ends, &all) {
                 let pid = ends[i].0;
-                if !waiting.contains_key(&pid) || !(is(&holder, CARRIERS) || (reading[&pid] && carries(holder, names, exe(&holder), packages))) {
+                if !waiting.contains_key(&pid) || !(is(&holder, CARRIERS) || reading[&pid]) {
                     continue;
                 }
-                if let Some(c) = carried(holder) {
+                if let Some(c) = conns.entry(holder).or_insert_with(|| carried(holder)).clone() {
                     let (p, k) = waiting.remove(&pid).unwrap();
+                    other.remove(&k);
+                    // its parent may have ended since
+                    let p = read(pid).filter(|n| n.start == p.start).unwrap_or(p);
                     let via = if matches!(ends[i].1, End::Pty(_)) { "pty" } else { "pipe" };
                     tell(&mut now, k, &p, format!("{} carrier={}", via, holder), c);
                 }
             }
-            for (_, (p, k)) in waiting {
-                other.insert(k, (p.fds, ASK_AGAIN));
+            for (pid, e) in ends {
+                if let Some((p, k)) = waiting.remove(&pid) {
+                    other.insert(k, Asked { p, left: ASK_AGAIN, end: Some((e, reading[&pid])) });
+                }
             }
         }
         self.seen = now;
@@ -376,11 +464,87 @@ mod tests {
         for name in ["sleep", "python3"] {
             let (names, exes) = ([(pid, name.to_string())].into(), [(pid, "/tmp/own".to_string())].into());
             let (mut s, mut p) = (Shells::default(), Packages::new());
-            let told: Vec<String> = (0..70).flat_map(|_| s.look(&names, &exes, &mut p, read_process)).collect();
+            let told: Vec<String> = (0..70).flat_map(|_| s.look(&names, &exes, &HashSet::new(), &mut p, read_process)).collect();
             assert!(told.len() == 1 && told[0].contains("via=socket fd=0"), "{:?}", told);
         }
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// A shell that ran a text of -c starts one that reads commands, in the same process; what it reads from is held by a program with a connection.
+    #[test]
+    fn what_was_found_of_the_program_before() {
+        use std::process::{Command, Stdio};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _s = l.accept().unwrap();
+        let mut c = Command::new("/bin/sh").args(["-c", "read x; exec /bin/sh"]).stdin(Stdio::piped()).spawn().unwrap();
+        let (pid, me) = (c.id() as i32, std::process::id() as i32);
+        let line = |t: &[u8]| while std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap() != t { std::thread::sleep(Duration::from_millis(1)) };
+        line(b"/bin/sh\0-c\0read x; exec /bin/sh\0");
+        let names: HashMap<i32, String> = [(pid, "sh"), (me, "implant"), (i32::MAX, "nc")].into_iter().map(|(p, n)| (p, n.to_string())).collect();
+        let own = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        let exes = names.keys().map(|p| (*p, if *p == me { own.clone() } else { "/bin/sh".to_string() })).collect();
+        let (mut s, mut packages) = (Shells::default(), Packages::new());
+        let mut told = |new: &[i32]| s.look(&names, &exes, &new.iter().copied().collect(), &mut packages, read_process).iter().any(|t| t.contains(&format!("pid={} ", pid)));
+        assert!(!told(&[pid]) && !told(&[]));
+        std::io::Write::write_all(c.stdin.as_mut().unwrap(), b"go\n").unwrap();
+        line(b"/bin/sh\0");
+        assert!(told(&[pid]) && !told(&[]));
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+
+    #[test]
+    fn a_shell_that_did_not_run_is_not_read_again() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static READ: AtomicU32 = AtomicU32::new(0);
+        const TOOL: i32 = i32::MAX;
+        fn counted(pid: i32) -> Option<Proc> {
+            READ.fetch_add((pid != TOOL) as u32, SeqCst);
+            read_process(pid)
+        }
+        let start = |c: &str| Command::new("/bin/sh").args(["-c", c]).stdin(Stdio::piped()).spawn().unwrap();
+        let wait = || std::thread::sleep(Duration::from_millis(100));
+        let (mut a, mut b) = (start("while read x; do :; done"), start("read x"));
+        let (pa, pb) = (a.id() as i32, b.id() as i32);
+        wait();
+        if File::open(format!("/proc/{}/schedstat", pa)).ok().and_then(|f| account(&f)).is_none() {
+            eprintln!("not tested: this kernel does not count how long a process ran");
+            return;
+        }
+        let mut p = Packages::new();
+        let mut look = |s: &mut Shells, pids: &[i32], new: &[i32]| {
+            // a tool that carries connections runs: so the shells' input is asked for (nobody holds the other end)
+            let names = pids.iter().map(|p| (*p, "sh".to_string())).chain([(TOOL, "nc".to_string())]).collect();
+            let exes = pids.iter().map(|p| (*p, "/bin/sh".to_string())).collect();
+            READ.store(0, SeqCst);
+            assert!(s.look(&names, &exes, &new.iter().copied().collect(), &mut p, counted).is_empty());
+            READ.load(SeqCst)
+        };
+        let mut s = Shells::default();
+        // when it is new, once more, then not until it runs
+        assert_eq!([(); 4].map(|_| look(&mut s, &[pa], &[])), [1, 1, 0, 0]);
+        a.stdin.as_mut().unwrap().write_all(b"x\n").unwrap();
+        wait();
+        assert_eq!([(); 2].map(|_| look(&mut s, &[pa], &[])), [1, 0]);
+        // another program in that process
+        assert_eq!([look(&mut s, &[pa], &[pa]), look(&mut s, &[pa], &[])], [1, 1]);
+        // one search for both, and both wait as long for the next
+        assert!(s.other[&(pa, read_process(pa).unwrap().start)].left < ASK_AGAIN);
+        look(&mut s, &[pa, pb], &[]);
+        assert!(s.other.len() == 2 && s.other.values().all(|o| o.left == ASK_AGAIN && matches!(o.end, Some((End::Pipe(_), false)))));
+        let n = (0..2 * ASK_AGAIN).position(|_| look(&mut s, &[pa, pb], &[]) == 2).unwrap() as u32;
+        assert!(n + 1 == ASK_AGAIN || n == ASK_AGAIN, "{}", n);
+        // one that ended
+        b.kill().unwrap();
+        b.wait().unwrap();
+        look(&mut s, &[pa, pb], &[]);
+        assert_eq!((s.other.len(), s.ran.len()), (1, 1));
+        a.kill().unwrap();
+        a.wait().unwrap();
     }
 
     #[test]
@@ -390,8 +554,8 @@ mod tests {
         assert_eq!(address("00000000000000000000000001000000:0016").as_deref(), Some("[::1]:22"));
         assert!(address("xx").is_none() && address("01:0016").is_none());
         let t = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 0200007F:0016 01 00000000:00000000 00:00000000 00000000     0        0 4242 1 0\n   1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4243 1 0\n";
-        assert_eq!(find_conn(t, "tcp", "4242").unwrap(), Conn { proto: "tcp", local: "127.0.0.1:8080".into(), peer: "127.0.0.2:22".into(), listening: false });
-        assert!(find_conn(t, "tcp", "4243").unwrap().listening && find_conn(t, "tcp", "1").is_none());
+        assert_eq!(find_conn(t.lines(), "tcp", "4242").unwrap(), Conn { proto: "tcp", local: "127.0.0.1:8080".into(), peer: "127.0.0.2:22".into(), listening: false });
+        assert!(find_conn(t.lines(), "tcp", "4243").unwrap().listening && find_conn(t.lines(), "tcp", "1").is_none());
         assert_eq!(inode("socket:[12]", "socket"), Some("12"));
         assert_eq!(inode("pipe:[12]", "socket"), None);
         assert!(inode_or_path("/dev/null").is_none() && inode_or_path("/etc/passwd").is_none());

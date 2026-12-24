@@ -1,4 +1,4 @@
-//! Records: untrusted text encoded as audit writes it, written to stdout and the audit log.
+//! Records: untrusted text encoded as audit writes it, written to stdout (the journal) and the audit log.
 
 use std::io::Write;
 use auditd_modular::{audit_text, audit_user};
@@ -27,13 +27,24 @@ pub(crate) fn emit(text: &str) {
 }
 
 pub(crate) fn emit_as(tag: &str, text: &str) {
-    let line = format!("{} {}", tag, text);
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}", line);
-    let _ = out.flush();
-    if let Err(e) = audit_user(&line) {
+    print(tag, text);
+    if let Err(e) = audit_user(&format!("{} {}", tag, text)) {
         eprintln!("{}: audit write failed: {}", TAG, e);
     }
+}
+
+/// To the audit trail, and to the journal only when audit did not take it: what comes with each connection of a server.
+pub(crate) fn record_as(tag: &str, text: &str) {
+    if let Err(e) = audit_user(&format!("{} {}", tag, text)) {
+        print(tag, text);
+        eprintln!("{}: audit write failed: {}", TAG, e);
+    }
+}
+
+fn print(tag: &str, text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{} {}", tag, text);
+    let _ = out.flush();
 }
 
 #[cfg(test)]

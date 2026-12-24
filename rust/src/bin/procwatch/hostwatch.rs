@@ -7,17 +7,21 @@
 //!   core_pattern, modprobe, hotplug, poweroff_cmd, uevent_helper, release_agent of cgroup v1 (helpers.rs). The value is
 //!   compared, so a write from a container, which audit's /proc rule does not match, is seen as well;
 //! - HIDDEN_PROCESS (DET-108, EventID 151): a process that answers a system call but is not listed in /proc (hidden.rs);
-//! - MEMORY_OPEN (DET-114, EventID 10): /proc/PID/mem of sshd, an agent or a password manager opened (memopen.rs).
+//! - MEMORY_OPEN (DET-114, EventID 10): /proc/PID/mem of sshd, an agent or a password manager opened (memopen.rs);
+//! - programs that were deleted or replaced while they run, or were never in a file system (DET-086, DET-087, EventID 25; exewatch.rs).
 //!
 //! One thread. A shell that lives less than two seconds, or a value changed and set back within two seconds, is missed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use auditd_modular::identity::{loader_name, Identity, LOADER};
 use auditd_modular::package::Packages;
+use auditd_modular::process::id_of;
 use auditd_modular::stop_signal;
 use crate::busy::{self, Busy};
+use crate::exewatch::{Deleted, File};
 use crate::helpers::Helpers;
 use crate::hidden::Hidden;
 use crate::memopen::MemOpen;
@@ -50,7 +54,16 @@ pub(crate) fn listed() -> HashSet<i32> {
 
 /// The link text of a process's program; None: a kernel thread or gone.
 pub(crate) fn exe_path(pid: i32) -> Option<String> {
-    std::fs::read_link(format!("/proc/{}/exe", pid)).ok().map(|p| p.to_string_lossy().into_owned())
+    std::fs::read_link(format!("/proc/{}/exe", pid)).ok().map(|p| short(p.as_os_str().as_encoded_bytes()))
+}
+
+/// Of a very long path the beginning and the end, for that of every process is kept: the file's name has 255 bytes at most. No package has a file
+/// with such a path, nor with what this makes of it.
+fn short(path: &[u8]) -> String {
+    if path.len() <= 1024 {
+        return String::from_utf8_lossy(path).into_owned();
+    }
+    String::from_utf8_lossy(&[&path[..700], b"...", &path[path.len() - 300..]].concat()).into_owned()
 }
 
 /// The file name of a program, without a version ("python3.14" -> "python").
@@ -73,7 +86,6 @@ struct Names {
 
 impl Names {
     fn of(&mut self, exes: &HashMap<i32, String>) -> HashMap<i32, String> {
-        use std::os::unix::fs::MetadataExt;
         if self.copies.len() >= 4096 {
             self.copies.clear();
         }
@@ -118,29 +130,60 @@ const REREAD: Duration = Duration::from_secs(30);
 struct Programs {
     exes: HashMap<i32, String>,
     names: HashMap<i32, String>,
+    /// file -> the processes that run it
+    files: HashMap<File, BTreeSet<i32>>,
+    memfds: HashSet<File>,
     /// threads of the kernel
     none: HashSet<i32>,
+    /// processes that run another program than at the last look, or are new
+    new: HashSet<i32>,
+    /// processes whose program this one may not see
+    denied: usize,
     read: Option<Instant>,
 }
 
 impl Programs {
     fn update(&mut self, pids: &HashSet<i32>, changed: Changed, of: &mut Names) {
-        if changed.all || self.read.map_or(true, |t| t.elapsed() >= REREAD) {
+        let all = changed.all || self.read.map_or(true, |t| t.elapsed() >= REREAD);
+        // the same program after a second look is not new, unless something was missed
+        let old = if all { std::mem::take(&mut self.exes) } else { HashMap::new() };
+        if all {
             *self = Programs { read: Some(Instant::now()), ..Default::default() };
         }
         let keep = |p: &i32| pids.contains(p) && !changed.pids.contains(p);
         self.exes.retain(|p, _| keep(p));
         self.names.retain(|p, _| keep(p));
         self.none.retain(keep);
+        self.files.retain(|_, all| {
+            all.retain(keep);
+            !all.is_empty()
+        });
+        self.memfds.retain(|f| self.files.contains_key(f));
+        self.new.clear();
         let mut new = HashMap::new();
         for p in pids {
             if self.exes.contains_key(p) || self.none.contains(p) {
                 continue;
             }
-            match exe_path(*p) {
-                Some(e) => { new.insert(*p, e); }
-                None => { self.none.insert(*p); }
+            let link = format!("/proc/{}/exe", p);
+            let exe = match std::fs::read_link(&link) {
+                Ok(e) => short(e.as_os_str().as_encoded_bytes()),
+                Err(e) => {
+                    self.denied += (e.kind() == std::io::ErrorKind::PermissionDenied) as usize;
+                    self.none.insert(*p);
+                    continue;
+                }
+            };
+            if let Some(f) = id_of(&link) {
+                self.files.entry(f).or_default().insert(*p);
+                if exe.starts_with("/memfd:") {
+                    self.memfds.insert(f);
+                }
             }
+            if changed.all || changed.pids.contains(p) || old.get(p) != Some(&exe) {
+                self.new.insert(*p);
+            }
+            new.insert(*p, exe);
         }
         self.names.extend(of.of(&new));
         self.exes.extend(new);
@@ -156,6 +199,8 @@ pub(crate) fn host_watch() {
     let mut programs = Programs::default();
     let mut packages = Packages::new();
     let mut busy = Busy::new(busy::LONG);
+    let mut deleted = Deleted::default();
+    let mut warned = false;
     let mut dropped = 0usize;
     let mut last_alert: Option<Instant> = None;
     let mut tick = 0u64;
@@ -166,10 +211,17 @@ pub(crate) fn host_watch() {
         let pids = listed();
         programs.update(&pids, changed, &mut names_of);
         let (names, exes) = (&programs.names, &programs.exes);
-        let mut out = shells.look(names, exes, &mut packages, stdio::read_process);
-        out.extend(busy.look(&pids, &mut packages));
-        out.extend(helpers.look(tick % 5 == 0, &pids));
+        let mut out = shells.look(names, exes, &programs.new, &mut packages, stdio::read_process);
+        out.extend(busy.look(exes.keys().copied(), &mut packages));
+        out.extend(helpers.look(&pids));
         out.extend(hidden.look(&pids));
+        if tick % 2 == 0 {
+            deleted.look(&programs.files, &programs.memfds);
+        }
+        if programs.denied > 0 && !warned {
+            emit(&format!("WARN exe watch cannot read the executable of {} processes (needs CAP_SYS_PTRACE)", programs.denied));
+            warned = true;
+        }
         mem.update(names);
         dropped += out.len().saturating_sub(MAX_PER_LOOK);
         out.iter().take(MAX_PER_LOOK).for_each(|t| report(t));
@@ -181,7 +233,7 @@ pub(crate) fn host_watch() {
         tick += 1;
         // the rest of the two seconds waits for opens of the watched memory files
         while start.elapsed() < EVERY && stop_signal() == 0 {
-            mem.wait((EVERY.saturating_sub(start.elapsed())).min(Duration::from_millis(200)));
+            mem.wait(EVERY.saturating_sub(start.elapsed()));
         }
     }
 }
@@ -191,25 +243,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_very_long_path() {
+        let e = short(format!("/tmp/{}{} (deleted)", "x/".repeat(1900), "n".repeat(255)).as_bytes());
+        assert!(e.len() == 1003 && e.starts_with("/tmp/x/") && e.ends_with("n (deleted)") && program(&e) == "n".repeat(255));
+        assert_eq!(short(b"/usr/bin/x"), "/usr/bin/x");
+    }
+
+    #[test]
     fn a_program_is_read_when_it_changes() {
         let me = std::process::id() as i32;
         let (mut p, mut n) = (Programs::default(), Names::default());
         let pids: HashSet<i32> = [me, 2].into_iter().collect();
         p.update(&pids, Changed::default(), &mut n);
         let exe = p.exes[&me].clone();
-        assert!(exe.starts_with('/') && p.names.contains_key(&me) && !p.exes.contains_key(&2));
+        assert!(exe.starts_with('/') && p.names.contains_key(&me) && !p.exes.contains_key(&2) && p.new.contains(&me));
+        assert_eq!((p.files.len(), p.files.values().next().unwrap().first(), p.memfds.len()), (1, Some(&me), 0));
         // not read again, until the kernel tells that it runs another program, or events were lost
         let forget = |p: &mut Programs| p.exes.insert(me, "old".into());
         forget(&mut p);
         p.update(&pids, Changed::default(), &mut n);
-        assert_eq!(p.exes[&me], "old");
+        assert!(p.exes[&me] == "old" && p.new.is_empty());
         p.update(&pids, Changed { pids: [me].into_iter().collect(), all: false }, &mut n);
         assert_eq!(p.exes[&me], exe);
         forget(&mut p);
         p.update(&pids, Changed { pids: HashSet::new(), all: true }, &mut n);
-        assert_eq!(p.exes[&me], exe);
+        assert!(p.exes[&me] == exe && p.new.contains(&me));
+        // all are read again after a while: the same program is no new one
+        p.read = None;
+        p.update(&pids, Changed::default(), &mut n);
+        assert!(p.exes[&me] == exe && p.new.is_empty() && p.files.len() == 1);
         // one that ended
         p.update(&HashSet::new(), Changed::default(), &mut n);
-        assert!(p.exes.is_empty() && p.names.is_empty());
+        assert!(p.exes.is_empty() && p.names.is_empty() && p.files.is_empty());
     }
 }
