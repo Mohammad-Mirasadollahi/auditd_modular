@@ -86,7 +86,7 @@ eventid = [106]
 "PATH.name" = { regex = '/\.?ssh/[^/]+$' }
 
 # The attributes of these files read (ls -l: listxattr, getxattr, readlink): auditctl adds every system call of perm=r to
-# the rule. Only an open of the file is DET-099.
+# the rule. Only an open of the file is DET-099. The skip rule ends these calls in the kernel; this one is for a host without it.
 [[exclude]]
 name = "builtin-cred-attributes"
 eventid = [0]

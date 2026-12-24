@@ -283,7 +283,7 @@ src "kubeconfig https://kubernetes.io/docs/concepts/configuration/organize-clust
 src "https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/ ; git-credential-store https://git-scm.com/docs/git-credential-store"
 src ".netrc https://everything.curl.dev/usingcurl/netrc.html ; .pgpass https://www.postgresql.org/docs/current/libpq-pgpass.html"
 src "docker login https://docs.docker.com/reference/cli/docker/login/ ; audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html"
-echo "# auditctl adds the other system calls of perm=r (getxattr, readlink: ls -l); the config file drops those."
+echo "# auditctl adds the other system calls of perm=r (getxattr, readlink: ls -l); the skip rule ends those, or the config file drops them."
 for f in /etc/ssh/ssh_host_*_key; do [ -f "$f" ] && cred "$f"; done
 for f in /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml; do cred "$f"; done
 # a pod's token, when this runs in a pod: on a node the tokens are on a tmpfs of each pod, which a rule does not reach

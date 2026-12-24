@@ -34,6 +34,9 @@ CLASS = {
          "fchmodat fchmodat2 setxattrat removexattrat link linkat file_setattr",
     "x": "execve execveat"}
 CLASS = {k: set(v.split()) for k, v in CLASS.items()}
+# ATTRIBUTES of the generator: a rule with permissions does not count for these, so its calls of them end at the block
+ATTRIBUTES = set("readlink readlinkat getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr getxattrat listxattrat "
+                 "file_getattr".split())
 OPENS = {"open": 1, "openat": 2}   # the argument that holds the flags
 IFMT = {"4096": "fifo", "8192": "character", "16384": "dir", "24576": "block", "32768": "file", "40960": "link",
         "49152": "socket"}
@@ -134,6 +137,14 @@ def first(get, c):
     return next((r for r in get(c["arch"], c["sc"]) if r.match(c)), None)
 
 
+def alone(get, c):
+    """The rule that has to win: the first one. For ATTRIBUTES none with permissions counts; but there are no gates for
+    32-bit calls, so one that any rule names passes the whole list."""
+    rules = get(c["arch"], c["sc"])
+    left_out = c["sc"] in ATTRIBUTES and (c["arch"] == "b64" or all(r.perm for r in rules))
+    return next((r for r in rules if not (left_out and r.perm) and r.match(c)), None)
+
+
 def call(arch, sc, **kw):
     c = {"arch": arch, "sc": sc, "a0": 3, "a1": 0, "a2": 0, "a3": 0, "uid": 0, "euid": 0, "auid": 0, "saddr_fam": None,
          "true": set()}
@@ -199,7 +210,7 @@ def compare(name, rules, block, seed=7):
     mine = {id(r) for r in block}
     for c in calls(rules, random.Random(seed)):
         n += 1
-        a, b = first(old, c), first(new, c)
+        a, b = alone(old, c), first(new, c)
         if a is None:
             ended += b is not None
             ok = b is None or b.act == "never" and id(b) in mine
@@ -219,6 +230,7 @@ def compare(name, rules, block, seed=7):
         bad += 1
         print("FAIL  %s: a rule of the block exists already, the kernel would refuse one: %s" % (name, list(twice)[:1]))
     svc, user = dict(uid=33, euid=33, auid=0xffffffff), dict(uid=1000, euid=1000, auid=1000)
+    watched = dict(true={t for r in rules if r.perm for t in r.tests if not number(t)}, **user)
     walk = [("audit configuration, root, no address", call("b64", "sendto")),
             ("the same with sendmsg to the kernel's netlink address", call("b64", "sendmsg", saddr_fam=16)),
             ("a logged-in user's netlink message (firewall in its own namespace)", call("b64", "sendmsg", saddr_fam=16, **user)),
@@ -242,14 +254,15 @@ def compare(name, rules, block, seed=7):
             ("a message to a unix socket", call("b64", "sendmsg", saddr_fam=1)), ("kill 0", call("b64", "kill")),
             ("readlink of a file that is not watched", call("b64", "readlink")),
             ("getxattr of one", call("b64", "lgetxattr")), ("open to read", call("b64", "openat", a2=0x80000)),
-            ("opendir", call("b64", "openat", a2=0x90800))]
+            ("opendir", call("b64", "openat", a2=0x90800))] + \
+           [("%s %s of a watched file" % (a, s), call(a, s, **watched)) for a in ("b64", "b32") for s in ("readlink", "lgetxattr")]
     for text, c in walk:
         a, b = first(old, c), first(new, c)
         if (a is None) and b is not None:
             bad += 1
             print("FAIL  %s: %s ends at the block, its SYSCALL record is lost: %s" % (name, text, b.line[:200]))
     for text, c in stop:
-        a, b = first(old, c), first(new, c)
+        a, b = alone(old, c), first(new, c)
         if a is None and (b is None or id(b) not in mine):
             bad += 1
             print("FAIL  %s: %s passes the whole list" % (name, text))
@@ -293,10 +306,14 @@ def shipped():
 
 
 DIRS = set()
+# Rules that somebody adds: reads of attributes by name, a busy service's datagrams left out (docs/config.md 20.2)
+OWN = ["-a never,exit -F arch=b64 -S sendto,sendmsg,sendmmsg -F exe=/opt/app/server -F uid=993 -F auid=-1",
+       "-a always,exit -F arch=b64 -S readlink -F path=/etc/own -F success=1 -F key=own_readlink",
+       "-a always,exit -F arch=b32 -S lgetxattr -F path=/etc/own2 -F key=own_getxattr", "-w /etc/own3 -p r -k own_read"]
 
 
-def from_repo():
-    lines = shipped()
+def from_repo(name, more=()):
+    lines = shipped() + list(more)
     DIRS.update(l.split()[1] for l in lines if l.startswith("-w ") and l.split()[1].endswith("/"))
     # every name the list and the test use, and some the kernel has besides
     names = {s for l in lines for m in re.findall(r"-S ([\w,]+)", l) for s in m.split(",")} - {"all"}
@@ -320,13 +337,13 @@ def from_repo():
         p = subprocess.run(["sh", os.path.join(REPO, "scripts", "gen-skip-rules.sh")], capture_output=True, text=True,
                            env={"PATH": t + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
     if p.returncode or "## gates:" not in p.stdout:
-        print("FAIL  gen-skip-rules.sh over rules.d/: status %d %s" % (p.returncode, (p.stderr or p.stdout[-300:]).strip()))
+        print("FAIL  gen-skip-rules.sh over " + name + ": status %d %s" % (p.returncode, (p.stderr or p.stdout[-300:]).strip()))
         return False
     block = [l for l in p.stdout.splitlines() if l.startswith("-a")]
     ok = block[-1].endswith(KEY) and sum(l.endswith(KEY) for l in block) == 1
     print("%s  the key marks the last of the %d rules of the block, and only it" % ("PASS" if ok else "FAIL", len(block)))
     exits = [l for l in lines if l.startswith("-w ") or "exit" in l.split()[1].split(",")]
-    return compare("rules.d", [Rule(l) for l in exits], [Rule(l.replace(KEY, "")) for l in block]) and ok
+    return compare(name, [Rule(l) for l in exits], [Rule(l.replace(KEY, "")) for l in block]) and ok
 
 
 def live():
@@ -345,4 +362,4 @@ if __name__ == "__main__":
     if a not in ([], ["--live"]):
         print("unknown option: %s (skip_rules.py [--live])" % " ".join(a), file=sys.stderr)
         sys.exit(2)
-    sys.exit(0 if (live() if a else from_repo()) else 1)
+    sys.exit(0 if (live() if a else all([from_repo("rules.d"), from_repo("rules.d and an operator's own", OWN)])) else 1)

@@ -8,7 +8,7 @@
 #        sh scripts/gen-skip-rules.sh --apply    write /etc/audit/rules.d/02-skip-unwatched.rules; prints
 #                                               "changed" or "unchanged" (then load: augenrules --load)
 #        sh scripts/gen-skip-rules.sh --check    exit 1 and print what the loaded skip rule hides from another loaded
-#                                               rule; adds no rule (the integrity check runs it every 15 minutes)
+#                                               rule; adds no rule (the integrity check runs it after each change, once a day)
 # deploy.sh installs it as /usr/local/sbin/auditd-modular-skip-rules and runs it after every load.
 #
 # A syscall can match a rule only when a rule names it (-S) or a watch's permissions select it: the kernel matches
@@ -16,11 +16,14 @@
 # https://github.com/torvalds/linux/blob/master/kernel/auditsc.c). The -S lists come from auditctl -l; the syscalls
 # of each permission set from the kernel itself: a temporary rule with that perm= for an unused uid, read back and
 # deleted at once.
+# The calls that read a link's target or a file's extended attributes and flags, not the file ($ATTRIBUTES), are the exception:
+# auditctl adds them to every rule with perm=r, and `ls -l` and most services make them all the time. They count for a rule
+# only when it names them with -S and has no perm= (a rule with both looks like the ones auditctl made).
 #
 # A gate for a syscall: a copy of every loaded rule that can match it, in load order and only for it, then "never" for
 # it. The first rule that matches a call is the same as before (the first match wins, kernel/auditsc.c), so no event of
 # a rule changes; a call that no rule matches stops at the gate instead of passing the ~330 rules of the exit list.
-#  - syscalls of no permission class (GATE_PLAIN) and of the class "read" (GATE_READ);
+#  - syscalls that no permission of a rule selects (GATE_PLAIN);
 #  - read-only opens: for each flag value in GATE_FLAGS, the rules that can match an openat with exactly those flags
 #    (-S openat -F a2=V). A -p wa watch can never match one (the kernel compares perm with ACC_MODE(flags)).
 # The copies carry no perm= (it holds when it has r; with perm=, auditctl adds the syscalls of its classes to the rule,
@@ -50,9 +53,9 @@ KEEP="sendto sendmsg sendmmsg socketcall setsockopt ioctl bpf init_module finit_
 # This file turns the skip rules and the gates off (the generated file then holds no rule): for hosts that need the
 # SYSCALL record of other records written during skipped or gated syscalls (AppArmor, SELinux, IMA)
 OPTOUT=/etc/auditd-modular/no-skip-rules
-# Gates for syscalls (b64). Each name is used only when the kernel's permission sets agree with its line (fits)
-GATE_PLAIN="ioctl setsockopt sendto sendmsg sendmmsg socket connect prctl kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal"
-GATE_READ="readlink readlinkat getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr getxattrat listxattrat file_getattr"
+ATTRIBUTES="readlink readlinkat getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr getxattrat listxattrat file_getattr"
+# Gates for syscalls (b64). Each name is used only when no permission set of the kernel selects it (fits)
+GATE_PLAIN="ioctl setsockopt sendto sendmsg sendmmsg socket connect prctl kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal $ATTRIBUTES"
 # "syscalls:fields" of the never rules of the syscalls in KEEP, separated with ";"; what they leave out passes the whole
 # list, so that a record written during it keeps its SYSCALL record:
 #  - ioctl: 0x8900-0x89FF are the ioctls of sockets (linux/sockios.h; SIOCSIFFLAGS and SIOCBRADDIF turn promiscuous mode
@@ -85,10 +88,10 @@ last=$(grep -n -- "key=$KEY" "$T/loaded" | tail -n 1 | cut -d: -f1)
 tail -n +$(( ${last:-0} + 1 )) "$T/loaded" > "$T/rules"
 
 # The gates (see the header), one pass over the loaded rules; "OFF <reason>" when a rule makes them unsafe
-gates() {  # $1 = syscalls of no permission class, $2 = syscalls of the class "read"
+gates() {  # $1 = the syscalls
   # auditctl -l prints the watch of a directory like the watch of a file
   awk '$1 == "-w" { print $2 }' "$T/rules" | while IFS= read -r p; do if [ -d "$p" ]; then printf '%s\n' "$p"; fi; done > "$T/dirs"
-  awk -v plain="$1" -v reads="$2" -v flags="$GATE_FLAGS" -v cond="$GATE_COND" -v spare="$SPARE" '
+  awk -v plain="$1" -v flags="$GATE_FLAGS" -v cond="$GATE_COND" -v spare="$SPARE" '
     function hex(s,   i, n) {
       if (s !~ /^0[xX]/) return s + 0
       s = tolower(substr(s, 3)); n = 0
@@ -119,7 +122,7 @@ gates() {  # $1 = syscalls of no permission class, $2 = syscalls of the class "r
     }
     function off(why) { print "OFF " why; dead = 1; exit }
     BEGIN {
-      np = split(plain, P, " "); nr = split(reads, R, " "); nv = split(flags, V, " "); nc = split(cond, C, ";")
+      np = split(plain, P, " "); nv = split(flags, V, " "); nc = split(cond, C, ";")
       for (i = 1; i <= np; i++) known[P[i]] = 1
     }
     FILENAME == ARGV[1] { isdir[$0] = 1; next }
@@ -153,7 +156,6 @@ gates() {  # $1 = syscalls of no permission class, $2 = syscalls of the class "r
       sc = "," sc ","; all = index(sc, ",all,") > 0; s = ""
       if (perm == "") for (i = 1; i <= np; i++) if (all || index(sc, "," P[i] ",")) { s = s "," P[i]; seen[P[i]] = 1 }
       if (perm != "" && perm !~ /r/) next
-      for (i = 1; i <= nr; i++) if (all || index(sc, "," R[i] ",")) { s = s "," R[i]; seen[R[i]] = 1 }
       if (s != "") copy = copy "-a " act ",exit -F arch=b64 -S " substr(s, 2) "," spare rest "\n"
       if (!all && !index(sc, ",openat,")) next
       for (j = 1; j <= nv; j++) {
@@ -174,16 +176,17 @@ gates() {  # $1 = syscalls of no permission class, $2 = syscalls of the class "r
       # the others: a syscall that no rule names is in the skip rule already
       s = ""
       for (i = 1; i <= np; i++) if (P[i] in seen && !(P[i] in partly)) s = s "," P[i]
-      for (i = 1; i <= nr; i++) if (R[i] in seen) s = s "," R[i]
       if (s != "") print "-a never,exit -F arch=b64 -S " substr(s, 2)
       for (j = 1; j <= nv; j++) printf "%s%s\n", open[j], "-a never,exit -F arch=b64 -S openat -F a2=" V[j]
     }' "$T/dirs" "$T/rules"
 }
 
 # syscalls named with -S by exit rules of one arch; "ALL" when a rule of that arch (or without arch) names every one
-# (no -S list, or "-S all": auditctl -l prints that for a rule given without -S), unless its perm= narrows it (perms)
+# (no -S list, or "-S all": auditctl -l prints that for a rule given without -S), unless its perm= narrows it (perms). Of a rule
+# with perm= without $ATTRIBUTES
 named() {  # $1 = b64 | b32
-  awk -v a="$1" '
+  awk -v a="$1" -v attributes="$ATTRIBUTES" '
+    BEGIN { n = split(attributes, x, " "); for (j = 1; j <= n; j++) attribute[x[j]] }
     /^-a [a-z]+,exit|^-a exit,[a-z]+/ {
       arch = ""; s = ""; perm = 0
       for (i = 1; i <= NF; i++) {
@@ -193,7 +196,7 @@ named() {  # $1 = b64 | b32
       }
       if (arch != "" && arch != a) next
       if (s == "" || index(s ",", ",all,")) { if (!perm) print "ALL"; next }
-      n = split(substr(s, 2), x, ","); for (j = 1; j <= n; j++) print x[j]
+      n = split(substr(s, 2), x, ","); for (j = 1; j <= n; j++) if (!perm || !(x[j] in attribute)) print x[j]
     }' "$T/rules"
 }
 
@@ -206,36 +209,29 @@ perms() {
       if (p != "" && (s == "" || index(s ",", ",all,"))) print p }' "$T/rules"
 }
 
-# syscalls a permission set selects, read from the kernel (one probe rule, deleted at once)
+# syscalls a permission set selects, read from the kernel (one probe rule, deleted at once), without $ATTRIBUTES
 expand() {  # $1 = arch, $2 = perm
   mkdir -p "$T/d"
   args="always,exit -F arch=$1 -F dir=$T/d -F perm=$2 -F uid=$PROBE_UID -F key=auditd_modular_probe"
   echo "$args" > "$T/probe.$1.$2"
   # explicit returns: called as "expand ... || ...", where set -e does not apply
   auditctl -a $args >/dev/null || return 1
-  auditctl -l | grep -- "key=auditd_modular_probe" | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n'
+  auditctl -l | grep -- "key=auditd_modular_probe" | awk '{for (i = 1; i <= NF; i++) if ($i == "-S") print $(i + 1)}' | tr ',' '\n' | grep -vxF -f "$T/attributes"
   auditctl -d $args >/dev/null || return 1
   rm -f "$T/probe.$1.$2"
 }
 
-# those of the syscalls $2... that this kernel knows and that the permission sets in use select as they should:
-# $1 = none: no set selects it; $1 = r: the sets with r select it and the others do not
+# those of the syscalls $@ that this kernel knows and that no permission set in use selects
 fits() {
-  class=$1; shift
   for s in "$@"; do
     grep -qx "$s" "$T/known" || continue
-    ok=1; seen=0
-    for p in $PSETS; do
-      want=0; case "$class$p" in r*r*) want=1; seen=1 ;; esac
-      has=0; grep -qx "$s" "$T/exp.b64.$p" && has=1
-      [ "$has" -eq "$want" ] || ok=0
-    done
-    [ "$class" = none ] || [ "$seen" -eq 1 ] || ok=0
-    [ "$ok" -eq 0 ] || printf '%s ' "$s"
+    for p in $PSETS; do if grep -qx "$s" "$T/exp.b64.$p"; then continue 2; fi; done
+    printf '%s ' "$s"
   done
 }
 
 echo "$KEEP" | tr ' ' '\n' > "$T/keep"
+echo "$ATTRIBUTES" | tr ' ' '\n' > "$T/attributes"
 PSETS=$(perms | sort -u | tr '\n' ' ')
 
 if [ "$MODE" = "--check" ] && [ -e "$OPTOUT" ]; then
@@ -253,7 +249,7 @@ if [ "$MODE" = "--check" ]; then
     case " $covered " in *" $p "*) ;; *) bad="$bad new-watch-permissions:$p" ;; esac
   done
   # the gates made again from the rules loaded now, for the syscalls the file names
-  gates "$(sed -n 's/^## gates: \(.*\) | .*/\1/p' "$OUT")" "$(sed -n 's/^## gates: .* | //p' "$OUT")" > "$T/gate"
+  gates "$(sed -n 's/^## gates: //p' "$OUT")" > "$T/gate"
   grep -q '^OFF' "$T/gate" && : > "$T/gate"
   sed -n "/^## gates/,\$ { /^-a/ { s/ -F key=$KEY\$//; p; }; }" "$OUT" > "$T/gate.file"
   cmp -s "$T/gate" "$T/gate.file" || bad="$bad gate-stale"
@@ -289,8 +285,7 @@ else
     sort -u "$T/raw.$a" > "$T/used.$a"
   done
   ausyscall x86_64 --dump | awk 'NR > 1 {print $2}' | sort -u > "$T/known"
-  plain=$(fits none $GATE_PLAIN); reads=$(fits r $GATE_READ)
-  plain=${plain% }; reads=${reads% }
+  plain=$(fits $GATE_PLAIN); plain=${plain% }
   {
     echo "## 02-skip-unwatched.rules - generated by scripts/gen-skip-rules.sh from the rules loaded on this host;"
     echo "## do not edit. One never rule per arch for the syscalls no other rule can match, then gates (copies of the"
@@ -305,11 +300,11 @@ else
              grep -vxF -f "$T/used.$a" | grep -vxF -f "$T/keep" | tr '\n' ',' | sed 's/,$//')
       [ -n "$skip" ] && echo "-a never,exit -F arch=$a -S $skip"
     done
-    gates "$plain" "$reads" > "$T/gate"
+    gates "$plain" > "$T/gate"
     if grep -q '^OFF' "$T/gate"; then
       echo "## gates off: $(sed -n 's/^OFF //p' "$T/gate" | head -n 1)"
     else
-      echo "## gates: $plain | $reads"
+      echo "## gates: $plain"
       cat "$T/gate"
     fi
   } > "$T/body"
