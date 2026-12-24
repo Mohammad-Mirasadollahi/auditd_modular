@@ -32,9 +32,11 @@ fn fast_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
 fn fast_path_equals_reference_path() {
     let (mut fast, mut slow) = (Enricher::new(1000, 64, 0.0), Enricher::new(1000, 64, 0.0));
     let mut found = std::collections::BTreeSet::new();
+    let mut beside = 0;
     for ln in corpus() {
         let (a, b) = (fast_line(&mut fast, &ln), slow_line(&mut slow, &ln));
         if let Ok(v) = serde_json::from_slice::<Value>(&a) {
+            beside += (v["EVENT"]["Program"]["Preload"] == true) as u32;
             found.extend(v["EVENT"]["DET"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)));
         }
         if a != b {
@@ -49,9 +51,11 @@ fn fast_path_equals_reference_path() {
     }
     // the fast path gives the detections only the fields of EXEC_FIELDS and FILE_FIELDS, the reference path the whole event:
     // each detection that reads them is among those compared
-    for d in ["DET-077", "DET-098", "DET-100", "DET-106", "DET-107", "DET-109", "DET-111", "DET-112", "DET-113", "DET-114", "DET-115", "DET-117", "DET-118"] {
+    for d in ["DET-077", "DET-098", "DET-100", "DET-106", "DET-107", "DET-109", "DET-111", "DET-112", "DET-113", "DET-114", "DET-115", "DET-117", "DET-118", "DET-129"] {
         assert!(found.contains(d), "{} not in {:?}", d, found);
     }
+    // what comes to a script from the environment, and by the name of its interpreter
+    assert_eq!(beside, 2);
 }
 
 /// The script of a shell with a long command line whose start is not known: it is told as long as it is in what the event shows, and

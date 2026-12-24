@@ -169,7 +169,7 @@ Pinned to **Laurel v0.8.2** (minimum v0.8.1 for `exe-hash`).
 | :--- | :--- |
 | `spawned-by`, `pid` | Process tree: `SYSCALL.SPAWNED_BY` links each process to its parent's exec event |
 | `exe-hash` | SHA-256 of the executable (`SYSCALL.EXE_HASH`) |
-| `execve-env` | Selected environment variables (`LD_PRELOAD`, `LD_AUDIT`, `PYTHONPATH`, `SSH_CONNECTION`, ...) |
+| `execve-env` | Selected environment variables: `LD_PRELOAD`, `LD_AUDIT`, `SSH_CONNECTION`, ..., and those that bring code to an interpreter (`PYTHONPATH`, `PERL5LIB`, `BASH_ENV`, ...: `rust/src/environ.rs`, DET-129) |
 | `label-exe` + `propagate-labels` | Role labels inherited by children (`remote_ssh`, `scheduled_task`, `software_mgmt`, ...) |
 | `unlabel-exe` | Network tools and interpreters lose the trusted `maint_script` label |
 | `filter-keys`, `filter-sockaddr` | **Empty on a host with the enricher**: fork events and `127.0.0.1` / `::1` network events (about 95% of network events on a busy host) are written by Laurel and left out of the final log by the config file (`builtin-fork-tracking`, `builtin-loopback-*`, [config.md](config.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)). Without the enricher `deploy.sh` installs `["fork_tracking"]` and `["127.0.0.1", "::1"]`: fork events feed the process tree but are not written |
@@ -321,7 +321,9 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
 5. **Rules are not locked.** Root can change the rules or stop auditd. Every change writes a `CONFIG_CHANGE` record and
    is reported by the integrity check (DET-078); the SIEM watchdog (DET-032) must alert when the host goes silent.
 6. **Environment capture race.** Laurel reads the environment of the live process (inferred from lab behavior). A process
-   that exits within about 1 ms can lose `EXECVE.ENV` (2 of 40 runs of `/bin/true`). `/etc/ld.so.preload` is watched separately.
+   that exits within about 1 ms can lose `EXECVE.ENV` (2 of 40 runs of `/bin/true`). `/etc/ld.so.preload` is watched separately. The watchers read
+   `/proc/PID/environ` when they look at a process: of one that has ended by then, or that wrote over it, they do not know what its environment
+   brought to its script (DET-129).
 7. **`PROCTITLE` is truncated** at 128 bytes; use `EXECVE.ARGV_STR`.
 8. **Local retention is short** without off-host shipping (10 × 50 MB ≈ 11 h at 1.1 GB/day). Ship logs to the SIEM.
 9. **Correlated detections count with fixed limits and in memory** (`rust/src/bin/enrich/detect/`): slower attacks stay below

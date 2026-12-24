@@ -27,9 +27,9 @@ pub struct Ran {
     pub path: String,
     /// "file", "script" (or the program that ld.so runs), "inline" (python -c), "stdin"
     pub kind: &'static str,
-    /// an option loads other code beside the script (node -r)
+    /// an option loads other code beside the script (node -r), or a variable of the environment does (environ.rs)
     pub preload: bool,
-    /// files and directories where it finds more code: those beside the name it was called by, and the interpreter behind the loader
+    /// files and directories where it finds more code: a variable names them, or the name it was called by
     pub beside: Vec<String>,
     /// the interpreter (interpreter.rs), "" for any other program
     pub by: &'static str,
@@ -1015,6 +1015,33 @@ mod tests {
             assert_eq!(of(name), path);
         }
         assert_eq!(absolute(b"x/../y", None), b"x/../y");
+    }
+
+    /// What the environment would load can be switched off.
+    #[test]
+    fn options_that_switch_something_off() {
+        let seen = |name: &str, line: &str, letters: &[u8]| {
+            let mut s = Seen::default();
+            parse(interpreter(name).unwrap(), &mut line.split(' '), &mut s);
+            letters.iter().filter(|l| s.any(&[**l])).map(|l| *l as char).collect::<String>()
+        };
+        for (name, line, letters, on) in [
+            ("python", "-IsS x.py", &b"EIsS"[..], "IsS"), ("python", "-W I x.py", b"I", ""), ("python", "x.py -I", b"I", ""), ("perl", "-wT x.pl", b"tT", "T"), ("php", "-n x.php", b"nc", "n"),
+            ("php", "--no-php-ini x.php", b"nc", "n"), ("php", "-c /etc/php x.php", b"nc", "c"), ("php", "--php-ini=/etc/php x.php", b"nc", "c"), ("lua", "-E x.lua", b"E", "E"),
+            ("fish", "-N x.fish", b"N", "N"), ("fish", "--no-conf x.fish", b"N", "N"), ("fish", "--no x.fish", b"N", ""), ("expect", "-nN x.exp", b"n", "n"),
+            ("node", "--no-global-search-paths x.js", b"1", "1"), ("node", "--no-global-search-paths --global_search_paths x.js", b"1", ""),
+            ("ruby", "--disable=gems x.rb", b"12", "1"), ("ruby", "--disable gems,rubyopt x.rb", b"12", "12"), ("ruby", "--disable-gems x.rb", b"12", "1"), ("ruby", "--disable-all x.rb", b"12", "12"),
+            ("ruby", "--disable=all --enable=g x.rb", b"12", "2"), ("ruby", "--disable=all --enable-rubyopt x.rb", b"12", "1"), ("ruby", "--disable=did_you_mean x.rb", b"12", ""),
+            ("bash", "-p x.sh", b"p1", "p"), ("bash", "-p +p x.sh", b"p1", ""), ("bash", "--posix x.sh", b"p1", "1"), ("bash", "--posix +o posix x.sh", b"p1", ""), ("bash", "-eo posix x.sh", b"p1", "1"),
+            ("bash", "-o privileged x.sh", b"p1", "p"), ("bash", "-o errexit x.sh", b"p1", ""), ("zsh", "-f x.zsh", b"fp", "f"), ("zsh", "-f +f x.zsh", b"fp", ""), ("zsh", "--no-rcs x.zsh", b"fp", "f"),
+            ("zsh", "-o NO_RCS x.zsh", b"fp", "f"), ("zsh", "-f -o rcs x.zsh", b"fp", ""), ("zsh", "-p x.zsh", b"fp", "p"), ("mksh", "-p x.sh", b"p", "p"),
+            ("gawk", "-c -f x.awk", b"c", "c"), ("gawk", "--trad -f x.awk", b"c", "c"), ("gawk", "-f x.awk -c", b"c", "c"), ("gawk", "-v c=1 -f x.awk", b"c", ""),
+        ] {
+            assert_eq!(seen(name, line, letters), on, "{} {}", name, line);
+        }
+        // bash that is called sh
+        let of = |line: &str| runs("/usr/bin/bash", line.split(' '), None).options.any(&[BY_NAME_TOO]);
+        assert_eq!(["sh x.sh", "/x/sh x.sh", "-sh x.sh", "bash x.sh", "sh5 x.sh"].map(of), [true, true, true, false, false]);
     }
 
     /// And so did bash 5.3.9, dash 0.5.12, busybox 1.37.0, zsh 5.9, mksh 59c, ksh93u+m 1.0.10, fish 4.2.1, tcsh 6.24.13, yash 2.55.

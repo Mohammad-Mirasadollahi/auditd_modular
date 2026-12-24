@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use crate::audit_text;
 use crate::cmdline::{Begin, Line};
+use crate::environ;
 use crate::program::Ran;
 use crate::told::number;
 
@@ -42,6 +43,8 @@ pub struct Proc {
     /// the one it was started with, when it shows another one now
     pub first: Option<Line>,
     pub cwd: Option<Vec<u8>>,
+    /// what its environment has for the interpreter that it runs (environ.rs)
+    pub env: Vec<u8>,
     pub live: bool,
 }
 
@@ -243,8 +246,9 @@ pub fn read_process(tid: i32) -> Option<Proc> {
         let exe = std::fs::read_link(&link).ok()?.as_os_str().as_encoded_bytes().to_vec();
         let cwd = std::fs::read_link(format!("{}/cwd", p)).ok().map(|c| c.as_os_str().as_encoded_bytes().to_vec());
         let line = line.line(&exe, cwd.as_deref());
+        let env = environ::read(pid, &exe, &line.first(), cwd.as_deref());
         if id_of(&link) == file {
-            return Some(Proc { pid, ppid: field("PPid:").unwrap_or(-1), uid: field("Uid:").unwrap_or(-1), auid: id("loginuid"), ses: id("sessionid"), comm, exe, file, at: At::Exe, line: Some(line), first: None, cwd, live: true });
+            return Some(Proc { env, pid, ppid: field("PPid:").unwrap_or(-1), uid: field("Uid:").unwrap_or(-1), auid: id("loginuid"), ses: id("sessionid"), comm, exe, file, at: At::Exe, line: Some(line), first: None, cwd, live: true });
         }
     }
     None
@@ -293,13 +297,16 @@ impl Proc {
 
     /// What it runs (program.rs). `exe`: the path of its program.
     pub fn ran(&self, exe: &str) -> Ran {
-        self.started_with().unwrap_or(&Line::default()).ran(exe, self.cwd.as_deref())
+        let cwd = self.cwd.as_deref();
+        let mut r = self.started_with().unwrap_or(&Line::default()).ran(exe, cwd);
+        environ::add(&mut r, cwd, environ::entries(&self.env));
+        r
     }
 
     /// The bytes that it takes in the memory, about: each of the texts can have 4096.
     pub fn weight(&self) -> usize {
         let lines = [&self.line, &self.first].into_iter().flatten().map(|l| l.weight()).sum::<usize>();
-        std::mem::size_of::<Proc>() + self.comm.capacity() + self.exe.capacity() + self.cwd.as_ref().map_or(0, |c| c.capacity()) + lines
+        std::mem::size_of::<Proc>() + self.comm.capacity() + self.exe.capacity() + self.cwd.as_ref().map_or(0, |c| c.capacity()) + self.env.capacity() + lines
     }
 }
 

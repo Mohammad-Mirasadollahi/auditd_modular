@@ -3,10 +3,12 @@
 //!
 //! It gives the answer that whose() (whose.rs) and Programs::start() give for the running process, or none: a file that is not the host's own
 //! at that path, a relative name, a command line that is not known to its end. Then the process is looked at. Only paths in the directories of the
-//! system are asked for: a user can make a file system that gives no answer, and all other events would wait for it.
+//! system are asked for: a user can make a file system that gives no answer, and all other events would wait for it. What the start does not say is the
+//! environment, which can bring other code to a script of a package: that one is read from the process, and nothing else of it.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use auditd_modular::environ;
 use auditd_modular::identity::in_system;
 use auditd_modular::package::Packages;
 use auditd_modular::process::kernel_id;
@@ -76,17 +78,27 @@ impl Quick {
                     args.pop();
                 }
                 let Some(by) = interpreter(&name) else { return !args.is_empty() };
+                // the code in any other interpreter can change the command line that others see of it: the first one has to be kept
+                let other = !text_is_everywhere(by);
                 match program_of(by, args.get(1..).unwrap_or(&[])) {
                     // (of php a file can be followed by the code that runs in its place)
-                    Program::File(f) => f.starts_with('/') && !(t.cut && by.starts_with("php")) && self.packages.script(f) == Some(true),
-                    // code that perl or python was given can change the command line that others see of it: the first one has to be kept
-                    _ if !text_is_everywhere(by) => false,
+                    Program::File(f) => f.starts_with('/') && !(t.cut && by.starts_with("php")) && self.packages.script(f) == Some(true) && (!other || self.alone(b, &exe, t.file)),
+                    _ if other => false,
                     Program::Text(_) => true,
                     Program::Preload(_) | Program::Elsewhere(_) | Program::NotKnown => false,
                     Program::Stdin => is_shell(by) && !t.cut && !args.is_empty(),
                 }
             }
         }
+    }
+
+    /// The environment of an interpreter brings nothing to its script, which is of a package (environ.rs). It is asked for: only of a process that has not
+    /// ended and runs no other program by now can that be said.
+    fn alone(&mut self, b: &Began, exe: &str, file: Id) -> bool {
+        let Some(line) = b.line() else { return false };
+        let mut r = line.ran(exe, None);
+        environ::add(&mut r, None, environ::entries(&environ::read(b.pid, exe.as_bytes(), &line.first(), None)));
+        self.packages.ran(&r) == Some(true) && kernel_id(format!("/proc/{}/exe", b.pid)) == Some(file)
     }
 
     fn file(&mut self, path: &[u8], id: Id) -> File {
@@ -151,7 +163,8 @@ mod tests {
         // code that can change its own command line: what it was at the start has to be kept
         for i in ["/usr/bin/perl", "/usr/bin/python3"].iter().filter_map(|i| packaged(&[i])) {
             assert!(!says(&i, &i, "x\0-e\0$0 = 1\0", false) && !says(&i, &i, "x\0-c\0a = 1\0", false) && !says(&i, &i, "x\0-\0a\0", false) && !says(&i, &i, "x\0/tmp/x\0", false));
-            assert!(says(&i, &i, &format!("x\0{}\0start\0", ls), false));
+            // a script of a package: its environment is not known any more
+            assert!(!says(&i, &i, &format!("x\0{}\0start\0", ls), false));
         }
         // a container
         let mut b = began(&own, &own, "x\0", false);
@@ -159,6 +172,40 @@ mod tests {
         assert!(q.says_nothing(&b));
         assert!(!q.says_nothing(&Began { then: None, ..began(&ls, &ls, "", false) }));
         assert!(Quick::new(vec![own.clone()]).says_nothing(&began(&own, &own, "x\0", false)));
+    }
+
+    /// A script of a package that runs, and what its environment brings.
+    #[test]
+    fn a_script_and_its_environment() {
+        let Some(python) = packaged(&["/usr/bin/python3"]) else { return };
+        let script = format!("/usr/lib/{}/base64.py", base(&python));
+        if packaged(&[&script]).as_ref() != Some(&script) {
+            eprintln!("not tested: no package has {} here", script);
+            return;
+        }
+        let mut q = Quick::new(vec![]);
+        let mut says = |env: &[(&str, &str)], line: &[&str]| {
+            // it waits for its standard input
+            let mut c = std::process::Command::new(&python).args(&line[1..]).envs(env.iter().copied()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            // its environment is known as soon as its command line is; the kernel tells of a start later than that
+            let of = |f: &str| format!("/proc/{}/{}", c.id(), f);
+            while std::fs::read_link(of("exe")).map_or(true, |l| l != std::path::Path::new(&python)) || std::fs::read(of("cmdline")).map_or(true, |l| l.is_empty()) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let b = Began { pid: c.id() as i32, ..began(&python, &python, &format!("{}\0", line.join("\0")), false) };
+            let said = q.says_nothing(&b);
+            c.kill().unwrap();
+            c.wait().unwrap();
+            assert!(!q.says_nothing(&b), "it has ended");
+            said
+        };
+        let line = ["python3", &script, "-e"];
+        assert!(says(&[], &line) && says(&[("PYTHONPATH", "/usr/share")], &line) && says(&[("PYTHONPATH", "/tmp"), ("PERL5LIB", "/tmp")], &["python3", "-E", &script, "-e"]));
+        assert!(!says(&[("PYTHONPATH", "/tmp")], &line) && !says(&[("PYTHONPATH", "lib")], &line) && !says(&[], &["/tmp/v/bin/python3", &script, "-e"]));
+        // the process runs another program by now
+        let mut b = began(&python, &python, &format!("python3\0{}\0-e\0", script), false);
+        b.pid = std::process::id() as i32;
+        assert!(!q.says_nothing(&b));
     }
 
     /// The same answer as for the running process, for every program that this host has in /usr/bin and with every kind of argument.

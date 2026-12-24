@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use auditd_modular::cmdline::Begin;
+use auditd_modular::environ;
 use auditd_modular::package::Packages;
 use auditd_modular::process::{small, Again};
 use crate::hostwatch::{exe_path, who};
@@ -91,7 +92,9 @@ pub(crate) fn packaged(pid: i32, exe: &str, packages: &mut Packages) -> bool {
     }
     let cwd = std::fs::read_link(format!("/proc/{}/cwd", pid)).ok().map(|c| c.as_os_str().as_encoded_bytes().to_vec());
     let line = Begin::read(pid).map(|b| b.line(exe.as_bytes(), cwd.as_deref())).unwrap_or_default();
-    packages.ran(&line.ran(exe, cwd.as_deref())) != Some(false)
+    let mut r = line.ran(exe, cwd.as_deref());
+    environ::add(&mut r, cwd.as_deref(), environ::entries(&environ::read(pid, exe.as_bytes(), &line.first(), cwd.as_deref())));
+    packages.ran(&r) != Some(false)
 }
 
 impl Busy {

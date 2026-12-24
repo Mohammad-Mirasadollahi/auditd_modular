@@ -14,9 +14,10 @@ Restart=always
 RestartSec=1
 # tracefs (/sys/kernel/tracing) belongs to root
 User=root
-# CAP_SYS_ADMIN: to make the fanotify group, fanotify_init(2); the program gives it up right after that
-AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_SYS_ADMIN
-CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_SYS_ADMIN
+# CAP_SYS_ADMIN: to make the fanotify group, fanotify_init(2); the program gives it up right after that.
+# CAP_DAC_READ_SEARCH: /proc/PID/environ of an interpreter, a file that only its owner may open (what comes to a script beside itself)
+AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH CAP_SYS_ADMIN
 # to watch the logs in /var/log that this group reads
 SupplementaryGroups=adm
 UMask=0077

@@ -54,8 +54,20 @@ exe-hash-cache-entries = 2048
 # Both are Elastic privilege escalation rules (process.env_vars), T1068 / T1574.006.
 execve-env = [
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GLIBC_TUNABLES", "GCONV_PATH",
-    "PYTHONPATH", "PERL5OPT", "NODE_OPTIONS",
-    "BASH_ENV", "ENV", "PROMPT_COMMAND",
+    "ENV", "PROMPT_COMMAND",
+    # what brings code to an interpreter beside its script (DET-129): the variables of rust/src/environ.rs, with their sources there.
+    # Left out: XDG_DATA_DIRS (fish) and exported functions (bash), which whole sessions have; the watchers read them from the process
+    "PYTHONPATH", "PYTHONHOME", "PYTHONPLATLIBDIR", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX", "PYTHONINSPECT", "PYTHONEXECUTABLE",
+    "__PYVENV_LAUNCHER__", "MICROPYPATH",
+    "PERL5LIB", "PERLLIB", "PERL5OPT", "PERL_USE_UNSAFE_INC",
+    "RUBYLIB", "RUBYOPT", "GEM_HOME", "GEM_PATH", "BUNDLER_SETUP", "RUBYGEMS_GEMDEPS",
+    "PHPRC", "PHP_INI_SCAN_DIR", "SCRIPT_FILENAME", "PATH_TRANSLATED",
+    "LUA_INIT*", "LUA_PATH*", "LUA_CPATH*",
+    "NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE",
+    "BASH_ENV", "PS4", "ZDOTDIR", "FPATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "fish_function_path",
+    "TCL_LIBRARY", "TCLLIBPATH", "TCL8*", "TCL9*", "TK_LIBRARY", "DOTDIR", "JIMLIB",
+    "GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "GUILE_EXTENSIONS_PATH", "GUILE_SYSTEM_PATH", "GUILE_SYSTEM_COMPILED_PATH", "XDG_CACHE_HOME",
+    "AWKPATH", "AWKLIBPATH",
     "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",
     # the SSH agent a program uses (DET-113) — ssh-agent(1) https://man.openbsd.org/ssh-agent.1
     "SSH_AUTH_SOCK",

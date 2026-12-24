@@ -625,6 +625,9 @@ a connection or a created file. Now only the fields that the detections and the 
 event, files that were created together are read for one wake-up of the reading thread (0.35 waits an event instead of 1.5), and
 the fields of a line are found without regular expressions. Connections that are written are still decoded as a whole.
 
+Since 2026-12-24 a program start costs 4 us more (60 us instead of 56, 31 140 real starts, both versions beside each other), and all events together
+0.2 us: the variables that can bring other code to an interpreter are read too (DET-129).
+
 ## Correlated detections in the enricher
 Lab (2026-12-21, 39 542 lines of Laurel's log, many of them test events, two runs each): 1.17 s of CPU before (1.4.1), 1.64 s
 with the detections (1.5.0), about 30 and 41 microseconds a line. Connections and DNS queries are parsed for them; of program
@@ -848,6 +851,9 @@ So half a microsecond for each write: 10 000 writes a second cost 0.5 % of a cor
 this watcher. The watcher itself:
 - Most programs that start are of the host's packages; that is told from the kernel's record of the start, without a look at the process. What only gives a
   meaning to something else (connections, opened programs, new processes) waits in a buffer of its own and is read once a second.
+- A script of a package that perl, python or another interpreter runs is the exception: the environment can bring other code to it (DET-129), so that one is
+  read from the process. Such a start costs the watcher some 0.1 ms, that of any other program of a package 0.02 to 0.06 ms (lab, 2026-12-24, 320 starts of
+  each, 60 a second); a look at the whole process took 0.3 ms.
 - Every five seconds it looks at the processes that are new or run another program, once a minute at all. (With 3 000 more processes it used 4.7 to 6.9 % of a
   core when it looked at all of them each time.)
 - It needs 3 to 8 MB of memory, and 38 MB for a moment at the start (see above). Before 2026-12-23 it had 35 to 58 MB and reached its limit of 64 MB again and again.

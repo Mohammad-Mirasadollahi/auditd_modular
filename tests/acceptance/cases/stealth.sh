@@ -172,12 +172,13 @@ t115() { st_start 115 || return
   st login; "$d/tool" traced
   # the same by a script, behind an option whose value is a file of a package
   echo 'import ctypes; ctypes.CDLL(None).ptrace(0, 0, None, None)' > "$d/traced.py"; python3 -X /usr/bin/zgrep "$d/traced.py"
-  # in a directory that a package has in its list
+  # beside a script of a package (PYTHONPATH), and in a directory that a package has in its list
+  mkdir "$d/e"; cp "$d/traced.py" "$d/e/sitecustomize.py"; PYTHONPATH="$d/e" python3 "$(packaged_script)" -e /dev/null "$TAG-115env"
   dir_main "$d/traced.py" "$TAG-115dir"
   # a second Laurel, waiting for a pipe, ends as after a failed check of its own (abort(3)); SIGSEGV from outside it survives once
   mkfifo "$d/f"; (exec /usr/local/sbin/laurel -c "$d/f") & cp=$!; sleep 1; kill -ABRT $cp; wait $cp 2> /dev/null
   sleep 6
-  st_check 115 13 <<P
+  st_check 115 14 <<P
 FW, TAGC = "$fw", "$TAG"
 key = lambda k, w: [e for e in evs if k in dets(e) and w in json.dumps(e)]
 mit = lambda g, t: bool(g) and t in g[0]["EVENT"].get("MITRE", [])
@@ -193,6 +194,7 @@ lg = lambda a: [e for e in evs if "DET-180" in dets(e) and a in json.dumps(e)]
 report("DET-180 root with a password, a service's account", lg("192.0.2.51") + lg("192.0.2.52"), mit(lg("192.0.2.51"), "T1078.001") and mit(lg("192.0.2.52"), "T1078.001") and not lg("192.0.2.53"))
 g = key("DET-181", D + "/tool"); report("DET-181 program that traces itself", g, mit(g, "T1622"))
 g = key("DET-181", D + "/traced.py"); report("DET-181 script behind -X and a file of a package", g, bool(g) and g[0]["EVENT"]["Program"]["Path"] == D + "/traced.py")
+g = key("DET-181", TAGC + "-115env"); report("DET-181 module of PYTHONPATH beside a script of a package", g, bool(g) and g[0]["EVENT"]["Program"].get("Preload") is True)
 import os.path
 g = key("DET-181", TAGC + "-115dir"); report("DET-181 a directory in the place of the script", g, os.path.exists("/var/tmp/__main__.py") or bool(g) and g[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
 g = key("DET-182", "/usr/local/sbin/laurel"); report("DET-182 security program crashed", g, mit(g, "T1211"))

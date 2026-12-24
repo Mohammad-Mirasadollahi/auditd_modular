@@ -130,7 +130,7 @@ impl Packages {
         }
     }
 
-    /// Code that is of no package comes beside what runs: an option loads it, or it lies beside the name that the interpreter was called by.
+    /// Code that is of no package comes beside what runs: an option or a variable of the environment loads it, or says where from.
     pub fn loads(&mut self, r: &crate::program::Ran) -> bool {
         r.preload || r.beside.iter().any(|p| !self.place(p))
     }

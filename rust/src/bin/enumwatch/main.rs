@@ -31,8 +31,8 @@
 //! Own state (EventID 142): INFO started / stopping, WARN not started, ALERT dropped=N (more than 50 records a second, or
 //! events the kernel's buffers lost).
 //!
-//! Runs as root (tracefs is root's), with only CAP_SYS_PTRACE (/proc/PID/exe of other users' processes) and
-//! CAP_AUDIT_WRITE; CAP_SYS_ADMIN is given up as soon as the fanotify group exists. See the systemd unit.
+//! Runs as root (tracefs is root's), with only CAP_SYS_PTRACE (/proc/PID/exe of other users' processes), CAP_DAC_READ_SEARCH (/proc/PID/environ
+//! of theirs) and CAP_AUDIT_WRITE; CAP_SYS_ADMIN is given up as soon as the fanotify group exists. See the systemd unit.
 //! Sources: T1057 https://attack.mitre.org/techniques/T1057/, kprobetrace https://docs.kernel.org/trace/kprobetrace.html,
 //!          fs/proc/base.c https://github.com/torvalds/linux/blob/master/fs/proc/base.c (proc_pid_readdir,
 //!          proc_pid_lookup), proc(5) https://man7.org/linux/man-pages/man5/proc.5.html, capabilities(7)
@@ -486,10 +486,10 @@ fn processes() -> u64 {
     std::fs::metadata("/proc").map_or(u64::MAX / 2, |m| std::os::unix::fs::MetadataExt::nlink(&m))
 }
 
-/// Gives up every capability but the two that are needed all the time (capset(2)
+/// Gives up every capability but the three that are needed all the time (capset(2)
 /// https://man7.org/linux/man-pages/man2/capset.2.html, version 3 of the structures).
 fn drop_capabilities() -> std::io::Result<()> {
-    const KEEP: u32 = 1 << 19 | 1 << 29; // CAP_SYS_PTRACE, CAP_AUDIT_WRITE
+    const KEEP: u32 = 1 << 2 | 1 << 19 | 1 << 29; // CAP_DAC_READ_SEARCH, CAP_SYS_PTRACE, CAP_AUDIT_WRITE
     let header: [u32; 2] = [0x2008_0522, 0];
     let mut data = [0u32; 6]; // effective, permitted, inheritable; low and high 32 bits
     if unsafe { libc::syscall(libc::SYS_capget, header.as_ptr(), data.as_mut_ptr()) } != 0 {

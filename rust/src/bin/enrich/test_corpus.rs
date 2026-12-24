@@ -68,6 +68,10 @@ fn detected() -> Vec<String> {
         start(615, 614, "/usr/bin/vim.basic", sudo, r#"["vim","f"]"#, ""),
         start(616, 615, bash, "/usr/bin/vim.basic", r#"["/bin/bash"]"#, ""),
         start(617, 600, "/tmp/id", bash, r#"["id"]"#, ""),
+        // a script of a package, with other code beside it
+        start(618, 600, "/usr/bin/python3.14", bash, r#"["python3","/usr/bin/lsb_release","-a"],"ENV":{"HISTSIZE":"0","PYTHONPATH":"/tmp/x%20y"}"#, ""),
+        start(619, 600, "/usr/bin/python3.14", bash, r#"["python3","/usr/bin/lsb_release","-a"]"#, "")
+            .replace("\"CWD\":{", "\"PATH\":[{\"item\":0,\"name\":\"/tmp/v/bin/python3\",\"nametype\":\"NORMAL\"},{\"item\":1,\"name\":\"/lib64/ld.so\"}],\"CWD\":{"),
         // a rename to a hidden name, and one that failed
         CREATED.replace("\"SYSCALL\":\"openat\"", "\"SYSCALL\":\"rename\"").replace("/tmp/amod-none", "/tmp/.amod-none"),
         CREATED.replace("\"SYSCALL\":\"openat\"", "\"SYSCALL\":\"rename\"").replace("/tmp/amod-none", "/tmp/.amod-none").replace("\"success\":\"yes\"", "\"success\":\"no\""),

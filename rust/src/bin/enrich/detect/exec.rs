@@ -21,6 +21,7 @@ use memchr::memchr2_iter;
 use auditd_modular::{laurel_decode, laurel_encode, laurel_text};
 use regex::Regex;
 use serde_json::{Map, Value};
+use auditd_modular::environ;
 use auditd_modular::identity::{loader_name, Identity, LOADER};
 use auditd_modular::interpreter::{interpreter, is_interpreter, is_shell};
 use auditd_modular::program::{applet, base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN};
@@ -133,11 +134,22 @@ impl Exec {
         Some(Exec { pid: n("pid")?, ppid: n("ppid")?, uid: n("uid")?, auid: set(n("auid")), ses: set(n("ses")), exe, name, argv, behind, parent })
     }
 
-    fn ran(&self, cwd: Option<&[u8]>, id: &str) -> Ran {
-        match self.behind {
+    fn ran(&self, ev: &Map<String, Value>, cwd: Option<&[u8]>, id: &str) -> Ran {
+        let mut r = match self.behind {
             Some(n) => ran_as_far(&self.exe, &self.argv, self.argv.len().saturating_sub(n), cwd, id),
             None => ran(&self.exe, &self.argv, cwd, id),
+        };
+        if r.kind == "script" {
+            let env = ev.get("EXECVE").and_then(|e| e.get("ENV")).and_then(|e| e.as_object()).into_iter().flatten();
+            let mut env: Vec<(&[u8], Vec<u8>)> = env.filter_map(|(k, v)| Some((k.as_bytes(), laurel_decode(v.as_str()?)))).collect();
+            if self.argv.first().is_some_and(|a| !a.contains('/')) {
+                // the first one is what execve(2) was called with
+                let path = ev.get("PATH").and_then(|p| p.get(0)).and_then(|p| p.get("name")).and_then(|n| n.as_str());
+                env.extend(path.map(|p| (environ::CALLED, laurel_decode(p))));
+            }
+            environ::add(&mut r, cwd, env.iter().map(|e| (e.0, &e.1[..])));
         }
+        r
     }
 
     fn is_shell(&self) -> bool {
@@ -371,7 +383,7 @@ impl Execs {
         let line = x.argv.join(" ");
         self.net.take(&x.pid, t); // another program: its connections are its own
         let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
-        self.ran.put(x.pid, t, x.ran(cwd.as_deref(), id));
+        self.ran.put(x.pid, t, x.ran(ev, cwd.as_deref(), id));
         // `busybox sh`: the labels are for sh
         for _ in 0..applet(&x.exe, &x.argv) {
             x.argv.remove(0);

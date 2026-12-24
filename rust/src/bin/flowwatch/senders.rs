@@ -268,7 +268,7 @@ mod tests {
         assert!(a.0 == ("code:/usr/bin/perl:perl -S a".into(), "code") && b.0 != a.0 && b.1 != a.1, "{:?} {:?}", a, b);
     }
 
-    /// The same script run by another program with the name of its interpreter is another sender.
+    /// The same script with something else in the environment, or run by another program with the name of its interpreter, is another sender.
     #[test]
     fn what_runs_with_a_script() {
         use auditd_modular::cmdline::Line;
@@ -278,15 +278,17 @@ mod tests {
         std::fs::write(&own, "own").unwrap();
         let me = read_process(std::process::id() as i32).unwrap();
         let mut packages = Packages::new();
-        let mut of = |exe: &str| {
+        let mut of = |exe: &str, env: &str| {
             let line = Line::told(format!("perl\0{}\0", script).as_bytes(), false);
-            let p = Proc { exe: exe.into(), file: auditd_modular::process::id_of(exe), line: Some(line), first: None, live: false, ..me.clone() };
+            let p = Proc { exe: exe.into(), file: auditd_modular::process::id_of(exe), line: Some(line), first: None, live: false, env: env.into(), ..me.clone() };
             let (r, what) = program(&p);
             (known_by(&p, &r, &mut packages), what)
         };
-        let alone = of("/usr/bin/perl");
+        let (alone, beside, there) = (of("/usr/bin/perl", ""), of("/usr/bin/perl", "PERL5LIB=/tmp/a\0"), of("/usr/bin/perl", "PERL5LIB=/tmp/b\0"));
+        assert_eq!(beside.0, (format!("code:/usr/bin/perl:perl {} /tmp/a", script), "code"));
+        assert!(alone.1 != beside.1 && beside.1 != there.1 && beside.0 != there.0);
         let hash = content(script.clone()).unwrap();
-        assert_eq!(of(&own).0, (format!("file:{}+{}", hash, content(own.clone()).unwrap()), "script"));
+        assert_eq!(of(&own, "").0, (format!("file:{}+{}", hash, content(own.clone()).unwrap()), "script"));
         // (a host without perl: no package has that program)
         assert!(alone.0 == (format!("file:{}", hash), "script") || !std::path::Path::new("/usr/bin/perl").exists(), "{:?}", alone.0);
         let _ = std::fs::remove_dir_all(&d);

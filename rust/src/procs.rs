@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 use crate::cmdline::Line;
+use crate::environ;
 use crate::identity::in_system;
 use crate::interpreter::is_interpreter;
 use crate::process::{self, is_file, read_process, At, Proc};
@@ -169,7 +170,10 @@ impl Began {
             None => (self.path.clone(), as_told, At::Container),
         };
         let id = |n: u32| if n == u32::MAX { "unset".to_string() } else { n.to_string() };
-        Proc { pid: self.pid, ppid: t.ppid as i64, uid: t.uid as i64, auid: id(t.auid), ses: id(t.ses), comm: t.comm.clone(), exe, file: Some(file), at, line, first: None, cwd, live: false }
+        // its environment is gone with it. What it was called by is known from the start
+        let bare = std::str::from_utf8(&exe).is_ok_and(|e| is_interpreter(base(e))) && !private(&self.path) && line.as_ref().is_some_and(|l| !l.first().contains('/'));
+        let env = if bare { environ::called(&self.path) } else { Vec::new() };
+        Proc { pid: self.pid, ppid: t.ppid as i64, uid: t.uid as i64, auid: id(t.auid), ses: id(t.ses), comm: t.comm.clone(), exe, file: Some(file), at, line, first: None, cwd, env, live: false }
     }
 }
 
@@ -591,7 +595,7 @@ impl Procs {
 /// A process of which only the number is known.
 pub fn nobody(pid: i32) -> Proc {
     Proc { pid, ppid: -1, uid: -1, auid: "unknown".into(), ses: "unknown".into(), comm: Vec::new(), exe: Vec::new(), file: None, at: At::Exe,
-           line: None, first: None, cwd: None, live: false }
+           line: None, first: None, cwd: None, env: Vec::new(), live: false }
 }
 
 #[cfg(test)]
@@ -616,6 +620,45 @@ mod tests {
         let id = |p: &str| id_of(p).map_or((1, 1), |i| (kernel_dev(i.0), i.1));
         Box::new(Began { at, pid, path: path.into(), then: Some(Then { ppid: std::process::id() as i32, uid: 1000, auid: u32::MAX, ses: 7, comm: b"x".to_vec(), file: id(file), root: id("/"), cwd: id("."),
                                                               from: at, args: args.into(), cut: false, name: b"x".to_vec() }) })
+    }
+
+    /// The environment is read from a process that lives; of one that is gone the start tells by what name it was called.
+    #[test]
+    fn code_beside_a_script_of_a_package() {
+        let mut packages = Packages::new();
+        let real = |p: &str| std::fs::canonicalize(p).ok().and_then(|p| p.into_os_string().into_string().ok()).filter(|p| std::path::Path::new(p).is_file());
+        let (Some(python), Some(script)) = (real("/usr/bin/python3"), ["/usr/bin/lsb_release", "/usr/bin/pydoc3", "/usr/bin/py3compile"].iter().find_map(|s| real(s))) else { return };
+        if [&python, &script].iter().any(|f| packages.has(f) != Some(true)) {
+            eprintln!("not tested: no package has {} or {} here", python, script);
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("amod-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // it runs before the script
+        std::fs::write(d.join("sitecustomize.py"), "import time\ntime.sleep(60)\n").unwrap();
+        std::fs::write(d.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::os::unix::fs::symlink(&python, d.join("bin/python3")).unwrap();
+        let mut c = std::process::Command::new(&python).arg(&script).env("PYTHONPATH", &d).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = c.id() as i32;
+        while !read_process(pid).map_or(false, |q| q.exe == python.as_bytes() && !q.cmd().is_empty()) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let p = Procs::new().look(pid);
+        let w = whose(&p, &mut packages, &[], &[]);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert_eq!((p.ran(&python).beside, w), (vec![d.to_str().unwrap().to_string()], Whose::Foreign), "{:?}", p);
+        assert_eq!(whose(&Proc { env: Vec::new(), ..p }, &mut packages, &[], &[]), Whose::Packaged);
+        // gone: `python3`, found in the directory of a virtual environment
+        let venv = d.join("bin/python3").to_str().unwrap().to_string();
+        for (path, first, whose_is) in [(&venv, "python3", Whose::Foreign), (&venv, &venv[..], Whose::Foreign), (&python, "python3", Whose::Packaged), (&python, "/usr/bin/python3", Whose::Packaged)] {
+            let mut p = Procs::new();
+            p.did(Did::Exec(ran(1, i32::MAX, path, &python, &format!("{}\0{}\0", first, script))));
+            let p = p.at(i32::MAX, 2);
+            assert_eq!((whose(&p, &mut packages, &[], &[]), p.exe == python.as_bytes()), (whose_is, true), "{} {}", path, first);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

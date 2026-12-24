@@ -83,6 +83,8 @@ const HISTORY_SECONDS: f64 = 10.0;
 pub(crate) const EXEC_FIELDS: &[&str] = &[
     "ID", "SYSCALL.success", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.auid", "SYSCALL.ses", "SYSCALL.exe", "SYSCALL.LABELS",
     "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.argc", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
+    // what comes to an interpreter beside its script (environ.rs)
+    "EXECVE.ENV", "PATH.name",
 ];
 pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
 /// The same for a connection (EventID 3): of one that a rule drops no others are decoded (connection.rs).
@@ -605,8 +607,9 @@ mod tests {
         let (python, ld) = (python.as_str(), ld.as_str());
         const DPKG: &str = "/usr/bin/dpkg";
         let mut d = Detector::new();
-        let mut told = |exe: &str, argv: Value| {
-            let start = json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe}, "EXECVE": {"ARGV": argv}, "CWD": {"cwd": "/srv"}});
+        let mut told = |exe: &str, argv: Value, env: Value, name: &str| {
+            let start = json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe}, "EXECVE": {"ARGV": argv, "ENV": env}, "CWD": {"cwd": "/srv"},
+                               "PATH": [{"item": 0, "name": name, "nametype": "NORMAL"}, {"item": 1, "name": "/lib64/ld-linux-x86-64.so.2", "nametype": "NORMAL"}]});
             d.event(1, &picked(&start, EXEC_FIELDS), "10.0:1");
             let asked = d.event(106, json!({"SYSCALL": {"pid": 77, "exe": exe, "key": "tactic_discovery_policy"}}).as_object().unwrap(), "10.1:2");
             let traced = json!({"SYSCALL": {"SYSCALL": "ptrace", "pid": 77, "exe": exe, "ARGV": ["0x0", "0x0", "0x0", "0x0"], "key": "tactic_evasion_injection"}});
@@ -618,30 +621,40 @@ mod tests {
             assert_eq!(of(&asked, UNPACKAGED_DET), of(&traced, stealth::TRACED_DET));
             of(&asked, UNPACKAGED_DET).unwrap_or_default()
         };
-        for (exe, argv, want) in [
-            (python, json!(["python3", DPKG]), ""),
+        let none = || json!({});
+        for (exe, argv, env, name, want) in [
+            (python, json!(["python3", DPKG]), none(), "/usr/bin/python3", ""),
             // a directory that a package has in its list
-            (python, json!(["python3", "/var/tmp"]), "script /var/tmp"),
-            (python, json!(["python3", "."]), "script /srv"),
-            // called through a link in a directory of its own (a virtual environment)
-            (python, json!(["/tmp/v/bin/python3", DPKG]), "script /usr/bin/dpkg preload"),
-            ("/usr/bin/perl", json!(["perl", DPKG]), ""),
+            (python, json!(["python3", "/var/tmp"]), none(), "/usr/bin/python3", "script /var/tmp"),
+            (python, json!(["python3", "."]), none(), "/usr/bin/python3", "script /srv"),
+            // the environment
+            (python, json!(["python3", DPKG]), json!({"PYTHONPATH": "/tmp/x"}), "/usr/bin/python3", "script /usr/bin/dpkg preload"),
+            (python, json!(["python3", DPKG]), json!({"PYTHONPATH": "/usr/share", "HISTSIZE": "0"}), "/usr/bin/python3", ""),
+            (python, json!(["python3", "-E", DPKG]), json!({"PYTHONPATH": "/tmp/x"}), "/usr/bin/python3", ""),
+            (python, json!(["python3", DPKG]), json!({"PYTHONPATH": "/tmp/a%20b"}), "/usr/bin/python3", "script /usr/bin/dpkg preload"),
+            ("/usr/bin/perl", json!(["perl", DPKG]), json!({"PERL5OPT": "-MEvil"}), "/usr/bin/perl", "script /usr/bin/dpkg preload"),
+            ("/usr/bin/bash", json!(["bash", DPKG]), json!({"BASH_ENV": "/tmp/x"}), "/usr/bin/bash", "script /usr/bin/dpkg preload"),
+            ("/usr/bin/bash", json!(["bash", DPKG]), json!({"SSH_CONNECTION": "x"}), "/usr/bin/bash", ""),
+            // called through a link in a directory of its own (a virtual environment), by its path or through PATH
+            (python, json!(["/tmp/v/bin/python3", DPKG]), none(), "/tmp/v/bin/python3", "script /usr/bin/dpkg preload"),
+            (python, json!(["python3", DPKG]), none(), "/tmp/v/bin/python3", "script /usr/bin/dpkg preload"),
+            ("/usr/bin/perl", json!(["perl", DPKG]), none(), "/tmp/v/bin/perl", ""),
             // a program that has only the name of an interpreter, and one that no package brings
-            ("/tmp/python3", json!(["python3", DPKG]), "script /usr/bin/dpkg preload"),
-            ("/tmp/bash", json!(["bash", DPKG]), "script /usr/bin/dpkg preload"),
+            ("/tmp/python3", json!(["python3", DPKG]), none(), "/tmp/python3", "script /usr/bin/dpkg preload"),
+            ("/tmp/bash", json!(["bash", DPKG]), none(), "/tmp/bash", "script /usr/bin/dpkg preload"),
             // an interpreter that was in no list
-            (python, json!(["python3", "/tmp/x.py"]), "script /tmp/x.py"),
-            ("/usr/bin/luajit", json!(["luajit", "-e", "x()"]), "inline /usr/bin/luajit"),
+            (python, json!(["python3", "/tmp/x.py"]), none(), "/usr/bin/python3", "script /tmp/x.py"),
+            ("/usr/bin/luajit", json!(["luajit", "-e", "x()"]), none(), "/usr/bin/luajit", "inline /usr/bin/luajit"),
             // the loader, and one program that is many
-            (ld, json!(["ld.so", DPKG]), ""),
-            (ld, json!(["ld.so", "/tmp/x"]), "script /tmp/x"),
-            (ld, json!(["ld.so", "/usr/bin/bash", "/tmp/x.sh"]), "script /tmp/x.sh"),
-            ("/usr/bin/busybox", json!(["busybox", "sh", "/tmp/x.sh"]), "script /tmp/x.sh"),
+            (ld, json!(["ld.so", DPKG]), none(), ld, ""),
+            (ld, json!(["ld.so", "/tmp/x"]), none(), ld, "script /tmp/x"),
+            (ld, json!(["ld.so", "/usr/bin/bash", "/tmp/x.sh"]), none(), ld, "script /tmp/x.sh"),
+            ("/usr/bin/busybox", json!(["busybox", "sh", "/tmp/x.sh"]), none(), "/usr/bin/busybox", "script /tmp/x.sh"),
         ] {
             if (exe == ld || exe == "/usr/bin/busybox") && !std::path::Path::new(exe).exists() {
                 continue;
             }
-            assert_eq!(told(exe, argv.clone()), want, "{} {}", exe, argv);
+            assert_eq!(told(exe, argv.clone(), env.clone(), name), want, "{} {} {}", exe, argv, env);
         }
     }
 

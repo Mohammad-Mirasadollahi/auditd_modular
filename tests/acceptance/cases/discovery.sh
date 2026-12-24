@@ -124,13 +124,19 @@ time.sleep(1)' "$TAG-98c"
   python3 -X /usr/bin/zgrep "$o/x.py" "$TAG-98X"; perl -I /usr/bin/zgrep "$o/x.pl" "$TAG-98I"
   # a script of a package, and a module of one's own that an option loads beside it
   printf 'package List; opendir(my $d, "/proc"); readdir($d); 1;\n' > "$o/List.pm"; perl "-I$o" -MList /usr/bin/shasum "$TAG-98L" 2>/dev/null
-  py=$(readlink -f /usr/bin/python3)
+  # ... that the environment brings (a module in the place of one of the system), and that lies beside the name python was called by (pyvenv.cfg)
+  py=$(readlink -f /usr/bin/python3); own=$(packaged_script); mkdir -p "$o/e" "$o/v/bin" "$o/v/lib/${py##*/}/site-packages"
+  printf 'package strict; opendir(my $d, "/proc"); readdir($d); sub import {} sub unimport {} 1;\n' > "$o/e/strict.pm"
+  PERL5LIB="$o/e" perl /usr/bin/shasum "$TAG-98E" 2>/dev/null
+  echo 'home = /usr/bin' > "$o/v/pyvenv.cfg"; ln -s "$py" "$o/v/bin/python3"
+  echo 'import os; os.listdir("/proc")' > "$o/v/lib/${py##*/}/site-packages/x.pth"
+  ( PATH="$o/v/bin:$PATH"; export PATH; python3 "$own" -e /dev/null "$TAG-98V" )
   # a directory in the place of the script; the loader in front of the interpreter
   dir_main "$o/x.py" "$TAG-98Y"
   "$(python3 -I -c 'import re; print(re.search(r"/\S*/ld[-.]\S*", open("/proc/self/maps").read()).group())')" "$py" "$o/x.py" "$TAG-98D"
   rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 11 <<'P'
+  corr_check 98 13 <<'P'
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 report("DET-128 list of processes", t("-98a"), len(t("-98a")) == 1 and "DET-128" in dets(t("-98a")[0]) and "T1057" in t("-98a")[0]["EVENT"]["MITRE"])
@@ -143,7 +149,8 @@ c = [e for e in g if "/var/tmp/acc98." in json.dumps(e["EVENT"].get("Process", {
 report("a copy of ps is reported", c, len(c) == 1 and "DET-129" in dets(c[0]))
 for o, s in (("X", "/x.py"), ("I", "/x.pl")):
     r = t("-98" + o); report("DET-129 script behind -%s and a file of a package" % o, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
-r = t("-98L"); report("DET-129 module of an option beside a script of a package", r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"].get("Preload") is True)
+for o, s in (("L", "module of an option"), ("E", "module of PERL5LIB"), ("V", "virtual environment")):
+    r = t("-98" + o); report("DET-129 %s beside a script of a package" % s, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"].get("Preload") is True)
 import os.path
 r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
     or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
@@ -181,6 +188,11 @@ P
   # a script behind an option whose value is a file of a package; one of a package behind a value that is no file
   python3 -X /usr/bin/zgrep "$d/survey.py" kernel "$TAG-99option"
   own=$(packaged_script); python3 -W ignore "$own" -e /proc/net/arp "$TAG-99packaged" >/dev/null
+  # code from the environment beside a script of a package, here of another user's process; a directory of the system brings none
+  mkdir "$d/e"; chmod 755 "$d" "$d/e"; printf 'import time\nopen("/proc/net/arp").read()\ntime.sleep(1)\n' > "$d/e/sitecustomize.py"
+  PYTHONPATH="$d/e" setpriv --reuid=65534 --regid=65534 --clear-groups python3 "$own" -e /dev/null "$TAG-99user"
+  printf 'while read -r l; do :; done < /proc/net/arp\nsleep 1\n' > "$d/env"; BASH_ENV="$d/env" bash /usr/bin/zgrep -V "$TAG-99bashenv" >/dev/null
+  PYTHONPATH=/usr/share PS4='+${BASH_SOURCE}@${LINENO}(${FUNCNAME[0]-}): ' python3 "$own" -e /proc/net/arp "$TAG-99system" >/dev/null
   # an interpreter that is no shell and runs one-liners in scripts everywhere, with a program file of its own
   echo 'BEGIN { while ((getline l < "/proc/net/arp") > 0) n++ }' > "$d/x.awk"; awk -f "$d/x.awk" "$TAG-99awk"
   awk '{ n++ }' /proc/net/arp "/dev/null" "TAG=$TAG-99oneline"
@@ -189,7 +201,7 @@ P
   # installed tools: their exec events say it (DET-118), the watcher is silent
   ss -tln >/dev/null; ip neigh >/dev/null; lsmod >/dev/null; cat /etc/passwd /proc/net/tcp >/dev/null; id >/dev/null
   sleep 7; rm -rf "$d"
-  corr_check 99 13 <<'P'
+  corr_check 99 16 <<'P'
 g = [e for e in evs if eid(e) == 154]
 def t(x): return [e for e in g if tag + "-99" + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 def info(x, k): return [e for e in t(x) if "DET-130" in dets(e) and k in e["EVENT"]["Discovery"]["Information"]]
@@ -201,10 +213,12 @@ one("neighbours asked over netlink", "kernel", "neighbours", "T1018")
 one("a walk through the file system", "tree", "tree", "T1083")
 one("a shell that reads by itself", "shell", "neighbours", "T1018")
 one("a script behind -X and a file of a package", "option", "neighbours", "T1018")
+one("a module of PYTHONPATH beside a script of a package, another user's", "user", "neighbours", "T1018")
+one("BASH_ENV beside a script of a package", "bashenv", "neighbours", "T1018")
 one("a program file of awk", "awk", "neighbours", "T1018")
 one("a program of no package called python3", "named", "neighbours", "T1018")
 r = t("packaged"); report("a script of a package behind -W ignore: nothing", r, not r)
-r = t("oneline"); report("awk with its program in the command line: nothing", r, not r)
+r = t("system") + t("oneline"); report("one with PYTHONPATH=/usr/share, and awk with its program in the command line: nothing", r, not r)
 r = t("gone"); report("DET-130 a program called ps, gone at once", r, bool(r) and "T1049" in r[0]["EVENT"]["MITRE"])
 r = [e for e in t("files") if "DET-131" in dets(e)]
 report("DET-131 survey, once, with users read by a relative name", r, len(r) == 1 and len([e for e in g if "DET-131" in dets(e)]) == 1 and "users" in msg(r[0]) and {"T1087.001", "T1069.001"} <= set(r[0]["EVENT"]["MITRE"]))
