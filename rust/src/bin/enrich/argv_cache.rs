@@ -111,8 +111,7 @@ fn short(argv: Vec<String>) -> Vec<String> {
 }
 
 fn list_size(a: &[String]) -> usize {
-    // characters, not bytes, as the Python version counted them (same eviction order)
-    a.iter().map(|s| s.chars().count()).sum::<usize>() + 65 * a.len()
+    a.iter().map(|s| s.len() + 65).sum()
 }
 
 fn esize(e: &Entry) -> usize {
