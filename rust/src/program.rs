@@ -53,9 +53,12 @@ pub fn runs<A: AsRef<[u8]>>(exe: &str, mut argv: impl Iterator<Item = A>, cwd: O
     if shell || INTERPRETERS.contains(&name) {
         match program_in(name, argv) {
             Program::File(f) => {
+                // a longer one is no path (open(2), ENAMETOOLONG), and what a process runs is remembered: with arguments of 128 kB, 4 500 starts
+                // filled the memory that the enricher may have
+                let f = &f.as_ref()[..f.as_ref().len().min(libc::PATH_MAX as usize)];
                 let path = match cwd {
-                    Some(d) if !f.as_ref().starts_with(b"/") => String::from_utf8_lossy(&normalize_path(&[d, b"/", f.as_ref()].concat())).into_owned(),
-                    _ => String::from_utf8_lossy(f.as_ref()).into_owned(),
+                    Some(d) if !f.starts_with(b"/") => String::from_utf8_lossy(&normalize_path(&[d, b"/", f].concat())).into_owned(),
+                    _ => String::from_utf8_lossy(f).into_owned(),
                 };
                 return (path, "script");
             }
@@ -176,5 +179,11 @@ mod tests {
         }
         assert_eq!(cmd(&["a".into(), "b c".into()]), "a b c");
         assert!(ran("/usr/bin/x", &["x".repeat(100_000)], None, "").cmd.capacity() < 1100);
+        for cwd in [None, Some(&b"/srv"[..])] {
+            for name in ["/tmp/", "tmp/", "\u{e9}"] {
+                let r = ran("/usr/bin/python3", &["python3".into(), name.to_string() + &"x".repeat(100_000)], cwd, "");
+                assert!(r.kind == "script" && r.path.contains(name) && (4000..4200).contains(&r.path.len()), "{}", r.path.len());
+            }
+        }
     }
 }
