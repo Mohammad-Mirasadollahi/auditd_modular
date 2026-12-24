@@ -248,20 +248,23 @@ impl ArgvCache {
     }
 
     /// The entries that a file of dump_to() and later rows lacks, and whether it lacks all of the entry: those put since the last
-    /// save, and those used since then that are so far back that a restart, which keeps the newest, may leave them out. It does so
-    /// to a big entry when what is behind takes half of the room: a quarter is the limit here, for as much may come before the
-    /// entry is used again. The file has their command lines, so a mark is enough ([event id]: it was used again), as long as a
-    /// restart still knows the entry where the mark is. Rows instead of marks were 366 MB an hour for 300 processes with 30 kB
-    /// each (lab).
+    /// save, and those used since then that are so far back that a restart, which keeps the newest, may leave them out once more
+    /// came behind them: a quarter of the room behind them is the limit here, with what this save adds. The file has their command
+    /// lines, so a mark is enough ([event id]:
+    /// it was used again), as long as a restart still knows the entry where the mark is. With rows instead of marks, 8 000 processes
+    /// that all have events cost 411 MB an hour, not 96 (calculated).
     pub(crate) fn unsaved(&self) -> Vec<(std::rc::Rc<str>, bool)> {
-        let mut rows = self.rows;
+        let used = || self.order.range(self.saved + 1..).map(|(_, k)| (k, &self.d[&**k]));
+        // what is new comes behind all that the file has, whichever of them was used last
+        let new: f64 = used().filter(|(_, e)| e.row == 0.0).map(|(_, e)| self.part(e)).sum();
+        let (mut rows, mut end) = (self.rows, self.rows + new);
         let mut out = Vec::new();
-        for (_, k) in self.order.range(self.saved + 1..) {
-            let e = &self.d[&**k];
-            let behind = rows - e.row;
-            let all = e.row == 0.0 || behind >= if self.is_big(esize(e)) { 0.4 } else { 0.9 };
-            if all || behind >= 0.25 {
-                rows += self.part(e);
+        for (k, e) in used() {
+            let all = e.row == 0.0 || rows - e.row >= 0.9;
+            if all || end - e.row >= 0.25 {
+                let n = self.part(e);
+                rows += n;
+                end += if e.row == 0.0 { 0.0 } else { n };
                 out.push((k.clone(), all));
             }
         }
@@ -600,6 +603,37 @@ mod tests {
         d.load(&serde_json::json!([["k", ["x".repeat(131_000)], "exec"]]));
         assert!(c.fields("k") == d.fields("k") && c.fragment("k").unwrap().len() < 2 * LINE + 100);
         assert_eq!(short(vec!["x".repeat(131_000)]), shown(&[b'x'; 131_000], true));
+    }
+
+    /// However much came before its last use and behind it, between two saves: a restart after that knows it.
+    #[test]
+    fn a_command_line_in_use_between_two_saves() {
+        fn save(c: &mut ArgvCache, file: &mut Vec<u8>) {
+            let new = c.unsaved();
+            c.append_to(&new, file).unwrap();
+            c.appended(new.iter().map(|(k, _)| k));
+        }
+        for n in [40usize, 700, 9000] {
+            let fill = |c: &mut ArgvCache, name: &str, twentieths: usize| {
+                let part = (1 << 20) / (if n < 1000 { n + 330 } else { 2 * n + 300 }) / 20;
+                (0..twentieths * part).for_each(|i| c.put(&format!("{}{}", name, i), vec!["x".repeat(n)], "exec"));
+            };
+            for (before, behind) in (0..8).flat_map(|b| (0..20).map(move |a| (b, a))) {
+                let (mut c, mut file) = (ArgvCache::new(100_000, 1 << 20), Vec::new());
+                c.put("daemon", vec!["d".into()], "exec");
+                c.dump_to(usize::MAX, &mut file).unwrap();
+                c.dumped(usize::MAX);
+                fill(&mut c, "a", before);
+                save(&mut c, &mut file);
+                assert!(c.contains("daemon"));
+                fill(&mut c, "b", behind);
+                let there = c.d.contains_key("daemon");
+                save(&mut c, &mut file);
+                let mut d = ArgvCache::new(100_000, 1 << 20);
+                assert!(d.read_from(&mut &file[..]).is_some());
+                assert!(there && d.d.contains_key("daemon"), "{} bytes: {} and {} twentieths, {}", n, before, behind, there);
+            }
+        }
     }
 
     #[test]
