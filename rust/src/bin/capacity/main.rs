@@ -4,11 +4,12 @@
 //! without falling behind; measure it with tests/perf/stress.py --capacity and set it with
 //! deploy.sh --ceiling N (file /etc/auditd-modular/capacity.conf). docs/performance.md, "Raising the ceiling".
 //!
-//! Every second it reads:
-//!   - the event rate: new lines of Laurel's log, counted per second of their event ID timestamp (one JSON line
+//! It reads:
+//!   - every second the event rate: new lines of Laurel's log, counted per second of their event ID timestamp (one JSON line
 //!     is one event), the same definition as peak_events_per_s of scripts/measure.sh
-//!   - the kernel queue: backlog, backlog_limit and lost from the kernel audit status over netlink (AUDIT_GET,
-//!     linux/audit.h), without running auditctl (an exec every second would itself be audited)
+//!   - every second while many events come (100 a second), for 5 s after that and while the kernel queue is not empty, else every
+//!     5 s, and at the end of each window the kernel queue: backlog, backlog_limit and lost from the kernel audit status over
+//!     netlink (AUDIT_GET, linux/audit.h), without running auditctl (an exec would itself be audited)
 //!
 //! At the end of every window (default 60 s) with something to report it writes one line:
 //!   WARN  near_ceiling    the busiest second reached warn_pct (default 80) % of the ceiling
@@ -33,7 +34,7 @@ mod sources;
 mod top_mode;
 
 use std::os::unix::fs::MetadataExt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use auditd_modular::{audit_status, install_signals, now_s, sleep_s, stop_signal, strftime};
 use serde_json::{json, Value};
 use crate::conf::read_conf;
@@ -48,6 +49,16 @@ const TFMT: &str = "%Y-%m-%dT%H:%M:%S%z";
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+/// So many new events in a second: the queue can fill
+const BUSY: usize = 100;
+const QUIET: Duration = Duration::from_secs(5);
+
+/// Whether the kernel's status is asked for now (see audit_status() for what that costs). `calm`: so long ago is the last busy second. When auditd or
+/// Laurel stops for a moment, no event comes any more, and just then the queue fills.
+fn ask(calm: Duration, backlog: i64, since: Duration, window_ends: bool) -> bool {
+    calm < QUIET || backlog != 0 || since >= QUIET || window_ends
 }
 
 fn opt(v: i64) -> Value {
@@ -108,6 +119,7 @@ fn main() {
     let mut events = 0i64;
     let mut lost0 = lost;
     let mut alerted = false;
+    let (mut asked, mut busy) = (Instant::now(), Instant::now());
     while stop_signal() == 0 {
         sleep_s(1.0);
         if stop_signal() != 0 {
@@ -121,17 +133,24 @@ fn main() {
         let window = if window_override != 0 { window_override } else { conf.window };
         let ceiling = conf.ceiling;
         cnt.poll();
-        match audit_status() {
-            Ok(s) => {
-                backlog = s.backlog as i64;
-                limit = s.backlog_limit as i64;
-                lost = s.lost as i64;
-                // the counter was reset (auditctl --reset-lost): what it counts now is new
-                if lost < lost0 {
-                    lost0 = 0;
+        let ends = win_start.elapsed().as_secs_f64() >= window as f64;
+        if cnt.fresh >= BUSY {
+            busy = Instant::now();
+        }
+        if ask(busy.elapsed(), backlog, asked.elapsed(), ends) {
+            asked = Instant::now();
+            match audit_status() {
+                Ok(s) => {
+                    backlog = s.backlog as i64;
+                    limit = s.backlog_limit as i64;
+                    lost = s.lost as i64;
+                    // the counter was reset (auditctl --reset-lost): what it counts now is new
+                    if lost < lost0 {
+                        lost0 = 0;
+                    }
                 }
+                Err(e) => eprintln!("audit status: {}", e),
             }
-            Err(e) => eprintln!("audit status: {}", e),
         }
         max_backlog = max_backlog.max(backlog);
         for (t, n) in cnt.take_complete(now_s()) {
@@ -150,8 +169,8 @@ fn main() {
                 }
             }
         }
-        let elapsed = win_start.elapsed().as_secs_f64();
-        if elapsed >= window as f64 {
+        if ends {
+            let elapsed = win_start.elapsed().as_secs_f64();
             let mut reasons: Vec<&str> = Vec::new();
             if lost > lost0 {
                 reasons.push("records_lost");
@@ -198,5 +217,20 @@ fn main() {
         if duration > 0.0 && start.elapsed().as_secs_f64() >= duration {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_the_kernel_is_asked() {
+        let s = Duration::from_secs;
+        let long = s(60);
+        assert!(!ask(long, 0, s(1), false) && !ask(s(5), 0, s(4), false));
+        assert!(ask(s(0), 0, s(1), false) && ask(long, 1, s(1), false) && ask(long, 0, s(5), false) && ask(long, 0, s(1), true));
+        // many came a moment ago, and none do now
+        assert!(ask(s(4), 0, s(1), false));
     }
 }

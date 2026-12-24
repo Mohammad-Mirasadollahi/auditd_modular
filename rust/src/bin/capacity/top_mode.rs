@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
+use auditd_modular::process::read_text;
 use auditd_modular::{audit_status, sleep_s, stop_signal, strftime};
 use crate::counter::Counter;
 use crate::sources::{source_key, top};
@@ -34,7 +35,7 @@ fn daemon_ticks() -> HashMap<&'static str, u64> {
             None => continue,
         };
         // fields after the last ')' (the command name may hold spaces): state is field 3, utime 14, stime 15
-        if let Ok(st) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+        if let Ok(st) = read_text(format!("/proc/{}/stat", pid)) {
             if let Some(p) = st.rfind(')') {
                 let f: Vec<&str> = st[p + 1..].split_whitespace().collect();
                 let t = f.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
