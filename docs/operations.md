@@ -211,12 +211,14 @@ in near real time**: root can delete local logs, so detection depends on the eve
 `sh scripts/deploy.sh --integrity --apply` installs `/usr/local/sbin/auditd-modular-integrity` and a systemd timer
 (every 15 minutes, first run 5 minutes after boot). It compares SHA-256 hashes of the loaded kernel rules
 (`auditctl -l`), the enabled flag, the rule and config files, and the auditd/auditctl/augenrules/Laurel binaries
-against a baseline in `/var/lib/auditd-modular/`, and checks that auditd and Laurel are running.
+against a baseline in `/var/lib/auditd-modular/`, and checks that auditd and Laurel are running. Every file is hashed at every
+run. Only the check of the skip rule is remembered: its answer depends on the kernel, the loaded rules and the generated file, so it is
+asked again when one of them changed, after each start of the host, once a day, and at every run while the answer is not good.
 The result is written into the audit trail as a `USER` record (`auditctl -m`), text
 `auditd-modular-integrity OK: ...` or `auditd-modular-integrity ALERT: changed: kernel-rules, file /etc/...`,
 and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down).
 - SIEM: alert on `ALERT`, and on no `OK` message for more than 30 minutes (timer stopped or host silent).
-- `ALERT: lost N audit records since the last check` means the kernel queue was full and records were dropped
+- `ALERT: lost N audit records since the last check` (counted at the start of each run) means the kernel queue was full and records were dropped
   (`--backlog_wait_time 0` drops instead of stalling the host): a flood (possibly an attempt to hide activity) or
   sustained overload. Look at the top keys/exe of that window (`scripts/measure.sh`) and the kernel log
   (`audit: backlog limit exceeded`).
@@ -256,6 +258,10 @@ Run `auditd-modular-capacity --top 60` as root: CPU of each part of the pipeline
 and the programs that make the most events, with what the config file drops and a hint per program
 ([performance.md](performance.md#what-uses-the-resources-auditd-modular-capacity---top)). It writes nothing; a capacity
 `WARN`/`ALERT` line names the same top sources for the window it reports.
+
+Each watcher and the enricher has a limit for its memory (`MemoryMax=` in its unit, 64 to 512 MB) and since 2026-12-23 one for what it has
+in swap (`MemorySwapMax=64M`). The kernel ends a service that passes both, and systemd starts it again within seconds: `systemctl show -p NRestarts
+auditd-modular-enumwatch` counts that, and its end is EventID 4. What a service takes now is in `systemctl status`.
 
 ### Network trusted list
 With the enricher, the trusted programs are `builtin-net-*` rules of the config file; add this host's own (a UDP log

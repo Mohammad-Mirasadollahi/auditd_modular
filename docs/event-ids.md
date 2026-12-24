@@ -105,7 +105,7 @@ connection. The original records stay unchanged next to `EVENT`.
 | 116 | ExploitPrimitive | a kernel feature often used by exploits (`userfaultfd`, `AF_ALG` socket by a non-root user) | — |
 | 120 | KernelModuleUnload | a kernel module was unloaded | — |
 | 121 | KernelImageLoad | a new kernel was loaded (`kexec`) | — |
-| 122 | BpfProgram | an eBPF program or map was used (`bpf` syscall, kernel `BPF` record: load/unload). An `op=UNLOAD` comes without a process; the `LOAD` with the same `prog-id` names it ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
+| 122 | BpfProgram | an eBPF program or map was made, loaded, attached, opened, written or taken away (`bpf` syscall, kernel `BPF` record: load/unload). Not recorded: reading the entries of a map that is open already, also through a descriptor that another process handed over, and reading type information (BTF). An `op=UNLOAD` comes without a process; the `LOAD` with the same `prog-id` names it ([performance](performance.md#skip-rule-for-unwatched-syscalls)) | — |
 | 123 | SocketFilterAttach | a BPF filter was attached to a socket | — |
 | 124 | IoUringSetup | an io_uring instance was created (its I/O bypasses syscall auditing) | — |
 | 125 | NetworkBind | a process bound a network port (`bind`), or listens on one that the kernel chose without a `bind` (discovery watcher, `auditd-modular-enumwatch LISTEN_UNBOUND`) | — |
@@ -686,7 +686,7 @@ auditd-modular-procwatch KILLED pid=27089 ppid=27077 uid=0 signal=9 signame=SIGK
 | `pid`, `ppid` | the process and its parent (from the kernel event) |
 | `signal`, `signame` | the signal that ended it (`exit_code & 0x7f`; [wait(2)](https://man7.org/linux/man-pages/man2/wait.2.html) `WTERMSIG`) |
 | `core` | `yes` when a core dump was written (`exit_code & 0x80`, `WCOREDUMP`) |
-| `uid`, `comm`, `cmdline` | owner, name and command line (first 256 bytes), read from `/proc` when the process executed its program (`info=exec`) or when the watcher started (`info=start`); a forked child that never executed a program gets its parent's (`info=parent`); `info=none` if neither is known. These come from the process, so they are the last fields. A value of printable ASCII without a space, `"`, `'` or `\` is quoted; any other value is hex (`736C656570203330` = `sleep 30`), like audit's own untrusted strings (the kernel's rule: `"` or a byte below 0x21 or above 0x7e). A space must be hex: auparse splits a record at spaces also inside quotes, so `cmdline="sleep 30 res=failed"` would add a field `res` (lab, 2026-12-15). |
+| `uid`, `comm`, `cmdline` | owner, name and command line (first 256 bytes), read from `/proc` when the process executed its program (`info=exec`) or when the watcher started (`info=start`); a forked child that never executed a program gets its parent's (`info=parent`); `info=none` if neither is known; `info=gone` (`uid=-1`, both names empty) for a program that was killed before the watcher had read it, never its parent's or its predecessor's values: when more than 20 programs start in a second they are read together every 50 ms. The exec event of the same `pid` has the rest. These come from the process, so they are the last fields. A value of printable ASCII without a space, `"`, `'` or `\` is quoted; any other value is hex (`736C656570203330` = `sleep 30`), like audit's own untrusted strings (the kernel's rule: `"` or a byte below 0x21 or above 0x7e). A space must be hex: auparse splits a record at spaces also inside quotes, so `cmdline="sleep 30 res=failed"` would add a field `res` (lab, 2026-12-15). |
 
 Who killed it: the 112 event whose `OBJ_PID.opid` is the same `pid`, just before. No 112 event means the kernel
 ended it (or the sender is a kernel feature listed above). Process lifetime: the 1 event of the same `pid`
@@ -705,7 +705,9 @@ Ways around it, and what records them:
 
 
 ### Programs deleted or replaced while they run (process watcher)
-Every 5 s the watcher reads `/proc/PID/exe` of every process. A program file with link count 0 (deleted, or replaced
+The watcher knows which file each process runs: it reads `/proc/PID/exe` of the processes that the kernel names as new or as running
+another program, and of all every 30 s. Every 4 s it asks each file that runs for the number of its names, by way of one of its processes.
+A program file with link count 0 (deleted, or replaced
 by `rename`: its name now points to another file) or a `memfd_create` file gives one `USER` record, EventID 25:
 
 ```
@@ -715,10 +717,11 @@ auditd-modular-exewatch DELETED pid=4242 uid=0 dev=252:0 inode=1051590 processes
 `MEMFD` instead of `DELETED` for a memfd (DET-087; DELETED is DET-086); `processes` is the number of processes that
 run the file; `at=start` for what was there when the watcher started. Each file (`dev`, `inode`) is reported once
 while processes run it; a file run only by processes that did not run it at the previous look is reported again (an
-inode number is reused once the file is gone). A process that ends within 5 s of the change is not seen. Package
+inode number is reused once the file is gone). A process that ends within 4 s of the change is not seen, and a process that
+puts another file in the place of its own without starting it (`prctl`, `PR_SET_MM_EXE_FILE`) within 30 s. Package
 upgrades replace the files of running services: one record per such program until it is restarted. Reading the link
 of another user's process needs `CAP_SYS_PTRACE` (proc_pid_exe(5)); without it the watcher writes `WARN exe watch
-cannot read ...` once (EventID 142). At most 100 records a scan; the rest is counted in `ALERT exe watch dropped=N`.
+cannot read the executable of N processes ...` once (EventID 142). At most 100 records a scan; the rest is counted in `ALERT exe watch dropped=N`.
 
 ### State of the host (process watcher)
 Every two seconds the process watcher looks for what no audit rule can record. Each finding is one `USER` record:
@@ -734,9 +737,9 @@ auditd-modular-hostwatch MEMORY_OPEN target_pid=900 target=sshd pid=4242 uid=0 c
 | Record | EventID | Fields |
 | :--- | ---: | :--- |
 | `SOCKET_SHELL` | 150, DET-097 | `via`: `socket` (`fd` is the descriptor), `parent`, `pipe` or `pty` (`carrier` is the pid of the process that holds the connection and the other end of what the shell reads); `proto`, `local`, `peer`; `kind`: `shell`, `interpreter` or `program`, a label |
-| `CPU_NETWORK` | 156, DET-098 | `seconds`, `percent` of one core since the busy time began; the connection as above. `auditd-modular-procwatch --busy-scan SECONDS` does the same look once, with another limit, on standard output |
+| `CPU_NETWORK` | 156, DET-098 | `seconds`, `percent` of one core since the busy time began; the connection as above. Looked for every 10 s while the host uses half a core or more, else once a minute. `auditd-modular-procwatch --busy-scan SECONDS` does the same look once, with another limit, on standard output |
 | `KERNEL_HELPER` | 152, DET-101 | `name`: `core_pattern`, `modprobe`, `hotplug`, `poweroff_cmd`, `uevent_helper`, or `release_agent:` with the controllers of the cgroup v1 hierarchy; `old`, `new` |
-| `HIDDEN_PROCESS` | 151, DET-108 | `proc`: whether `/proc/PID` can be opened by name |
+| `HIDDEN_PROCESS` | 151, DET-108 | `proc`: whether `/proc/PID` can be opened by name. Every 30 s the kernel's own number of threads is compared with those of the listed processes; three times too few in a row, and every pid is asked at once. Beside that a slow pass asks all pids, for a rootkit that changes the number too: those up to the last one given within 2 hours, the rest within 24 hours (15 minutes and 2 hours where the numbers cannot be compared: in a container, or when something begins or ends all the time) |
 | `MEMORY_OPEN` | 10, DET-114 | `target_pid`, `target`: whose memory; `pid`: who opened it, `unknown` when it was already gone |
 
 `comm`, `cmdline`, `old` and `new` are quoted or hex as in the `KILLED` record. More than 50 findings in one look are
@@ -750,7 +753,7 @@ watched for one reader, and nearly every program opens `/etc/passwd`. Three sour
 | Source | What it shows |
 | :--- | :--- |
 | kernel probes on functions that only print or dump a table ([kprobetrace](https://docs.kernel.org/trace/kprobetrace.html), an ftrace instance of its own) | the list of processes; connections, neighbours, routes and interfaces, from `/proc/net` or over netlink; modules; mounts; DMI data; CPU and kernel version |
-| [fanotify(7)](https://man7.org/linux/man-pages/man7/fanotify.7.html) on a few files, by inode | users, groups, `hosts`, `resolv.conf`, `os-release`, `fstab`, `crontab`, logins, logs and the journal, the package list |
+| [fanotify(7)](https://man7.org/linux/man-pages/man7/fanotify.7.html) on a few files, by inode | users, groups, `hosts`, `resolv.conf`, `os-release`, `fstab`, `crontab`, logins, logs and the journal, the package list; and, in the same order, the files that are opened to start a program, which tells what a process was when it opened one of these |
 | a count of the directories each thread reads, made in the kernel ([histogram trigger](https://docs.kernel.org/trace/histogram.html)) | a walk through the file system |
 
 ```
@@ -765,10 +768,10 @@ auditd-modular-enumwatch LISTEN_UNBOUND proto=tcp port=41234 pid=4242 ...
 
 | Field | Meaning |
 | :--- | :--- |
-| `how`, `count` | `list`, or `lookup` with the number of pids tried by name without a listing (100 within 10 s) |
+| `how`, `count` | `list`, or `lookup` with the number of pids tried by name without a listing (100 within 10 s; the kernel counts them, so the record comes up to 3 s later) |
 | `what` | `processes`, `connections`, `neighbours`, `modules`, `hardware`, `software`, `logs`, `logins`, `schedule`, `tree`: one is enough for a `HOST_INFO`; `network`, `mounts`, `system`, `users`, `groups`: libraries read them in every program, so they count for a `HOST_SURVEY` only |
-| `by` | the five kinds came from one `process`, or from the children of one `parent` |
-| `state` | `live`, or `gone`: the process ended before the watcher looked. An interpreter (Python, Perl, ...) is read when it starts, so its script is known all the same. For another program `exe` is the path it was executed by (from the kernel's exec tracepoint), `ppid`, `uid`, `auid`, `ses` are `unknown`, `cmdline` is empty; `EVENT.Process` has them when the enricher saw its exec event |
+| `by` | the five kinds came from one `process`, or from the children of one `parent`. Opens of the `users`, `groups`, `network`, `system` and `mounts` files are told up to 3 s later, for the program that opened them. Where that is not certain (the process ran a program of a package and one of no package, and the second was started through the loader or is on a file system mounted after the watcher started), for the one of no package |
+| `state` | `live`, or `gone`: the process ended, or runs another program, before the watcher looked. Then the fields are those that the kernel told when the program started: `ppid`, `uid`, `auid`, `ses`, the first 256 bytes of the arguments (`cmdline` ends with `...` when there were more), and as `exe` the path it was executed by; `EVENT.Process` has the rest when the enricher saw its exec event. A path that leads to another file by now is written as the name the program was called by, a very long one as `.../NAME`, a program in memory as `/memfd:NAME (deleted)`. Where the kernel tells only the path (older than 6.6, or without BTF), `ppid`, `uid`, `auid`, `ses` are `unknown` and `cmdline` is empty |
 | `comm`, `exe`, `cmdline` | quoted or hex as in the `KILLED` record, at most 1 024 bytes |
 
 **Whose program.** `PROCESS_LIST` is written for every program but the known tools (ps, top, pgrep, pidof, lsof, fuser, ss,
@@ -789,8 +792,14 @@ calls that count, so ordinary ones cost nothing more. They ask nothing about the
 | `AGENT_CONNECT` | 109, DET-113 | a connection to an SSH or GPG agent of a user that is neither the process's uid nor its login uid |
 | `LISTEN_UNBOUND` | 125, DET-030 | `listen` on a TCP socket without a port; `port` is what the kernel chose |
 
-One process is reported once in 10 seconds for the same act and object. They read arguments by name, which needs kernel 6.6 or
-later with BTF; without it `WARN probes missing=...` (EventID 142) names them and the audit rules remain.
+One process is reported once in 10 seconds for the same act and object. They read arguments by name, which needs kernel 6.6 or later with
+BTF; without it `WARN probes missing=...` (EventID 142) names them and the audit rules remain.
+(`lookup` in that list: pids tried by name are not counted.)
+
+What comes again and again says nothing new. From the fifth time within 10 seconds on the kernel leaves it out for a while: a thread of an
+installed program that lists the processes or reads the same table for 10 minutes (of any other program for 10 seconds), a reader of one process's
+memory for 10 seconds, connections to a socket that is no agent's for a minute. It is heard again within 0.2 s when the thread starts another program,
+and the sockets when an agent starts.
 
 The same program, command line and user is reported once in 10 minutes for each kind, a survey once for each parent. Own
 state: EventID 142 (`INFO started ... probes=N files=N`, `INFO stopping`, `WARN not started`, `WARN files not watched`, `ALERT
@@ -829,8 +838,10 @@ The enricher puts the numbers into `EVENT`, so a search does not read text:
 | `BytesSent`, `BytesReceived`, `Connections`, `DurationSeconds` | of this record only; add up the records of a long transfer. `Connections` stops at 1 024 |
 | `DestinationNetwork` | `net` of `NEW_SENDER` |
 
-`EVENT.Process` is the program of the process's exec event, or what the record says. More than 100 `FLOW` records a second are counted in
-`ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). Limits: the registry,
+`EVENT.Process` is the program of the process's exec event, or what the record says; `state=gone` means what it does in the records of the [discovery
+watcher](#what-programs-learn-about-the-host-discovery-watcher). `FLOW` records go to the audit trail only (`--print` also prints them, when the watcher is run by
+hand); the alerts and its own state go to the journal too. More than 100 `FLOW` records a second are counted in `ALERT dropped=N uncounted=M` (EventID 142; `M`:
+entries for which the kernel's tables had no room, or the watcher's own of 16 384 flows and 8 MB, where the quiet ones that sent least make room first). Limits: the registry,
 [DET-132 to DET-134](detection-registry.md#exfiltration-det-132-to-det-134).
 
 ### Data gathered on this host (collection watcher)
@@ -867,9 +878,10 @@ doing the same to the same object is told once in 10 minutes. The enricher adds:
 | `Files`, `FilesWritten`, `Bytes`, `Size`, `Port` | the numbers of the record |
 | `Format`, `By`, `On`, `FileSystem` | `format`, `by`, `on`, `fs` |
 
-`EVENT.Process` is the program of the process's exec event, or what the record says; `EVENT.Program` tells whether a package has it. More than 50 records a second are
-counted in `ALERT dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). A kernel function that is missing is named in `WARN probes
-missing=..`. Limits of each: the registry, [DET-135 to DET-155](detection-registry.md#collection-det-135-to-det-155).
+`EVENT.Process` is the program of the process's exec event, or what the record says (`state=gone`: as with the [discovery
+watcher](#what-programs-learn-about-the-host-discovery-watcher)); `EVENT.Program` tells whether a package has it. More than 50 records a second are counted in `ALERT
+dropped=N uncounted=M` (EventID 142; `M`: entries for which the kernel's tables had no room). A kernel function that is missing is named in `WARN probes missing=..`.
+Limits of each: the registry, [DET-135 to DET-155](detection-registry.md#collection-det-135-to-det-155).
 
 ### What hides (stealth watcher)
 `auditd-modular-stealthwatch` (its own service, `deploy.sh --stealthwatch`, Linux 6.6 with BTF) compares what a program, process, account or service claims to be with
@@ -884,7 +896,7 @@ auditd-modular-stealthwatch KNOCK raddr=192.0.2.7 ports=7000,8000,9000 opened=22
 | Record | EventID, DET | When |
 | :--- | :--- | :--- |
 | `PROGRAM signs=.. kind=file\|script file=..` | 166 | a program or script of no package starts and has one of the signs below |
-| `PROCESS signs=..` | 167 | a running process has one; looked for every five seconds in its first 20 s, then every 15 s, `delay` at once |
+| `PROCESS signs=..` | 167 | a running process has one; looked for every five seconds in its first 20 s, then every 15 s, in a program of a package every minute; `delay` at once |
 | `HIDDEN_MODULE name=.. seen=proc\|sysfs\|ftrace` | 168, DET-169 | a kernel module is in one of the lists only, at two looks ten seconds apart; `seen`: where it is |
 | `KERNEL_HOOK function=.. by=.. module=..` | 168, DET-169 | code of a module is called for a kernel function |
 | `PROCESS_COVERED target_pid=N fs=..` | 168, DET-170 | something is mounted at `/proc/N` |
@@ -895,7 +907,7 @@ auditd-modular-stealthwatch KNOCK raddr=192.0.2.7 ports=7000,8000,9000 opened=22
 | `ACCOUNT signs=.. uid=N name=.. like=..` | 169, DET-173 | `/etc/passwd` has such an account, at the start and after each change |
 | `SERVICE signs=.. unit=.. like=.. runs=..` | 169, DET-174 | a unit file of no package looks like one of a package |
 | `PACKET_LISTENER socket=packet\|raw` | 170, DET-175 | a program of no package has such a socket |
-| `KNOCK raddr=.. ports=.. opened=N` | 170, DET-175 | 3 to 10 different closed ports within 10 seconds, then a connection within 30 |
+| `KNOCK raddr=.. ports=.. opened=N` | 170, DET-175 | 3 to 10 different closed ports within 10 seconds, then a connection within 30; told up to a second later |
 
 | Sign | DET | Meaning |
 | :--- | :--- | :--- |
@@ -927,15 +939,16 @@ The same signs of the same program and user are told once a day. The enricher ad
 | `Name`, `Like` | of an account or a unit |
 | `Socket`, `SourceIp`, `Ports`, `Opened` | of 170 |
 
-`EVENT.Process` is the program of the process's exec event, or what the record says. More than 50 records a second are counted in `ALERT dropped=N lost=N` (EventID 142;
-`lost`: lines of the kernel's trace that were overwritten). A kernel function that is missing is named in `WARN probes missing=..`. Limits of each: the registry,
-[DET-156 to DET-182](detection-registry.md#stealth-det-156-to-det-182).
+`EVENT.Process` is the program of the process's exec event, or what the record says (`state=gone`: as with the [discovery
+watcher](#what-programs-learn-about-the-host-discovery-watcher)). More than 50 records a second are counted in `ALERT dropped=N lost=N` (EventID 142; `lost`: lines
+of the kernel's trace that were overwritten). A kernel function that is missing is named in `WARN probes missing=..`. Limits of each: the registry, [DET-156 to
+DET-182](detection-registry.md#stealth-det-156-to-det-182).
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any
 audit record. `auditd-modular-dnswatch` (its own service) reads the DNS packets of every interface, loopback
 included, from a packet socket ([packet(7)](https://man7.org/linux/man-pages/man7/packet.7.html)) with a kernel
-filter that passes only UDP port 53 ([Linux Socket Filtering](https://www.kernel.org/doc/html/latest/networking/filter.html)),
+filter that passes only port 53 ([Linux Socket Filtering](https://www.kernel.org/doc/html/latest/networking/filter.html)),
 and writes one `USER` record per query when the answer arrives, EventID 22:
 
 ```
@@ -946,9 +959,9 @@ auditd-modular-dnswatch QUERY pid=4242 ppid=4100 uid=1000 type=A status=NOERROR 
 | :--- | :--- |
 | `pid`, `ppid`, `uid`, `exe`, `comm`, `cmdline` | the process that sent the query (see `owner`); `pid=-1` when it was not found. `exe` and `cmdline` hold at most 1024 bytes (a longer value is cut and ends with `...`): the kernel cuts the text of a `USER` record at 8560 characters (`AUDIT_MESSAGE_TEXT_MAX`, linux/audit.h), and they come last, after `name` and `results` |
 | `type` | the question type (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `PTR`, `SRV`, `HTTPS`, ... or `TYPEn`) |
-| `status` | the answer code (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, ...; [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 4.1.1), or `TIMEOUT` when no answer came within 3 s, or `MALFORMED`: a packet to port 53 that is not a DNS query the watcher can read (no question, a label longer than 63 bytes, cut short); `type` is then `TYPE0` and `name` the first 64 bytes after the header. Data can leave in any packet to port 53, so these are recorded, not dropped |
+| `status` | the answer code (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, ...; [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 4.1.1), or `TIMEOUT` when no answer came within 3 s, before the same socket sent another query with the same number, or before the watcher was stopped, or `MALFORMED`: a packet to port 53 that is not a DNS query the watcher can read (no question, a label longer than 63 bytes, cut short); `type` is then `TYPE0` and `name` the first 64 bytes after the header. Data can leave in any packet to port 53, so these are recorded, not dropped |
 | `answers`, `results` | the number of answer records; the `A` and `AAAA` addresses and `CNAME` targets among them, each followed by `;` |
-| `server`, `sport`, `latency_ms` | the server the query went to, the source port of the query, the time to the answer |
+| `server`, `sport`, `latency_ms` | the server the query went to, the source port of the query, the time between the packets of the query and of its answer (of a `TIMEOUT`: the time waited) |
 | `name` | the name asked for (first question) |
 
 Values a remote server or a process controls (`exe`, `comm`, `name`, `results`, `cmdline`) are quoted, or written
@@ -958,11 +971,11 @@ in hex when they hold a space, a quote or a non-printable byte, as audit writes 
 
 | `owner` | How | Exact |
 | :--- | :--- | :--- |
-| `audit` | the `connect`/`sendto`/`sendmsg`/`sendmmsg` record of module 50 (key `tactic_c2_network_out`) for the same socket: the watcher reads the audit trail as it is written (the audit multicast group, `CAP_AUDIT_READ`) and, for a send to port 53, reads the socket of descriptor `a0` of that process while it is open; the socket that sent the packet is looked up by its addresses and ports in the kernel's socket table ([sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)); the two have the same inode | yes (socket inode) |
-| `found` | as `audit`, but without its audit record: the process that holds `socket:[inode]` in `/proc/PID/fd` ([proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)) | yes |
+| `audit` | the `connect`/`sendto`/`sendmsg`/`sendmmsg` record of module 50 (key `tactic_c2_network_out`) for the same socket: the watcher reads the audit trail as it is written (the audit multicast group, `CAP_AUDIT_READ`) and, for a send to port 53, reads the socket of descriptor `a0` of that process while it is open (the trail is read when a query was seen); the socket that sent the packet is looked up by its addresses and ports in the kernel's socket table ([sock_diag(7)](https://man7.org/linux/man-pages/man7/sock_diag.7.html)); the two have the same inode | yes (socket inode) |
+| `found` | as `audit`, but without its audit record (a sender in the rules' never list, io_uring): the process that holds `socket:[inode]` in `/proc/PID/fd` ([proc_pid_fd(5)](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)). Looked for after 3 ms, or 1 ms when the answer is there, among the last senders found so and the 16 newest processes of the socket's user, after 20 ms among all; one search for all queries that wait, at most a fifth of a processor | yes |
 | `audit-near` | the socket closed before either way could read it; the one process that sent to that server within 0.5 s (audit record) | inferred |
 | `audit-ambiguous` | as `audit-near`, but more than one process sent to that server then: the nearest in time | no: a guess |
-| `gone` | not found (module 50 not loaded, or its record lost) | — |
+| `gone` | not found (module 50 not loaded, or its record lost; a sender without an audit record that closed its socket within 1 to 3 ms) | — |
 
 Lab (installed service; `getent`, `python3`, `curl` and `dig` started 5 at a time, to the network server and to
 the local resolver): 147 queries, 146 named the right program, 141 of them exactly (`audit` or `found`), 4
@@ -1002,7 +1015,8 @@ second (before the filter: 1.25 % of one core); ≈ 0.4 ms of CPU per query (3.6
 a test program that opens a socket per query; 7.7 % before these changes). Each query also gives the audit record
 of its send (module 50) and the `USER` record.
 
-**Volume and limits.** At most 200 records a second; the rest, and packets the kernel dropped (queue 8 MiB), are
+**Volume and limits.** At most 200 records a second, counted when the query is seen; the rest (the resolver's own are not told apart from
+others there), and packets the kernel dropped (queue 8 MiB), are
 counted in `ALERT dropped=N` (EventID 142) at most every 10 s. At most 10 000 queries wait for an answer. The
 watcher writes `INFO started` and `INFO stopping ... queries=N socket_open=N found=N resolver_skipped=N` (142); only these go
 to the journal too, queries go to the audit trail only (`--print` also prints them, when it is run by hand). Its rights:
@@ -1103,8 +1117,9 @@ buffer lost). It runs as root (tracefs is root's) with only `CAP_SYS_PTRACE` (`/
 shells), `CAP_DAC_READ_SEARCH` (history files in homes closed to others, read only) and `CAP_AUDIT_WRITE`. Without
 `--tty-audit` the list of users is empty: no typed line is recorded.
 
-A bash that is not `/usr/bin/bash` (a renamed copy, one deleted after its start, the bash of a container) is probed too, once
-a process of it with a terminal is seen (looked for every second), whatever its name: its program has bash's functions.
+A bash that is not `/usr/bin/bash` (a renamed copy, one deleted after its start, the bash of a container) is probed too, whatever its
+name: its program has bash's functions. The kernel tells which programs start with a terminal or get one (instance
+`auditd-modular-shellwatch-tty`), and their files are looked at within a second; without that probe, all processes every second.
 
 Not seen by the watcher (TTY auditing still has them, late): shells other than bash (zsh, fish, ksh), a bash without its
 symbol table (static and stripped), `bash --noediting` (it does not call readline; its history is still followed), and
@@ -1148,7 +1163,7 @@ of the same file (key `tactic_evasion_history`, DET-060):
 | `Linked` | DET-095 | the history file is now a symbolic link to `Target`; also told at each start of the watcher |
 | `Cleared` | DET-096 | the list was emptied (`history -c`), at most once in ten minutes for a shell. Not reported when the file is read again right after it and has every entry (`PROMPT_COMMAND='history -a; history -c; history -r'`) |
 | `EntryDeleted` | DET-096 | entries were deleted from the list; `Calls` = how many times |
-| `Emptied`, `FileDeleted`, `Replaced` | DET-096 | the file has no lines, is gone, or is no regular file any more |
+| `Emptied`, `FileDeleted`, `Replaced` | DET-096 | the file has no lines, is gone, or is no regular file any more (also: larger than what is compared, 8 MiB a file and 500 000 lines a user) |
 | `LinesRemoved` | DET-096 | lines are missing or changed; `Removed`, `Left`, `Added` count them |
 | `LinesInserted` | DET-096 | nothing is missing, but new lines are not at the end |
 
@@ -1168,6 +1183,8 @@ Limits:
 - In a bash that was open before the watcher started, a first line kept out by `HISTIGNORE` counts as a repetition (one after a
   space does not).
 - A change undone within two seconds, and changes while the watcher is stopped, are not compared; the writes are still recorded.
+- A shell that ends within about a millisecond of its start is `Killed` also when it called `exit`: the probe on that call listens to the
+  shells that are known (each script calls it too).
 - The files are those of the accounts of `/etc/passwd`; a user of a directory service has the first source only.
 - A shell with a mount namespace of its own can have another directory over its home: its file is then not the one compared
   (the mount is DET-012, the namespace DET-011).

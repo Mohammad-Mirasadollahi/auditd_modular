@@ -192,9 +192,10 @@ its CPU, and varies with what else writes to that disk; hence the lowest of seve
 ## Knowing when a host goes above its ceiling
 `deploy.sh --capacity` installs the capacity monitor (`auditd-modular-capacity`, service `auditd-modular-capacity`,
 user `_laurel` with only `CAP_AUDIT_CONTROL` and `CAP_AUDIT_WRITE`). Every second it counts the events of Laurel's
-log per second (same definition as `peak_events_per_s` of `measure.sh`) and reads the kernel queue (`backlog`,
-`lost`) over netlink, without running `auditctl`. At the end of each 60 s window with something to report it writes
-one line:
+log per second (same definition as `peak_events_per_s` of `measure.sh`). It reads the kernel queue (`backlog`,
+`lost`) over netlink, without running `auditctl`: every second while 100 or more events a second come, for 5 s after that and
+while the queue is not empty, else every 5 s (the kernel starts a thread for each answer: 0.4 ms in all, lab), and at the end of each
+window. At the end of each 60 s window with something to report it writes one line:
 
 | Level | Reason | Meaning | What to do |
 | :--- | :--- | :--- | :--- |
@@ -313,6 +314,10 @@ in `auditd.conf.settings`, as deep as the kernel queue) bursts four times longer
 only while full. A load above what Laurel can process still overflows any queue: that is the host's ceiling
 ([Capacity of each server](#capacity-of-each-server)).
 
+Laurel keeps the memory that a flood made it take: 163 MB on the lab long after one, 24 MB of it in memory and the rest in swap, where it
+costs nothing. `pkill -HUP -x auditd` frees it: auditd starts Laurel again, which reads its state back (within 1 s at rest; events wait in
+auditd's queue meanwhile). Do it when the host is calm; every `deploy.sh --apply` that changes the rules or Laurel's files does it too.
+
 So that it is never silent:
 - the integrity check (every 15 minutes) reports `ALERT ... auditd dropped N events for Laurel since the last
   check` from auditd's journal;
@@ -348,6 +353,14 @@ only on the syscalls of its classes and on `open`/`openat`/`openat2`/`execve` by
 kernel/auditsc.c). The generator reads both from the loaded rules: the `-S` lists from `auditctl -l`, and the
 syscalls of each permission set from the kernel itself (a temporary rule with that `perm=` for an unused uid, read
 back with `auditctl -l` and deleted).
+
+One exception, since 2026-12-23: the calls that read a link's target or a file's extended attributes and flags (`readlink`,
+`getxattr`, `listxattr`, `file_getattr` and their relatives). The kernel counts them to the permission `r`, and `auditctl` adds
+them to every rule with `perm=r`, so any `ls -l` or service that looked at a watched file made an event that the config file
+then dropped (`builtin-*-attributes`), and some came through: a VMware guest's agent reads the link target of each disk twice a minute,
+about 5 800 events a day (12 MB of the final log) that said "raw disk read" where nothing was read. They now count for a rule only
+when it names them with `-S` and has no `perm=`. A rule with both looks in `auditctl -l` like one that `auditctl` completed, so
+its attribute calls are not recorded either.
 
 **What it changes, and what is kept.** No rule matched a skipped syscall before either, so no event that a rule
 made is lost. One thing does change: when the kernel writes a record during a syscall (a `BPF` unload, an AppArmor
@@ -389,9 +402,8 @@ before; the gate only ends the walk.
   the flags only (`ACC_MODE(flags)`: read-only gives "read"), not against the syscall class (`audit_match_perm` in
   kernel/auditsc.c), so a watch with `-p wa` can never match one. The copies carry no `perm=`: it holds for these opens when it
   has `r`, and with `perm=` auditctl adds the syscalls of its classes to the rule.
-- **Syscalls of the class "read"**: `readlink`, `readlinkat`, `getxattr`, `listxattr` and their relatives.
-- **Syscalls of no permission class**: `socket`, `connect`, `prctl`, `kill` and its relatives, and `ioctl`, `setsockopt`, `sendto`,
-  `sendmsg`, `sendmmsg`. During the last five the kernel writes records of its own, so their `never` rules leave out the calls
+- **Syscalls that no permission selects**: `socket`, `connect`, `prctl`, `kill` and its relatives, the calls that read attributes when a
+  rule names one, and `ioctl`, `setsockopt`, `sendto`, `sendmsg`, `sendmmsg`. During the last five the kernel writes records of its own, so their `never` rules leave out the calls
   that can cause one, and these still pass every rule: the ioctls of sockets (0x8900 to 0x89FF, linux/sockios.h) and
   `TIOCSTI`; `setsockopt` of level `SOL_PACKET`, of the options from 64 on (netfilter) and of those that attach BPF programs; every
   send of root, of a logged-in user or of a setuid program (a netlink message is a send too). What ends early is a send to a
@@ -419,10 +431,10 @@ file carries one (`auditd_modular_skip`): it marks the end of the generated bloc
 was never used: the kernel refuses a rule that is loaded already, and a copy of a rule for gated syscalls only would be one.
 
 A b64 exit rule without a syscall list (it could match any call) turns the gates off. `tests/scripts/skip_rules.py` checks the
-file: for some 12 000 calls, among them one for each rule, the same rule must win with and without the block, over `rules.d/`
-(no root needed) and with `--live` over the rules that are loaded.
+file: for some 12 000 calls, among them one for each rule, the same rule must win with and without the block, over `rules.d/`,
+over `rules.d/` with rules an operator adds (no root needed for both) and with `--live` over the rules that are loaded.
 
-The integrity check regenerates the gates from the loaded rules. It reports `skip rule hides:` and `gate-stale` (a rule was added
+The integrity check regenerates the gates from the loaded rules ([when](operations.md#integrity-check-det-078)). It reports `skip rule hides:` and `gate-stale` (a rule was added
 since that a gate could hide), `not-loaded:N-of-M` (part of the file is not loaded), `new-watch-permissions:P` (a watch with a
 permission set the file was not made for), `b64:NAME` or `b32:NAME` (a rule names a skipped syscall) or `b64:all-syscalls`.
 
@@ -434,6 +446,19 @@ the whole list then), best of 8 runs of 300 000 calls, twice: 3 342 / 3 566 ns w
 without, about 0.55 µs (≈ 8 ns a rule, ≈ 20%) more. Putting the twins together at the end of the list behind a
 `-a never,exit -F arch=b64 -S all` rule measured 2 845 / 2 961 ns, but every b64 rule loaded after it (a host rule
 file named later, `auditctl -a`) would then never match, so the twins stay next to their rules.
+
+## Integrity check (every 15 minutes)
+A program that a script starts is about ten audit records on every host (start, fork, end, the files it opens). The check started one or
+more for each file and each unit, and its four runs made about two of three records that Laurel wrote in a quiet hour on the lab. Now one
+`sha256sum` hashes everything, one `systemctl show` asks about all units, the shell does the rest, and the check of the skip rule
+runs only when something it depends on changed ([operations](operations.md#integrity-check-det-078)). Lab, 2026-12-23 (2 vCPU, kernel 7.0,
+136 lines in the baseline), one run, median:
+
+| | Before | Now |
+| :--- | ---: | ---: |
+| programs started | 268 | 20 |
+| processes made | 360 | 19 |
+| CPU time of the check | 1 558 ms | 174 ms |
 
 ## Web service programs (DET-091)
 The enricher leaves an EventID 1 line to the reference path (a full parse) when it holds a web user's name or the label

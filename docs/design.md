@@ -67,7 +67,7 @@ the copies back):
   otherwise), and Laurel's 16 MB × 5 files may then be too little retention (raise `[auditlog] size`/`generations`).
 
 ## Implementation (Rust)
-The four programs that run on every host are written in Rust, in one Cargo package ([`rust/`](../rust)): no
+The programs that run on the hosts are written in Rust, in one Cargo package ([`rust/`](../rust)): no
 interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing any work), and less CPU per event.
 
 | Binary (installed in `/usr/local/sbin`) | Source | Job |
@@ -251,6 +251,9 @@ that are not JSON are copied unchanged. The read position is saved every
 30 s, so a crash can repeat up to 30 s of events but does not skip any, unless Laurel rotated its log more than once
 while the service was stopped. Laurel's heartbeat passes through, so the telemetry watchdog (DET-032) also notices a
 stopped enricher; the integrity check (DET-078) reports `enricher not running`.
+Of its own answers the integrity check remembers one: that the skip rule hides nothing (`/var/lib/auditd-modular/skip.checked`, with the hashes of
+all that the answer depends on). Unlike the baseline this file has no watch: a false entry in it could only help together with changed
+rules, and those are `ALERT changed: kernel-rules` at the same run.
 
 Lab result (acceptance test 61, and 2 354 live events): `PPID.ARGV` present in 94% of events that have `PPID`;
 5% of those hits came from `/proc`. Misses are mostly processes started before the enricher's history and already gone.

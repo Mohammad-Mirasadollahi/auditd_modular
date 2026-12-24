@@ -560,6 +560,24 @@ trusted network programs. deploy.sh leaves this file in place, and so does `scri
 (2026-12-14): a test program's 20 `clone` threads gave 20 events in Laurel's log before the file, 0 after; a change to
 the program was recorded.
 
+A service that sends many UDP datagrams to addresses (a DNS resolver, a media server, a sender of statistics) is the other case: each
+datagram is an event, about 0.7 ms of one core over all programs of this project (lab, 2026-12-23; datagrams of a socket that was
+connected make none). For one that runs as its own user and was started by the system, both architectures:
+
+```sh
+cat > /etc/audit/rules.d/03-local.rules <<'EOF'
+## this host only: datagrams of /opt/app/server, user 993 (docs/config.md section 20.2)
+-a never,exit -F arch=b64 -S sendto,sendmsg,sendmmsg -F exe=/opt/app/server -F uid=993 -F auid=unset
+-a never,exit -F arch=b32 -S sendto,sendmsg,sendmmsg -F exe=/opt/app/server -F uid=993 -F auid=unset
+-w /opt/app/server -p wa -k tactic_evasion_net_filter
+EOF
+sh scripts/deploy.sh --rules none --apply
+```
+
+Its connections (`connect`) stay recorded, and the byte count watcher still counts what it sends (EventIDs 158 and 159). Its datagrams are
+missing then in EventID 3 and in what is made of it (DET-107, DET-119, DET-120), and its DNS queries (EventID 22) may come without the
+name of the program. Never for a service that runs as root: a firewall change is a `sendmsg` too, and its record would name no process.
+
 ### 20.3 Not needed on this host: leave the module out
 
 To stop a whole kind of event on a host, do not load its module (`deploy.sh --rules` with the list wanted,
@@ -605,6 +623,12 @@ renames a detection; it adds events no project rule records. `--config-check` wa
 covers the path or lies below it, and when a project rule with `-F dir=` covers its directory (module 36: files
 opened with `O_CREAT` under `/tmp`, `/var/tmp` and `/dev/shm`, so `echo x >> file` there keeps the key
 `tactic_exec_file_drop`); then those events keep the project's key.
+
+**What `read` means.** The file is opened for reading. Only its attributes read (`ls -l`: the target of a link, extended
+attributes, flags) make no event, although the kernel counts these calls to the same permission: they run all the time and say
+nothing about the content. (The skip rule ends them, [performance](performance.md#skip-rule-for-unwatched-syscalls); on a host
+where it is off, they come as EventID 0.) To record them for a file, name the calls in a rule without `perm=`:
+`-a always,exit -F arch=b64 -S readlink,getxattr -F path=FILE -k NAME`.
 
 **The events.** EventID from the syscall, like any event ([event-ids.md](event-ids.md)): read-only open 106, open for
 writing or creating 11, deletion 26, rename 100, attribute changes by their syscall; `SYSCALL.key` is the name;
