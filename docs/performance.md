@@ -574,8 +574,10 @@ saved command lines, one event a second, every third a program start, Laurel's l
 The whole file of saved command lines (10.7 MB) was written every five minutes; now new ones are added to it. After 14 hours the enricher
 held 138 MB, because its cache took 100 000 command lines or 128 MB; it takes 20 000 or 48 MB now. Events refer to programs that were
 used lately: in half an hour of the final log (13 769 program starts) 99.95 % of 170 525 references went back to the last 1 000 used
-command lines, and the furthest to the 5 695th. Whatever the command lines look like, it still takes more than 400 program starts to push
-one out (calculated).
+command lines, and the furthest to the 5 695th. It still takes at least 400 program starts or forks to push one out, whatever these look like
+(calculated). Only command lines that take more than 63 kB of the cache push each other out sooner, once they fill more than half of it:
+Laurel passes on one argument of 128 kB as it is, and `/proc` gives up to 256 kB. Before, about 170 program starts with such an argument or
+14 forks of a program with 2 MB of arguments emptied the whole cache.
 
 An event that comes to a quiet log is in the final log after 0.1 s, before after 0 to 0.2 s. The enricher was killed 120 times in the
 middle of its work, saving every 0.3 s instead of 30: no event was lost, no line was broken and no command line was missing.

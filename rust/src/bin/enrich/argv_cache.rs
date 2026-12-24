@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::fastmap::FastMap;
 use crate::json::js_str;
 
-/// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first.
+/// Event ID -> [argv or None, source, JSON fragment or None]; least recently used entries are dropped first (but see BIG).
 /// The fragment (',"ARGV":[...],"ARGV_STR":"..."[,"ARGV_SOURCE":".."]') is built on first use and spliced into
 /// every event that refers to the process; once built, the list is dropped. Bounded by entries and by bytes.
 pub(crate) struct Entry {
@@ -14,8 +14,8 @@ pub(crate) struct Entry {
     source: String,
     frag: Option<std::rc::Rc<Vec<u8>>>,
     seq: u64,
-    /// its row in the saved file (state.rs), the first is 1; 0: none
-    row: u64,
+    /// `rows` after its row was added to the saved file (state.rs); 0: it has none
+    row: f64,
 }
 
 pub(crate) struct ArgvCache {
@@ -25,19 +25,24 @@ pub(crate) struct ArgvCache {
     order: BTreeMap<u64, std::rc::Rc<str>>,
     seq: u64,
     pub(crate) bytes: usize,
+    /// what the big entries take of them, and a place in `order` that none of these is before
+    big: usize,
+    small: u64,
     /// entries put since the last save
     pub(crate) changes: u64,
-    /// `seq` at the last save, and the rows the saved file has
+    /// `seq` at the last save, and how much of this cache the rows of the saved file would take: 1 is all of it
     saved: u64,
-    rows: u64,
-    /// an entry had to leave: a restart cannot keep all rows of the saved file either
-    full: bool,
+    rows: f64,
 }
 
 const OVERHEAD: usize = 250;
-/// More arguments than that are kept as the fragment from the start. A list takes 65 bytes for each on top of its text, so 150
-/// program starts with thousands of one-letter arguments would push every other command line out of the cache.
+/// More arguments than that are kept as the fragment from the start: a list takes 65 bytes for each on top of its text, so
+/// thousands of one-letter arguments took ten times as much.
 const LONG: usize = 100;
+/// An entry over this part of the room is a big one. When the room is used up and the big ones have more than half of it, the
+/// oldest of them leaves, not the oldest of all. So an entry that is not big stays until 400 others came or were used, whatever
+/// these look like. 32 were enough without this: Laurel passes one argument of 128 kB on as it is, /proc gives 256 kB (procfs.rs).
+const BIG: usize = 800;
 
 fn list_size(a: &[String]) -> usize {
     // characters, not bytes, as the Python version counted them (same eviction order)
@@ -72,8 +77,8 @@ fn build_fragment(argv: &[String], src: &str) -> Vec<u8> {
 
 impl ArgvCache {
     pub(crate) fn new(limit: usize, max_bytes: usize) -> ArgvCache {
-        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, changes: 0, saved: 0,
-                    rows: 0, full: false }
+        ArgvCache { limit, max_bytes, d: FastMap::default(), order: BTreeMap::new(), seq: 0, bytes: 0, big: 0, small: 0, changes: 0,
+                    saved: 0, rows: 0.0 }
     }
 
     fn touch(&mut self, k: &str) {
@@ -85,14 +90,28 @@ impl ArgvCache {
         }
     }
 
+    fn is_big(&self, size: usize) -> bool {
+        size > self.max_bytes / BIG
+    }
+
+    /// An entry takes `to` bytes now, and took `from`.
+    fn resize(&mut self, from: usize, to: usize) {
+        let big = |n| if self.is_big(n) { n } else { 0 };
+        (self.big, self.bytes) = (self.big + big(to) - big(from), self.bytes + to - from);
+    }
+
     fn trim(&mut self) {
         while !self.d.is_empty() && (self.d.len() > self.limit || self.bytes > self.max_bytes) {
-            let (&s, _) = self.order.iter().next().unwrap();
+            let mut oldest = self.order.iter().next();
+            if self.bytes > self.max_bytes && self.big > self.max_bytes / 2 {
+                oldest = self.order.range(self.small..).find(|(_, k)| self.is_big(esize(&self.d[&***k]))).or(oldest);
+            }
+            let &s = oldest.unwrap().0;
+            self.small = self.small.max(s);
             let k = self.order.remove(&s).unwrap();
             if let Some(e) = self.d.remove(&*k) {
-                self.bytes -= esize(&e);
+                self.resize(esize(&e), 0);
             }
-            self.full = true;
         }
     }
 
@@ -113,12 +132,12 @@ impl ArgvCache {
     /// `frag` is kept in place of the list.
     fn insert(&mut self, k: &str, argv: Vec<String>, source: &str, frag: Option<Vec<u8>>) {
         if let Some(old) = self.d.remove(k) {
-            self.bytes -= esize(&old);
+            self.resize(esize(&old), 0);
             self.order.remove(&old.seq);
         }
         self.seq += 1;
-        let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag: frag.map(std::rc::Rc::new), seq: self.seq, row: 0 };
-        self.bytes += esize(&e);
+        let e = Entry { argv: frag.is_none().then_some(argv), source: source.into(), frag: frag.map(std::rc::Rc::new), seq: self.seq, row: 0.0 };
+        self.resize(0, esize(&e));
         let key: std::rc::Rc<str> = k.into();
         self.order.insert(self.seq, key.clone());
         self.d.insert(key, e);
@@ -132,12 +151,13 @@ impl ArgvCache {
         if let Some(f) = &e.frag {
             return Some(f.clone());
         }
-        let before = esize(e);
+        let (before, seq) = (esize(e), e.seq);
         let f = std::rc::Rc::new(build_fragment(e.argv.as_ref().unwrap(), &e.source));
         e.frag = Some(f.clone());
         e.argv = None;
         let after = esize(e);
-        self.bytes = self.bytes + after - before;
+        self.resize(before, after);
+        self.small = self.small.min(seq); // it can be a big one now
         self.trim();
         Some(f)
     }
@@ -181,10 +201,10 @@ impl ArgvCache {
     }
 
     /// The entries that a file of dump_to() and later rows lacks: those put since the last save, and those used since then
-    /// whose row is so far back that a restart, which keeps the newest rows, may leave it out.
+    /// whose row is so far back that a restart, which keeps the newest rows, may leave it out. It does so to a big entry when the
+    /// rows behind take half of the room: a quarter is the limit here, for as much may come before the entry is used again.
     pub(crate) fn unsaved(&self) -> Vec<std::rc::Rc<str>> {
-        let far = if self.full { self.d.len() as u64 / 2 } else { u64::MAX };
-        let lacks = |e: &Entry| e.row == 0 || self.rows - e.row >= far;
+        let lacks = |e: &Entry| e.row == 0.0 || self.rows - e.row >= 0.25;
         self.order.range(self.saved + 1..).map(|(_, k)| k).filter(|k| lacks(&self.d[&***k])).cloned().collect()
     }
 
@@ -204,27 +224,26 @@ impl ArgvCache {
         Ok(n)
     }
 
+    /// The saved file has one more row: this entry's.
+    fn add_row(&mut self, k: &str) {
+        if let Some(e) = self.d.get_mut(k) {
+            self.rows += esize(e) as f64 / self.max_bytes as f64 + 1.0 / self.limit as f64;
+            e.row = self.rows;
+        }
+    }
+
     /// These entries were appended to the saved file.
     pub(crate) fn appended(&mut self, keys: &[std::rc::Rc<str>]) {
-        for k in keys {
-            self.rows += 1;
-            if let Some(e) = self.d.get_mut(&**k) {
-                e.row = self.rows;
-            }
-        }
+        keys.iter().for_each(|k| self.add_row(k));
         (self.saved, self.changes) = (self.seq, 0);
     }
 
     /// The saved file is dump_to(n) now.
     pub(crate) fn dumped(&mut self, n: usize) {
-        let skip = self.order.len().saturating_sub(n);
-        for (i, k) in self.order.values().enumerate() {
-            if let Some(e) = self.d.get_mut(&**k) {
-                e.row = (i + 1).saturating_sub(skip) as u64;
-            }
-        }
-        self.rows = (self.order.len() - skip) as u64;
-        (self.saved, self.changes) = (self.seq, 0);
+        self.rows = 0.0;
+        self.d.values_mut().for_each(|e| e.row = 0.0);
+        let keys: Vec<_> = self.order.values().skip(self.order.len().saturating_sub(n)).cloned().collect();
+        self.appended(&keys);
     }
 
     /// Adds [event id, argv, source] to `out`. The ARGV array of a built entry is cut from its fragment: inside a JSON string
@@ -325,9 +344,8 @@ impl ArgvCache {
     /// A row of the saved file, the next one.
     fn load_saved(&mut self, r: &Value) {
         self.load_row(r);
-        self.rows += 1;
-        if let Some(e) = r.get(0).and_then(|k| self.d.get_mut(k.as_str()?)) {
-            e.row = self.rows;
+        if let Some(k) = r.get(0).and_then(|k| k.as_str()) {
+            self.add_row(k);
         }
     }
 }
@@ -403,11 +421,13 @@ mod tests {
         assert!(c.fragment("k").is_none());
     }
 
-    /// Whatever the command lines look like (Laurel passes on 10 000 bytes of each, laurel/config.toml), it takes as many of them
-    /// to push an entry out as with the limits of 100 000 entries and 128 MB before: 406 lists of 5 000 arguments did it.
+    /// Whatever the command lines look like, it takes as many of them to push an entry out as with the limits of 100 000 entries
+    /// and 128 MB before, when 406 lists of 5 000 arguments did it. Laurel passes on 10 000 bytes of each (laurel/config.toml) or
+    /// one argument of 128 kB (lab), /proc gives 256 kB (procfs.rs), and a control character is written with three.
     #[test]
     fn a_few_long_command_lines_do_not_empty_the_cache() {
-        let shapes = [vec!["x".to_string(); 5000], vec!["\u{1}".to_string(); 5000], vec!["\u{1}".repeat(10_000)], vec!["x".repeat(100); 100]];
+        let shapes = [vec!["x".to_string(); 5000], vec!["\u{1}".to_string(); 5000], vec!["\u{1}".repeat(10_000)], vec!["x".repeat(100); 100],
+                      vec!["%01".repeat(128 << 10)], vec!["%01".repeat(128 << 10); 2]];
         for (argv, used) in shapes.iter().flat_map(|a| [(a, false), (a, true)]) {
             let mut c = ArgvCache::new(20_000, 48 << 20);
             c.put("first", vec!["sh".into()], "exec");
@@ -419,6 +439,24 @@ mod tests {
             }
             assert!(c.contains("first"), "{} arguments, referred to: {}, {} bytes", argv.len(), used, c.bytes);
         }
+        // the big ones leave in the order of their use, and half of the room is theirs: 399 that are just not big push nothing out
+        let mut c = ArgvCache::new(20_000, 48 << 20);
+        c.put("first", vec!["sh".into()], "exec");
+        c.put("grows", vec!["x".repeat(40_000)], "exec");
+        for i in 0..100 {
+            c.put(&format!("big{}", i), shapes[5].clone(), "proc");
+            assert!(c.contains("big0"));
+        }
+        assert!(!c.contains("big1") && c.contains("big99") && c.bytes > 47 << 20);
+        c.fragment("grows"); // twice the size: a big one now, and the oldest of them
+        c.put("big100", shapes[5].clone(), "proc");
+        assert!(!c.contains("grows"));
+        for i in 0..399 {
+            c.put(&i.to_string(), vec!["x".repeat((48 << 20) / BIG - 65 - OVERHEAD)], "exec");
+        }
+        assert!(["first", "0", "big99"].iter().all(|k| c.contains(k)));
+        let sizes: Vec<usize> = c.d.values().map(esize).collect();
+        assert_eq!((c.bytes, c.big), (sizes.iter().sum(), sizes.iter().filter(|n| c.is_big(**n)).sum()));
         // as a list or as the fragment: the same fields, the same row in the saved file
         let mut c = ArgvCache::new(9, 1 << 20);
         for n in [LONG, LONG + 1] {

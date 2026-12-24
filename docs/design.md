@@ -236,8 +236,8 @@ follows Laurel's log and fills it in:
    skipped) and `reason=restart` is written. A state file written as a whole is on disk before the rename that
    publishes it. A write error on the output stops the enricher (exit 1, systemd restarts it) before the position is
    saved: nothing is skipped. A loss held back by the 10 s rate limit is reported when the 10 s are over.
-1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 20 000 and 48 MB, least recently used dropped first;
-   all are kept across restarts).
+1. It remembers `EXECVE.ARGV` of every exec event by its `ID` (up to 20 000 and 48 MB, least recently used dropped first,
+   very long ones before all others when they fill more than half of it; all are kept across restarts).
 2. For `PPID`, `SPAWNED_BY` and (non-exec events) `PID`, it looks up `EVENT_ID`. Laurel points these at the event in
    which the process was last exec'd (lab-observed; laurel(8) says only "the first event ID referring to the parent
    process or its start time"), and every successful exec is logged (module 10), so most lookups hit.
