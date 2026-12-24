@@ -31,7 +31,7 @@ pub(crate) fn emit_as(tag: &str, text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{}", line);
     let _ = out.flush();
-    if let Err(e) = audit_user(&line, 2) {
+    if let Err(e) = audit_user(&line) {
         eprintln!("{}: audit write failed: {}", TAG, e);
     }
 }

@@ -75,7 +75,7 @@ impl RotatingWriter {
 pub(crate) fn alert(text: &str) {
     let line = format!("auditd-modular-enrich {}", text);
     eprintln!("{}", line);
-    if let Err(e) = audit_user(&line, 1) {
+    if let Err(e) = audit_user(&line) {
         eprintln!("enrich: audit write failed: {}", e);
     }
 }

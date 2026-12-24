@@ -1,6 +1,7 @@
 //! The kernel audit netlink socket: status requests and USER records (linux/audit.h, netlink(7)).
 
 use std::io;
+use std::sync::Mutex;
 
 pub const NETLINK_AUDIT: i32 = 9;
 pub const AUDIT_GET: u16 = 1000;
@@ -37,8 +38,17 @@ impl Netlink {
     }
 
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        self.receive(buf, 0)
+    }
+
+    /// Only what is there already: EAGAIN when nothing is.
+    pub fn recv_now(&self, buf: &mut [u8]) -> io::Result<usize> {
+        self.receive(buf, libc::MSG_DONTWAIT)
+    }
+
+    fn receive(&self, buf: &mut [u8], flags: i32) -> io::Result<usize> {
         loop {
-            let n = unsafe { libc::recv(self.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+            let n = unsafe { libc::recv(self.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags) };
             if n >= 0 {
                 return Ok(n as usize);
             }
@@ -80,19 +90,32 @@ pub struct AuditStatus {
     pub backlog: u32,
 }
 
-/// AUDIT_GET over netlink (needs CAP_AUDIT_CONTROL); no exec of auditctl, which would itself be audited.
+/// AUDIT_GET over netlink (needs CAP_AUDIT_CONTROL); no exec of auditctl, which would itself be audited. One socket for all requests.
+/// The kernel starts a thread of its own for each answer (kernel/audit.c, audit_send_reply): with all that follows it a request costs the
+/// host 0.4 ms (lab), so ask no more often than the answer is needed.
 pub fn audit_status() -> io::Result<AuditStatus> {
-    let s = Netlink::open(NETLINK_AUDIT, libc::SOCK_RAW, 2)?;
-    s.send(&nlmsg(AUDIT_GET, NLM_F_REQUEST, 1, &[]))?;
+    /// the socket, and the number of the last request
+    static KEPT: Mutex<(Option<Netlink>, u32)> = Mutex::new((None, 0));
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.1 = kept.1.wrapping_add(1);
+    let s = match kept.0.take() {
+        Some(s) => s,
+        None => Netlink::open(NETLINK_AUDIT, libc::SOCK_RAW, 2)?,
+    };
+    s.send(&nlmsg(AUDIT_GET, NLM_F_REQUEST, kept.1, &[]))?;
     let mut buf = [0u8; 8192];
     loop {
         let n = s.recv(&mut buf)?;
         if n < 16 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "short netlink reply"));
         }
+        if u32::from_ne_bytes(buf[8..12].try_into().unwrap()) != kept.1 {
+            continue; // an answer that came too late for an earlier one
+        }
         let typ = u16::from_ne_bytes([buf[4], buf[5]]);
         if typ == AUDIT_GET && n >= 16 + 32 {
             let f = |i: usize| u32::from_ne_bytes(buf[16 + 4 * i..20 + 4 * i].try_into().unwrap());
+            kept.0 = Some(s);
             // struct audit_status: mask enabled failure pid rate_limit backlog_limit lost backlog
             return Ok(AuditStatus { enabled: f(1), failure: f(2), pid: f(3), rate_limit: f(4), backlog_limit: f(5),
                                     lost: f(6), backlog: f(7) });
@@ -103,15 +126,34 @@ pub fn audit_status() -> io::Result<AuditStatus> {
     }
 }
 
-/// Writes one USER record into the audit trail (needs CAP_AUDIT_WRITE) and waits for the kernel's ack.
-pub fn audit_user(text: &str, seq: u32) -> io::Result<()> {
-    let s = Netlink::open(NETLINK_AUDIT, libc::SOCK_RAW, 2)?;
+/// Writes one USER record into the audit trail (needs CAP_AUDIT_WRITE) and waits for the kernel's ack. One socket for all records of the
+/// process: a new one for each costs more than the record (lab: 15 us).
+pub fn audit_user(text: &str) -> io::Result<()> {
+    /// the socket, and the number of the last request
+    static KEPT: Mutex<(Option<Netlink>, u32)> = Mutex::new((None, 0));
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.1 = kept.1.wrapping_add(1);
     let mut body = text.as_bytes().to_vec();
     body.push(0);
-    s.send(&nlmsg(AUDIT_USER, NLM_F_REQUEST | NLM_F_ACK, seq, &body))?;
+    let m = nlmsg(AUDIT_USER, NLM_F_REQUEST | NLM_F_ACK, kept.1, &body);
+    let s = match kept.0.take().filter(|s| s.send(&m).is_ok()) {
+        Some(s) => s,
+        None => {
+            let s = Netlink::open(NETLINK_AUDIT, libc::SOCK_RAW, 2)?;
+            s.send(&m)?;
+            s
+        }
+    };
     let mut buf = [0u8; 8192];
-    let n = s.recv(&mut buf)?;
-    ack_status(&buf[..n])
+    loop {
+        // an error here: the record may be written, and the next one gets a new socket
+        let n = s.recv(&mut buf)?;
+        if n >= 12 && u32::from_ne_bytes(buf[8..12].try_into().unwrap()) != kept.1 {
+            continue; // an answer that came too late for an earlier one
+        }
+        kept.0 = Some(s);
+        return ack_status(&buf[..n]);
+    }
 }
 
 /// The kernel's answer to a request with NLM_F_ACK: NLMSG_ERROR with error 0 is the ack, a negative error is the
@@ -129,6 +171,15 @@ pub fn ack_status(reply: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the running kernel, when the test may (CAP_AUDIT_CONTROL).
+    #[test]
+    fn status_again_and_again() {
+        if let Ok(a) = audit_status() {
+            let b = audit_status().unwrap();
+            assert!(a.backlog_limit > 0 && a.backlog_limit == b.backlog_limit && b.lost >= a.lost);
+        }
+    }
 
     #[test]
     fn ack_errors_are_reported() {

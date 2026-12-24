@@ -45,7 +45,7 @@ impl Emitter {
         for (i, (e, k, n, _)) in top.iter().enumerate() {
             kv.push(format!("top{}_exe={} top{}_key={} top{}_events={}", i + 1, token(e), i + 1, token(k), i + 1, n));
         }
-        if let Err(e) = audit_user(&format!("auditd-modular-capacity {} {} {}", level, reasons.join(","), kv.join(" ")), 2) {
+        if let Err(e) = audit_user(&format!("auditd-modular-capacity {} {} {}", level, reasons.join(","), kv.join(" "))) {
             eprintln!("USER record not sent: {}", e);
         }
     }
