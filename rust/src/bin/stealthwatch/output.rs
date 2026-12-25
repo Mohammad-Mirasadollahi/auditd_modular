@@ -25,9 +25,15 @@ pub(crate) fn emit(text: &str) {
     }
 }
 
+/// The second and how many records there were in it, in one number (`sec`: the second as such a number): with one record more. It stays at 999, for the next
+/// number belongs to the next second, and the count would begin again.
+fn one_more(v: u64, sec: u64) -> u64 {
+    if v / 1000 * 1000 != sec { sec + 1 } else if v % 1000 < 999 { v + 1 } else { v }
+}
+
 pub(crate) fn report(text: &str) {
     let sec = now_s() as u64 * 1000;
-    let n = NOW.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(if v / 1000 * 1000 == sec { v + 1 } else { sec + 1 })).unwrap_or(0);
+    let n = NOW.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(one_more(v, sec))).unwrap_or(0);
     if n / 1000 * 1000 == sec && n % 1000 >= MAX_PER_SEC {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     } else {
@@ -48,4 +54,21 @@ impl Told {
 /// A record about a process: what comes from the process itself is last.
 pub(crate) fn by(what: &str, w: Whose, p: &Proc) -> String {
     format!("{} program={} {} {}", what, w.name(), p.fields(), p.names())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_of_each_second() {
+        // the numbers that 5000 records of one second get: only the first ones are written
+        let (mut v, mut all) = (7_000, Vec::new());
+        for _ in 0..5000 {
+            all.push(v);
+            v = one_more(v, 7_000);
+        }
+        assert_eq!(all.iter().filter(|n| **n % 1000 < MAX_PER_SEC).count() as u64, MAX_PER_SEC);
+        assert_eq!((v, one_more(v, 8_000), one_more(0, 8_000)), (7_999, 8_001, 8_001));
+    }
 }
