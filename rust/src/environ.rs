@@ -3,7 +3,7 @@
 //!
 //! Each of these variables was tried out with the interpreter, and the options that switch it off as well (of micropython and wish there was only the
 //! documentation). Not here: what an interpreter finds in the home directory (HOME) or in the directory of the process without being told, the variables
-//! of R and of those that interpreter.rs calls OTHER, those that a script reads itself, and those of the libraries under all of them (LD_*, GCONV_PATH,
+//! of R, of dotnet and of those that interpreter.rs calls OTHER, those that a script reads itself, and those of the libraries under all of them (LD_*, GCONV_PATH,
 //! OPENSSL_*). laurel/config.toml has the names for the enricher.
 
 use std::os::unix::ffi::OsStrExt;

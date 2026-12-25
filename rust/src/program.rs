@@ -415,6 +415,7 @@ fn parse<A: Word>(by: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen, 
         "guile" => return interpreter::guile(args),
         "awk" => return interpreter::awk(args, seen),
         "R" => return interpreter::r(args),
+        "dotnet" => return interpreter::dotnet(args),
         // a debugger: what it does next it asks for. https://www.php.net/manual/en/book.phpdbg.php
         "phpdbg" => return Program::Stdin,
         LOADER => return behind_loader(args).map_or(Program::NotKnown, |p| a_file(p.0, p.1)),
@@ -1109,6 +1110,14 @@ mod tests {
                           "-C /usr/bin/a x.js => file x.js", "-m x.js => file x.js", "-d x.js => stdin"]);
         runs_as("rc", &["x.rc => file x.rc", "-l x.rc => file x.rc", "-i x.rc => file x.rc", "-c CODE => text CODE", "-s x.rc => stdin"]);
         runs_as("sash", &["x.sh => file x.sh", "-- x.sh => file x.sh", "-q x.sh => file x.sh", "-p P x.sh => file x.sh", "-f x.sh => file x.sh", "-c CODE => text CODE"]);
+        runs_as("dotnet", &[
+            "app.dll => file app.dll", "X.EXE a.dll => file X.EXE", "/app/X.EXE => file /app/X.EXE", "exec app.dll a => file app.dll", "Exec app.dll => file app.dll", "=> itself", "exec => itself",
+            "--roll-forward Major app.dll => file app.dll", "--FX-version 9.0.1 --roll-forward-on-no-candidate-fx 2 app.dll => file app.dll", "--additionalprobingpath /tmp app.dll => preload app.dll",
+            "--additional-deps x.json app.dll => preload app.dll", "exec --depsfile x.dll --runtimeconfig y.dll app.dll => preload app.dll", "--roll-forward x.dll build => not known",
+            // commands of the SDK
+            "build => not known", "run --project x => not known", "test x.dll => not known", "ef => not known", "--info => not known", "--x=/a => not known", ".dll => not known",
+            "x.cs a => file x.cs", "./x a => file ./x", "exec x.cs => not known", "exec ./x => not known",
+        ]);
         runs_as("gnuplot", &["x.gp => file x.gp", "-p x.gp => not known", "=> stdin", "- => stdin"]);
         for name in ["posh", "lksh", "rksh93", "bsd-csh"] {
             runs_as(name, &["x.sh => file x.sh", "-c CODE => text CODE", "=> stdin", "-e x.sh => file x.sh"]);

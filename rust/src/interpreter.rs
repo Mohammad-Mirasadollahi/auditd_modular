@@ -13,9 +13,9 @@ use crate::java;
 use crate::program::{a_file, cut, Program, Seen, Word, INTERPRETERS, SHELLS};
 
 /// More interpreters of which each reads its arguments in a way of its own.
-pub const MORE: &[&str] = &["php-cgi", "phpdbg", "luajit", "tclsh", "wish", "expect", "jimsh", "guile", "awk", "gjs", "R", "rc", "sash"];
+pub const MORE: &[&str] = &["php-cgi", "phpdbg", "luajit", "tclsh", "wish", "expect", "jimsh", "guile", "awk", "gjs", "R", "rc", "sash", "dotnet"];
 /// These run the file that is their first word. How they read options is not known here: a line that begins with one runs nobody knows what.
-pub const FIRST: &[&str] = &["appletviewer", "clisp", "csi", "dotnet", "escript", "fontforge", "gbr", "gbx", "gforth", "gnuplot", "gosh", "mono", "mono-sgen", "newlisp",
+pub const FIRST: &[&str] = &["appletviewer", "clisp", "csi", "escript", "fontforge", "gbr", "gbx", "gforth", "gnuplot", "gosh", "mono", "mono-sgen", "newlisp",
                              "ngraph", "nickle", "ocamlrun", "octave", "octave-cli", "perl6", "pforth", "pwsh", "r", "racket", "raku", "rakudo", "regina", "rexx", "Rscript",
                              "sbcl", "slsh", "stap", "swipl", "trs", "yorick"];
 /// What interpreter() says of all of those
@@ -157,6 +157,33 @@ pub(crate) fn r<A: Word>(args: &mut dyn Iterator<Item = A>) -> Program<A> {
     Program::Stdin
 }
 
+/// `dotnet app.dll` and `dotnet exec app.dll`: an application ends with .dll or .exe. Since .NET 10 a source file can stand there as well, any with "#!" in it. Another word is a
+/// command of the SDK (build, run, test): what runs then is what a project says.
+/// https://github.com/dotnet/runtime/blob/v9.0.0/src/native/corehost/fxr/command_line.cpp (parse_args, parse_known_args),
+/// https://github.com/dotnet/sdk/blob/v10.0.100/src/Cli/dotnet/Program.cs (TryRunFileBasedApp),
+/// https://github.com/dotnet/sdk/blob/v10.0.100/src/Cli/dotnet/Commands/Run/VirtualProjectBuildingCommand.cs (IsValidEntryPointPath)
+pub(crate) fn dotnet<A: Word>(args: &mut dyn Iterator<Item = A>) -> Program<A> {
+    // the value of each is the next word, and these say where more code is
+    const LOADS: &[&str] = &["--additionalprobingpath", "--additional-deps", "--depsfile", "--runtimeconfig"];
+    const OTHERS: &[&str] = &["--fx-version", "--roll-forward", "--roll-forward-on-no-candidate-fx"];
+    let (mut args, mut more) = (args.peekable(), false);
+    let exec = args.next_if(|a| a.as_ref().eq_ignore_ascii_case(b"exec")).is_some();
+    loop {
+        let Some(word) = args.next() else { return Program::Itself };
+        let w = word.as_ref();
+        let one_of = |names: &[&str]| names.iter().any(|n| w.eq_ignore_ascii_case(n.as_bytes()));
+        let ends = |e: &str| w.len() > e.len() && w[w.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes());
+        if one_of(LOADS) || one_of(OTHERS) {
+            more |= one_of(LOADS);
+            args.next();
+        } else if ends(".dll") || ends(".exe") || !exec && !w.starts_with(b"-") && (ends(".cs") || w.contains(&b'/')) {
+            return a_file(word, more);
+        } else {
+            return Program::NotKnown;
+        }
+    }
+}
+
 pub(crate) fn first_word<A: Word>(args: &mut dyn Iterator<Item = A>) -> Program<A> {
     match args.next() {
         None => Program::Stdin,
@@ -248,7 +275,7 @@ mod tests {
             ("perl", "perl perl5.40.1 perl5.40-x86_64-linux-gnu debugperl"), ("ruby", "ruby ruby3.3 ruby-mri"), ("php", "php php8.5"), ("php-cgi", "php-cgi php-cgi8.5"),
             ("phpdbg", "phpdbg phpdbg8.5"), ("node", "node nodejs node-22"), ("lua", "lua lua5.4 lua50"), ("luajit", "luajit luajit-2.1.0-beta3"), ("tclsh", "tclsh tclsh8.6"),
             ("wish", "wish wish8.6"), ("expect", "expect"), ("jimsh", "jimsh"), ("guile", "guile guile-3.0"), ("awk", "awk gawk mawk original-awk nawk gawk-5.3.2"), ("gjs", "gjs gjs-console"),
-            ("R", "R"), ("rc", "rc"), ("sash", "sash"), (OTHER, "gnuplot gnuplot-qt octave-cli-9.4.0 mono-sgen qemu-aarch64-static qemu-i386 Rscript r perl6 raku pwsh swipl"),
+            ("R", "R"), ("rc", "rc"), ("sash", "sash"), ("dotnet", "dotnet"), (OTHER, "gnuplot gnuplot-qt octave-cli-9.4.0 mono-sgen qemu-aarch64-static qemu-i386 Rscript r perl6 raku pwsh swipl"),
             ("sh", "sh"), ("bash", "bash bash-static bash5"), ("rbash", "rbash"), ("dash", "dash"), ("ash", "ash hush"), ("zsh", "zsh zsh5 zsh-static rzsh"), ("mksh", "mksh mksh-static lksh"),
             ("java", "java java-17 java21"), ("javac", "javac javadoc serialver xjc"), ("jdk", "keytool jarsigner jar jcmd native2ascii pack200 rmiregistry"), ("jshell", "jshell"),
             ("jrunscript", "jrunscript"), ("jjs", "jjs"), ("jsvc", "jsvc"), (OTHER, "appletviewer"),
