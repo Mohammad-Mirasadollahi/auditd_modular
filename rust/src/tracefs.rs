@@ -26,18 +26,29 @@ pub struct Tracefs {
     file: &'static str,
     group: &'static str,
     instance: &'static str,
+    /// the directory of the instance, locked (flock(2)) for as long as this program runs
+    own: Option<std::fs::File>,
+}
+
+/// Is this directory one of nobody else? Then it is locked now.
+fn locked(d: &std::fs::File) -> bool {
+    unsafe { libc::flock(d.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 || *libc::__errno_location() != libc::EWOULDBLOCK }
 }
 
 impl Tracefs {
     /// tracefs (/sys/kernel/tracing, or under debugfs), the probes and instance a stopped watcher left removed, and a
-    /// new instance.
+    /// new instance. Those of one that still runs stay: a second one that somebody starts by hand would make the first one deaf without a word.
     pub fn open(file: &'static str, group: &'static str, instance: &'static str) -> io::Result<Tracefs> {
         let root = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"].iter().map(PathBuf::from)
             .find(|p| p.join(file).exists())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no {} in /sys/kernel/tracing", file)))?;
-        let t = Tracefs { root, file, group, instance };
+        let mut t = Tracefs { root, file, group, instance, own: None };
+        if std::fs::File::open(t.inst()).map_or(false, |d| !locked(&d)) {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{} is in use by another process", instance)));
+        }
         t.close();
         std::fs::create_dir(t.inst())?;
+        t.own = std::fs::File::open(t.inst()).ok().filter(locked);
         t.buffer(buffer_kb(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }));
         Ok(t)
     }
@@ -445,6 +456,24 @@ mod tests {
     fn counts() {
         let h = "# event histogram\n#\n# trigger info: hist:keys=common_pid:vals=hitcount:sort=hitcount:size=4096 [active]\n#\n\n{ common_pid:       4242 } hitcount:         12\n{ common_pid:          7 } hitcount:          1\n\nTotals:\n    Hits: 13\n";
         assert_eq!(super::parse_counts(h), [(4242, 12), (7, 1)]);
+    }
+
+    /// On the running kernel, when the test may (root).
+    #[test]
+    fn a_second_copy_of_a_watcher() {
+        if !super::testable() {
+            return;
+        }
+        let open = || super::Tracefs::open("dynamic_events", "amod_test_switch", "amod-test-switch");
+        let t = open().unwrap();
+        // somebody starts the same watcher once more: the probes stay with the first one
+        assert_eq!(open().err().map(|e| e.kind()), Some(std::io::ErrorKind::AddrInUse));
+        t.close();
+        assert!(!t.inst().exists());
+        // what a killed one left belongs to nobody
+        drop(t);
+        std::fs::create_dir("/sys/kernel/tracing/instances/amod-test-switch").unwrap();
+        open().unwrap().close();
     }
 
     /// On the running kernel, when the test may (root).
