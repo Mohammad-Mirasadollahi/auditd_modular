@@ -1,7 +1,7 @@
 //! Warnings for rules that are valid but likely wrong (section 11).
 
 use std::collections::HashSet;
-use super::{EVENT_KEYS, generic_tool, Mode, NET_EVENTIDS, NETWORK_KEYS, Op, PROCESS_KEYS, PROGRAM_FIELDS, RECORDS, Rule,
+use super::{EVENT_KEYS, generic_tool, Mode, names_a_program, NET_EVENTIDS, NETWORK_KEYS, Op, PROCESS_KEYS, RECORDS, Rule,
             SELF_CHOSEN, USER_WRITABLE};
 use super::problems::did_you_mean;
 
@@ -46,17 +46,17 @@ pub(crate) fn warn_rule(r: &Rule, w: &mut Vec<String>) {
                              as written it can never match: write '{}'", p, s, crate::laurel_encode(s.as_bytes())));
             }
         }
-        if PROGRAM_FIELDS.contains(&p.as_str()) {
+        if names_a_program(&p) {
             match &c.op {
                 Op::Is(v) => {
                     for s in v {
-                        if let Some(t) = resolved(s) {
+                        if let Some(t) = resolved(s).filter(|_| r.host) {
                             say(format!("field '{}': '{}' is a link to '{}' on this host; events hold '{}'", p, s, t, t));
                         }
                     }
                 }
                 Op::Begins(s) => {
-                    if let Some(t) = resolved(s.trim_end_matches('/')) {
+                    if let Some(t) = resolved(s.trim_end_matches('/')).filter(|_| r.host) {
                         say(format!("field '{}': '{}' is a link to '{}' on this host; events hold '{}'", p, s, t, t));
                     }
                 }
@@ -80,7 +80,7 @@ pub(crate) fn warn_rule(r: &Rule, w: &mut Vec<String>) {
                 }
             }
         }
-        if r.mode == Mode::Drop && PROGRAM_FIELDS.contains(&p.as_str()) && r.eventids.iter().any(|e| NET_EVENTIDS.contains(e)) {
+        if r.mode == Mode::Drop && names_a_program(&p) && r.eventids.iter().any(|e| NET_EVENTIDS.contains(e)) {
             let named: Vec<&String> = match &c.op {
                 Op::Is(v) => v.iter().collect(),
                 Op::Begins(s) | Op::Ends(s) => vec![s],

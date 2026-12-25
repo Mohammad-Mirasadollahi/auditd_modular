@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use serde_json::{Map, Value};
 use crate::pick::Pick;
-use super::{Cmp, Config, Decision, Mode, Net, NET_EVENTIDS, Op, PROTECTED_EVENTIDS, PROTECTED_KEY, Rule};
+use super::{Cmp, Config, CONTAINER, Decision, Mode, Net, NET_EVENTIDS, Op, PROTECTED_EVENTIDS, PROTECTED_KEY, Rule};
 
 pub(crate) fn text(v: &Value) -> Option<std::borrow::Cow<'_, str>> {
     match v {
@@ -68,12 +68,20 @@ fn any_leaf(v: &Value, path: &[String], f: &dyn Fn(&Value) -> bool) -> bool {
     }
 }
 
+/// Did a process in a container do it?
+fn contained(ev: &Map<String, Value>) -> bool {
+    CONTAINER.iter().any(|c| {
+        let mut path = c.split('.');
+        path.next().and_then(|k| ev.get(k)).and_then(|v| path.try_fold(v, |v, k| v.get(k))).is_some()
+    })
+}
+
 impl Rule {
     pub fn matches(&self, ev: &Map<String, Value>) -> bool {
         self.conds.iter().all(|c| {
             let (k, rest) = c.path.split_first().unwrap();
             ev.get(k).is_some_and(|x| any_leaf(x, rest, &|v| c.op.holds(v)))
-        })
+        }) && !(self.host && contained(ev))
     }
 
     fn may_match(&self, line: &[u8]) -> bool {

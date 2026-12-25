@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use super::{Cmp, Cond, MAX_CONDS, MAX_REGEX, MAX_VALUE, Mode, Net, Op, OPS, PROTECTED_EVENTIDS, Rule, RULE_KEYS};
+use super::{Cmp, Cond, CONTAINER, MAX_CONDS, MAX_REGEX, MAX_VALUE, Mode, Net, names_a_program, Op, OPS, PROTECTED_EVENTIDS, Rule, RULE_KEYS};
 use super::problems::{did_you_mean, keys, Problems, with};
+use super::warn::under;
 
 pub(crate) fn mode_of(v: &toml::Value, at: &str) -> Result<Mode, String> {
     match v.as_str() {
@@ -122,7 +123,9 @@ pub(crate) fn parse_rule(i: usize, r: &toml::Value, top: Mode, known: &HashSet<i
     }
     let line = pr.line(&with(&base, "name")).max(pr.line(&base));
     let lits = conds.iter().filter_map(|c| literals(&c.op)).collect();
-    Some(Rule { name, eventids, mode, conds, lits, line, keep_first })
+    let paths: Vec<String> = conds.iter().map(|c| c.path.join(".")).collect();
+    let host = paths.iter().any(|p| names_a_program(p)) && !paths.iter().any(|p| under(p, CONTAINER));
+    Some(Rule { name, eventids, mode, conds, lits, line, keep_first, host })
 }
 
 fn suggest_name(s: &str) -> String {

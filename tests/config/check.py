@@ -30,6 +30,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # checklib/: python3 -I leaves the script's folder out
 from checklib.common import BIN, FAILS, args  # noqa: E402
 from checklib.step_check import step_check  # noqa: E402
+from checklib.step_engines import step_engines  # noqa: E402
 from checklib.step_proc import step_proc  # noqa: E402
 from checklib.step_reload import step_reload  # noqa: E402
 from checklib.step_rules import step_no_rules, step_rules  # noqa: E402
@@ -66,6 +67,7 @@ def main():
         step_rules(d, inp)
         step_check(d)
         step_shipped(d, inp)
+        step_engines(d)
         step_reload(d, inp)
         step_proc(d)
     finally:

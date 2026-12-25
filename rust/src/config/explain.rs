@@ -61,12 +61,25 @@ pub fn rule_from(ev: &Map<String, Value>) -> Option<String> {
         &[("EVENT.Process.Image", "is"), ("EVENT.Process.User", "is"), ("EVENT.Process.ParentImage", "is"),
           ("EVENT.Network.DestinationIp", "cidr"), ("EVENT.Network.DestinationPort", "is"),
           ("EVENT.Network.LocalPort", "is")]
+    } else if get_path(ev, "EVENT.Kubernetes").is_some() {
+        &[("EVENT.Kubernetes.User", "is"), ("EVENT.Kubernetes.Verb", "is"), ("EVENT.Kubernetes.Resource", "is"), ("EVENT.Kubernetes.Subresource", "is"), ("EVENT.Kubernetes.Namespace", "is"),
+          ("EVENT.Kubernetes.Signs", "is")]
+    } else if get_path(ev, "EVENT.Container").is_some() && !ev.contains_key("SYSCALL") {
+        // a record of the container watcher: what was seen, and which program did it
+        &[("EVENT.Container.Act", "is"), ("EVENT.Container.Kind", "is"), ("EVENT.Container.Sign", "is"), ("EVENT.Container.Signs", "is"), ("EVENT.Container.Origin", "is"), ("EVENT.Container.Way", "is"),
+          ("EVENT.Process.Image", "is")]
     } else {
         &[("SYSCALL.exe", "is"), ("SYSCALL.UID", "is"), ("SYSCALL.PPID.exe", "is"), ("SYSCALL.key", "is")]
     };
+    // without a word about the container a rule that names a program holds for the host only (section 5)
+    let container: &[(&str, &str)] = match get_path(ev, "EVENT.Container") {
+        None => &[],
+        Some(c) if c.get("Image").is_some() => &[("EVENT.Container.Namespace", "is"), ("EVENT.Container.Image", "is"), ("SYSCALL.AUID", "is")],
+        Some(_) => &[("EVENT.Container.Id", "is"), ("SYSCALL.AUID", "is")],
+    };
     let mut lines = Vec::new();
     let mut label = String::new();
-    for (p, op) in fields {
+    for (p, op) in fields.iter().chain(container) {
         let v = match get_path(ev, p) {
             Some(v) => v,
             None => continue,
@@ -74,6 +87,11 @@ pub fn rule_from(ev: &Map<String, Value>) -> Option<String> {
         let val = match v {
             Value::String(s) => toml_str(s),
             Value::Number(n) => n.to_string(),
+            // holds for one more sign, too: a list has no operator for "all of these and no other"
+            Value::Array(a) => match a.first() {
+                Some(Value::String(s)) => toml_str(s),
+                _ => continue,
+            },
             _ => continue,
         };
         if label.is_empty() && (p.ends_with("exe") || p.ends_with("Image")) {

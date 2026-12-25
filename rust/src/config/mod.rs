@@ -94,13 +94,16 @@ const RECORDS: &[&str] = &[
     "USER_TTY", "AVC", "IPC", "MQ_OPEN", "MQ_SENDRECV", "MQ_NOTIFY", "MQ_GETSETATTR", "TIME_INJOFFSET",
     "TIME_ADJNTPVAL", "OPENAT2", "URINGOP", "FANOTIFY", "UNKNOWN",
 ];
-const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "Collection", "ConfigTest", "History", "ChangedBy", "Burst", "Discovery", "Download",
-                              "KernelHelper", "Loader", "Login", "Mining", "ProcessName", "Program", "Service", "Ssh", "SshAgent", "Stealth", "Sudo", "Sysctl"];
+/// The objects of docs/event-ids.md; tests/event-ids/check.py tells when one is missing here.
+const EVENT_KEYS: &[&str] = &["EventID", "EventName", "DET", "MITRE", "Process", "Network", "Collection", "Clock", "ConfigTest", "Container", "ContainerApi", "Directory", "File", "Forged", "History", "ChangedBy", "Burst", "Discovery",
+                              "Download", "Injection", "KernelHelper", "Kubernetes", "Loader", "Login", "Memory", "Mining", "Module", "ProcessName", "Program", "Service", "Ssh", "SshAgent", "Stealth", "Sudo", "Sysctl",
+                              "Tamper", "Terminal"];
 const PROCESS_KEYS: &[&str] = &[
     "ProcessId", "ProcessGuid", "ProcessStartTime", "Image", "CommandLine", "CommandLineSource", "Hashes", "User",
     "LoginUser", "Service", "ParentProcessId", "ParentProcessGuid", "ParentImage", "ParentCommandLine",
 ];
-const NETWORK_KEYS: &[&str] = &["Direction", "Syscall", "Family", "DestinationIp", "DestinationPort", "LocalIp", "LocalPort"];
+const NETWORK_KEYS: &[&str] = &["Direction", "Syscall", "Family", "DestinationIp", "DestinationPort", "DestinationNetwork", "LocalIp", "LocalPort", "SourceIp", "Protocol", "BytesSent", "BytesReceived", "Connections",
+                                "DurationSeconds"];
 /// Fields the acting program chooses itself (section 11).
 const SELF_CHOSEN: &[&str] = &[
     "EXECVE", "PROCTITLE", "SYSCALL.comm", "EVENT.Process.CommandLine", "EVENT.Process.ParentCommandLine",
@@ -108,10 +111,14 @@ const SELF_CHOSEN: &[&str] = &[
     "SYSCALL.SPAWNED_BY.ARGV", "SYSCALL.SPAWNED_BY.ARGV_STR", "SYSCALL.PID.comm", "SYSCALL.PPID.comm",
     "SYSCALL.SPAWNED_BY.comm",
 ];
-const PROGRAM_FIELDS: &[&str] = &[
-    "SYSCALL.exe", "EVENT.Process.Image", "EVENT.Process.ParentImage", "SYSCALL.PID.exe", "SYSCALL.PPID.exe",
-    "SYSCALL.SPAWNED_BY.exe",
-];
+/// Does this field name the file of a program that did something, or of one that started it? `exe` is in every record of a process: SYSCALL, USER_LOGIN.msg,
+/// ANOM_ABEND. The others are the objects of the enricher.
+fn names_a_program(path: &str) -> bool {
+    path.ends_with(".exe") || ["EVENT.Process.Image", "EVENT.Process.ParentImage", "EVENT.Program.Path", "EVENT.Terminal.Exe", "EVENT.History.Program", "EVENT.ChangedBy.Program",
+                               "EVENT.Service.ParentProgram", "EVENT.Sudo.Program"].contains(&path)
+}
+/// The container of the process, as Laurel and as the enricher write it (docs/event-ids.md, "Containers"): both are missing for a process of the host
+const CONTAINER: &[&str] = &["SYSCALL.PID.container", "EVENT.Container"];
 const USER_WRITABLE: &[&str] = &["/tmp/", "/var/tmp/", "/dev/shm/", "/home/", "/run/user/"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -171,6 +178,8 @@ pub struct Rule {
     pub line: usize,
     /// Never drop the first event Laurel recorded for a process (section 4).
     pub keep_first: bool,
+    /// Holds for the programs of the host only: it names one by its file, and says nothing of a container, where that is another file (section 5).
+    host: bool,
 }
 
 /// A file or directory the kernel records (section 22): one `-w` line.

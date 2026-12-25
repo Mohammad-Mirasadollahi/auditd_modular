@@ -57,7 +57,27 @@ def holds(op, x, v):
             "regex": re.search(x, v) is not None}[op]
 
 
+PROGRAM = {"EVENT.Process.Image", "EVENT.Process.ParentImage", "EVENT.Program.Path", "EVENT.Terminal.Exe", "EVENT.History.Program",
+           "EVENT.ChangedBy.Program", "EVENT.Service.ParentProgram", "EVENT.Sudo.Program"}  # and each field `exe`
+CONTAINER = [["SYSCALL", "PID", "container"], ["EVENT", "Container"]]
+
+
+def contained(ev):
+    for path in CONTAINER:
+        v = ev
+        for k in path:
+            v = v.get(k) if isinstance(v, dict) else None
+        if v is not None:
+            return True
+    return False
+
+
 def matches(rule, ev):
+    # a rule that names a program and no container is for the programs of the host (section 5)
+    paths = [p.split(".") for p in rule["match"]]
+    names = any(p in PROGRAM or p.endswith(".exe") for p in rule["match"])
+    if names and not any(p[:len(c)] == c for p in paths for c in CONTAINER) and contained(ev):
+        return False
     for path, ops in rule["match"].items():
         p = path.split(".")
         for op, x in ops.items():

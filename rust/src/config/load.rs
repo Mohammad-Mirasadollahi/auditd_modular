@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use crate::pick::Pick;
-use super::{Config, MAX_FILE, MAX_RULES, MAX_WARNINGS, Mode};
+use super::{Config, CONTAINER, MAX_FILE, MAX_RULES, MAX_WARNINGS, Mode};
 use super::problems::{did_you_mean, keys, Problems, syntax_problem};
 use super::rule::{mode_of, parse_rule};
 use super::warn::warn_rule;
@@ -108,6 +108,9 @@ pub fn parse(text: &str, known: &HashSet<i64>) -> Result<Config, String> {
         for &e in &rule.eventids {
             let f = t.fields.entry(e).or_insert_with(|| Pick::new(&["SYSCALL.key"]));
             rule.conds.iter().for_each(|c| f.add(&c.path));
+            if rule.host {
+                CONTAINER.iter().for_each(|c| f.add(&c.split('.').collect::<Vec<_>>()));
+            }
             if rule.keep_first {
                 f.add(&["ID"]);
                 f.add(&["SYSCALL", "PID", "EVENT_ID"]);

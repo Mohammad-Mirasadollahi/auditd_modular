@@ -94,14 +94,27 @@ eventid = [0]
 "SYSCALL.key" = { is = "tactic_cred_files" }
 
 # Each tool on its own file only: docker that reads an SSH key, or git the kubeconfig, is recorded. The path may have no
-# ".." or hidden part after the directory, so another file cannot be named through it.
+# ".." or hidden part after the directory, so another file cannot be named through it. k3s, RKE2, k0s and MicroK8s bring a kubectl of their own.
 [[exclude]]
 name = "builtin-cred-kube"
 eventid = [106]
 [exclude.match]
 "SYSCALL.key" = { is = "tactic_cred_files" }
-"SYSCALL.exe" = { in = ["/usr/bin/kubectl", "/usr/local/bin/kubectl", "/usr/bin/helm", "/usr/local/bin/helm"] }
+"SYSCALL.exe" = { regex = '^/(usr/(local/)?bin/(kubectl|helm|k0s)|usr/local/bin/k3s|var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/(k3s|kubectl)|snap/microk8s/[0-9]+/kubectl)$' }
 "PATH.name" = { regex = '^/(root|home/[^/.][^/]*)/\.kube/[^/.][^/]*$' }
+
+# On a server of a cluster this kubectl reads the access of its administrator at each call: https://docs.k3s.io/cluster-access ,
+# https://docs.rke2.io/cluster_access , https://github.com/k0sproject/k0s/blob/main/pkg/config/cfgvars.go (AdminKubeConfigPath),
+# https://github.com/canonical/microk8s/tree/master/microk8s-resources/wrappers . Only for somebody who has logged in: a service that was broken into (a web
+# shell) gets it by the same call
+[[exclude]]
+name = "builtin-cred-kube-admin"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_cred_files" }
+"SYSCALL.exe" = { regex = '^/(usr/(local/)?bin/(kubectl|helm|k0s)|usr/local/bin/k3s|var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/(k3s|kubectl)|snap/microk8s/[0-9]+/kubectl)$' }
+"SYSCALL.auid" = { lt = 4294967295 }
+"PATH.name" = { regex = '^/(etc/kubernetes/admin\.conf|etc/rancher/(k3s/k3s|rke2/rke2)\.yaml|var/lib/k0s/pki/admin\.conf|var/snap/microk8s/[0-9]+/credentials/client\.config)$' }
 
 [[exclude]]
 name = "builtin-cred-git"
@@ -267,13 +280,106 @@ eventid = [11, 102, 103, 104, 106]
 "SYSCALL.key" = { is = "tactic_evasion_history" }
 "EVENT.History.Action" = { is = "Saved" }
 
-# The container runtime itself on its socket (DET-102): kubelet, dockerd, containerd and its shims, k3s
+# The container runtime itself on its socket (DET-102): kubelet, dockerd, containerd and its shims, CRI-O, RKE2; and the container watcher,
+# which asks dockerd and podman what they do. Like every rule that names a program, it holds for the host's own: in a container the same path is
+# another file (docs/config.md section 5).
 [[exclude]]
 name = "builtin-runtime-socket"
 eventid = [109]
 [exclude.match]
-"SYSCALL.exe" = { in = ["/usr/bin/dockerd", "/usr/bin/containerd", "/usr/local/bin/containerd", "/usr/bin/containerd-shim-runc-v2", "/usr/bin/kubelet", "/usr/local/bin/k3s", "/usr/bin/crio"] }
+"SYSCALL.key" = { is = "tactic_privesc_runtime_socket" }
+"SYSCALL.exe" = { in = ["/usr/bin/dockerd", "/usr/bin/containerd", "/usr/local/bin/containerd", "/usr/bin/containerd-shim-runc-v2", "/usr/bin/kubelet", "/usr/bin/crio", "/usr/bin/cri-dockerd", "/usr/local/bin/cri-dockerd", "/usr/local/bin/rke2", "/usr/bin/rke2", "/usr/local/sbin/auditd-modular-contwatch"] }
 "SYSCALL.AUID" = { is = "unset" }
+
+# The same programs where k3s, RKE2, k0s, MicroK8s and Docker's snap have them: a directory for each version, of root.
+# https://github.com/k3s-io/k3s/blob/main/scripts/build , https://github.com/rancher/rke2/blob/master/pkg/bootstrap/bootstrap.go (binDirForDigest),
+# https://github.com/k0sproject/k0s/blob/main/pkg/config/cfgvars.go (BinDir), https://github.com/canonical/microk8s/tree/master/snap , https://github.com/canonical/docker-snap
+[[exclude]]
+name = "builtin-runtime-socket-bundled"
+eventid = [109]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_privesc_runtime_socket" }
+"SYSCALL.exe" = { regex = '^/(var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/(containerd|containerd-shim-runc-v2|kubelet)|var/lib/k0s/bin/(containerd|containerd-shim-runc-v2|kubelet)|snap/microk8s/[0-9]+/(kubelite|bin/(containerd|containerd-shim-runc-v2))|snap/docker/[0-9]+/bin/(dockerd|containerd|containerd-shim-runc-v2))$' }
+"SYSCALL.AUID" = { is = "unset" }
+
+# k3s and k0s are kubelet and containerd in one program, and also a ctr (k3s a crictl too), with which anybody starts a container: as the services of the
+# host only. "service.0": the first service of its control group's path, for below the group of any service root makes others, of any name. https://github.com/k3s-io/k3s/blob/main/cmd/server/main.go , https://docs.k0sproject.io/stable/cli/k0s_ctr/
+[[exclude]]
+name = "builtin-runtime-socket-cluster"
+eventid = [109]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_privesc_runtime_socket" }
+"SYSCALL.exe" = { regex = '^/(usr/local/bin/(k3s|k0s)|usr/bin/k0s|var/lib/rancher/k3s/data/[^/.][^/]*/bin/k3s)$' }
+"SYSCALL.PID.systemd_service.0" = { in = ["k3s", "k3s-agent", "k0scontroller", "k0sworker"] }
+"SYSCALL.AUID" = { is = "unset" }
+
+# The keys, access files and store of a cluster (DET-099) read by the services of the control plane themselves: the kubelet, k3s, RKE2, k0s, MicroK8s and
+# etcd as services of the host. Program and service together: k3s and k0s are also a kubectl, which prints any file (create secret --from-file) ...
+[[exclude]]
+name = "builtin-cred-cluster"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_cred_files" }
+"SYSCALL.exe" = { regex = '^/(usr/bin/kubelet|usr/(local/)?bin/etcd|usr/local/bin/(k3s|rke2|k0s)|usr/bin/(rke2|k0s)|var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/(k3s|kubelet)|var/lib/k0s/bin/(kubelet|kube-apiserver|kube-controller-manager|kube-scheduler|etcd|kine)|snap/microk8s/[0-9]+/(kubelite|bin/k8s-dqlite))$' }
+"SYSCALL.PID.systemd_service.0" = { in = ["kubelet", "etcd", "k3s", "k3s-agent", "rke2-server", "rke2-agent", "k0scontroller", "k0sworker", "snap.microk8s.daemon-kubelite", "snap.microk8s.daemon-k8s-dqlite"] }
+"SYSCALL.AUID" = { is = "unset" }
+"PATH.name" = { regex = '^/(etc/(kubernetes|rancher)|var/lib/(kubelet|etcd|rancher/(k3s|rke2)/(server|agent)|k0s)|var/snap/microk8s/[^/.][^/]*)/([^/.][^/]*/)*[^/.][^/]*$' }
+
+# ... and as pods, the program of the service itself: whoever has a shell in etcd's pod has etcdctl there too, and its keys. Whoever can start a pod of this name
+# in this namespace rules the cluster already. A user of the host can give a scope of his own the ID of any container (systemd-run --scope), but his processes
+# have a login user, and those of a container have none. The places of the programs in their images:
+# https://github.com/kubernetes/kubernetes/blob/v1.34.0/build/server-image/Dockerfile , https://github.com/kubernetes/kubernetes/blob/v1.34.0/cluster/images/etcd/Dockerfile ,
+# https://github.com/rancher/image-build-kubernetes/blob/master/Dockerfile , https://github.com/rancher/image-build-etcd/blob/master/Dockerfile
+[[exclude]]
+name = "builtin-cred-control-plane"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_cred_files" }
+"EVENT.Container.Namespace" = { is = "kube-system" }
+"EVENT.Container.Name" = { in = ["kube-apiserver", "kube-controller-manager", "kube-scheduler", "etcd", "cloud-controller-manager"] }
+"SYSCALL.exe" = { regex = '^/usr/local/bin/(kube-apiserver|kube-controller-manager|kube-scheduler|etcd|cloud-controller-manager|rke2-cloud-provider)$' }
+"SYSCALL.AUID" = { is = "unset" }
+"PATH.name" = { regex = '^/(etc/kubernetes|var/lib/etcd|var/lib/rancher/rke2/server)/([^/.][^/]*/)*[^/.][^/]*$' }
+
+# The public half of these keys: monitoring reads certificates to tell when they end. A link can give a key the name of a certificate, but the kernel tells the
+# mode of the file that was opened: certificates are written with 0644, keys with 0600 (root can change that first, a limit of DET-099). https://github.com/kubernetes/client-go/blob/v0.34.0/util/cert/io.go ,
+# https://github.com/kubernetes/client-go/blob/v0.34.0/util/keyutil/key.go , https://github.com/rancher/dynamiclistener/blob/main/cert/io.go
+[[exclude]]
+name = "builtin-cred-public"
+eventid = [106]
+[exclude.match]
+"SYSCALL.key" = { is = "tactic_cred_files" }
+"PATH.name" = { regex = '^/(etc/kubernetes/pki|var/lib/kubelet/pki|var/lib/rancher/(k3s|rke2)/server/tls|var/lib/k0s/pki|var/snap/microk8s/[^/.][^/]*/certs)/([^/.][^/]*/)*[^/.][^/]*\.(crt|pub)$' }
+"PATH.mode" = { regex = '^0o100[0-7][0-7][4-7]$' }
+
+# What k3s, RKE2 and k0s write themselves at each start and update: the programs that they unpack, the settings of their containerd and kubelet, the
+# manifests that they bring (DET-194, DET-195). Program and service together, for the same reason as above.
+# https://github.com/k3s-io/k3s/blob/main/cmd/k3s/main.go (extract), https://github.com/k3s-io/k3s/blob/main/pkg/agent/config/config.go ,
+# https://github.com/rancher/rke2/blob/master/pkg/bootstrap/bootstrap.go , https://docs.k0sproject.io/stable/manifests/
+[[exclude]]
+name = "builtin-cluster-own-files"
+eventid = [11, 26, 100, 102, 103, 104]
+[exclude.match]
+"SYSCALL.key" = { in = ["tactic_persistence_container_manifest", "tactic_persistence_container_service"] }
+"SYSCALL.exe" = { regex = '^/(usr/local/bin/(k3s|rke2|k0s)|usr/bin/(rke2|k0s)|var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/k3s)$' }
+"SYSCALL.PID.systemd_service.0" = { in = ["k3s", "k3s-agent", "rke2-server", "rke2-agent", "k0scontroller", "k0sworker"] }
+"SYSCALL.AUID" = { is = "unset" }
+"PATH.name" = { regex = '^/var/lib/(rancher/(k3s|rke2)/(data|agent/etc|agent/pod-manifests|server/manifests)|k0s/(bin|manifests))/([^/.][^/]*/)*[^/.][^/]*$' }
+
+# The kubelet turns over and deletes the output of its containers below /var/log/pods (DET-024), Docker's snap that of its own. The API server begins a new audit
+# log when one is full, and deletes the oldest (--audit-log-maxsize); on kubeadm and RKE2 it runs in a container, so nothing says that it is the real one, and
+# there that is recorded. The names are relative to a
+# directory that they have open (Go, os.RemoveAll()), or whole. So any name fits, and program and service belong together here too: k3s and k0s as a kubectl or
+# ctr of a cron job write any file. https://kubernetes.io/docs/concepts/cluster-administration/logging/#log-rotation
+[[exclude]]
+name = "builtin-log-pods"
+eventid = [11, 26, 100, 102]
+[exclude.match]
+"SYSCALL.key" = { in = ["tactic_evasion_log_wipe", "tactic_evasion_log_write"] }
+"SYSCALL.exe" = { regex = '^/(usr/bin/kubelet|usr/local/bin/(k3s|k0s)|usr/bin/k0s|var/lib/rancher/(k3s|rke2)/data/[^/.][^/]*/bin/(k3s|kubelet)|var/lib/k0s/bin/(kubelet|kube-apiserver)|snap/microk8s/[0-9]+/kubelite|snap/docker/[0-9]+/bin/dockerd)$' }
+"SYSCALL.PID.systemd_service.0" = { in = ["kubelet", "k3s", "k3s-agent", "rke2-server", "rke2-agent", "k0scontroller", "k0sworker", "snap.microk8s.daemon-kubelite", "snap.docker.dockerd"] }
+"SYSCALL.AUID" = { is = "unset" }
+"PATH.name" = { regex = '^(/var/log/(pods|containers)/([^/.][^/]*/)*[^/.][^/]*|/var/snap/docker/common/var-lib-docker/containers/([^/.][^/]*/)*[^/.][^/]*|(/var/lib/rancher/k3s/server/logs/|/var/log/k0s/kube-apiserver-|/var/snap/microk8s/common/var/log/kube-apiserver-)audit(-[0-9T.-]+)?\.log(\.gz)?|[^/.][^/]*)$' }
 
 # Trusted system programs' outbound connections (was auditd/network-trusted.conf, kernel "never" rules in
 # 49-network-trusted.rules; docs/network.md). Each holds only when it is exactly this program, started by a

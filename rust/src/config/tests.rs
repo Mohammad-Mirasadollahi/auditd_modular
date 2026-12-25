@@ -1,7 +1,7 @@
 //! Tests of the module.
 
 use std::collections::HashSet;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use crate::pick::{pick, Pick};
 use super::{Config, Decision, generic_tool, MAX_VALUE, Mode, OPS};
 use super::explain::rule_from;
@@ -9,7 +9,7 @@ use super::load::parse;
 use super::problems::did_you_mean;
 
 fn known() -> HashSet<i64> {
-    [0, 1, 2, 3, 4, 5, 11, 16, 106, 125, 140, 141, 142, 143].into_iter().collect()
+    [0, 1, 2, 3, 4, 5, 11, 16, 106, 125, 140, 141, 142, 143, 171, 172, 174, 175, 176, 177].into_iter().collect()
 }
 
 fn ev(s: &str) -> Map<String, Value> {
@@ -270,6 +270,83 @@ fn dropped_early() {
     let tamper = e.replace("\"k\"", "\"tactic_evasion_tamper\"");
     assert_eq!((early(&tamper), t.decide(3, &ev(&tamper))), (None, Decision::Protected(0)));
     assert_eq!(t.drops(125, &ev(e), |_| true), None);
+}
+
+#[test]
+fn a_program_in_a_container() {
+    let t = |cond: &str| parse(&format!("version = 1\n[[exclude]]\nname = \"r\"\neventid = [3]\n[exclude.match]\n{}\n", cond), &known()).unwrap();
+    let program = r#""SYSCALL.exe" = { is = "/usr/bin/dockerd" }"#;
+    let host = r#"{"ID":"1.0:2","EVENT":{"EventID":3},"SYSCALL":{"exe":"/usr/bin/dockerd","UID":"root","PID":{"EVENT_ID":"1.0:1"},"key":"k"}}"#;
+    let id = "a".repeat(64);
+    let laurel = host.replace("\"1.0:1\"}", &format!("\"1.0:1\",\"container\":{{\"id\":\"{}\"}}}}", id));
+    let enricher = host.replace("{\"EventID\":3}", &format!("{{\"EventID\":3,\"Container\":{{\"Id\":\"{}\",\"Image\":\"web\"}}}}", id));
+    let dropped = |cond: &str| [host, &laurel, &enricher].map(|e| t(cond).both(3, &ev(e)) == Decision::Drop(0));
+    // the same path is another file there, which whoever runs in the container has put in place
+    assert_eq!(dropped(program), [true, false, false]);
+    assert_eq!(dropped(r#""EVENT.Process.Image" = { is = "/x" }"#), [false; 3]);
+    // no program: it holds everywhere; a rule for containers says so
+    assert_eq!(dropped(r#""SYSCALL.UID" = { is = "root" }"#), [true; 3]);
+    assert_eq!(dropped(&format!("{}\n\"EVENT.Container.Image\" = {{ is = \"web\" }}", program)), [false, false, true]);
+    assert_eq!(dropped(&format!("{}\n\"SYSCALL.PID.container.id\" = {{ is = \"{}\" }}", program, id)), [false, true, false]);
+    // the program under every name that a record has for it
+    for (path, event) in [("EVENT.Program.Path", r#""EVENT":{"EventID":3,"Program":{"Path":"/x"}CONTAINER}"#), ("USER_LOGIN.msg.exe", r#""EVENT":{"EventID":3CONTAINER},"USER_LOGIN":{"msg":{"exe":"/x"}}"#),
+                          ("ANOM_ABEND.exe", r#""EVENT":{"EventID":3CONTAINER},"ANOM_ABEND":{"exe":"/x"}"#), ("EVENT.Process.ParentImage", r#""EVENT":{"EventID":3,"Process":{"ParentImage":"/x"}CONTAINER}"#),
+                          ("EVENT.Terminal.Exe", r#""EVENT":{"EventID":3,"Terminal":{"Exe":"/x"}CONTAINER}"#), ("EVENT.History.Program", r#""EVENT":{"EventID":3,"History":{"Program":"/x"}CONTAINER}"#),
+                          ("EVENT.ChangedBy.Program", r#""EVENT":{"EventID":3,"ChangedBy":{"Program":"/x"}CONTAINER}"#), ("EVENT.Sudo.Program", r#""EVENT":{"EventID":3,"Sudo":{"Program":"/x"}CONTAINER}"#),
+                          ("EVENT.Service.ParentProgram", r#""EVENT":{"EventID":3,"Service":{"ParentProgram":"/x"}CONTAINER}"#)] {
+        let e = |of: &str| ev(&format!("{{\"ID\":\"1.0:2\",{}}}", event.replace("CONTAINER", of)));
+        let rule = t(&format!("\"{}\" = {{ is = \"/x\" }}", path));
+        assert_eq!((rule.decide(3, &e("")), rule.decide(3, &e(",\"Container\":{\"Id\":\"a\"}"))), (Decision::Drop(0), Decision::Keep), "{}", path);
+    }
+}
+
+/// The container watcher's records have no system call: what happened, and to what, is in a rule made from one of them, not only the image.
+#[test]
+fn a_rule_from_a_record_of_the_container_watcher() {
+    let from = |eid: i64, event: Value| {
+        let e = |change: &[(&str, &str, Value)]| {
+            let mut v = json!({"ID": "1.0:2", "EVENT": event, "USER": {"msg": "x"}});
+            v["EVENT"]["EventID"] = json!(eid);
+            for (object, field, value) in change {
+                v["EVENT"][*object][*field] = value.clone();
+            }
+            ev(&v.to_string())
+        };
+        let text = rule_from(&e(&[])).unwrap();
+        let rule = parse(&format!("version = 1\n{}", text.replace("\"test\"", "\"drop\"")), &known()).unwrap();
+        let others = [("Container", "Kind", json!("x")), ("Container", "Sign", json!("x")), ("Container", "Act", json!("x")), ("Container", "Signs", json!(["x"])), ("Container", "Origin", json!("x")),
+                      ("Process", "Image", json!("/x")), ("Kubernetes", "Verb", json!("x")), ("Kubernetes", "User", json!("x"))];
+        (text, rule.decide(eid, &e(&[])), others.iter().filter(|o| event.get(o.0).map_or(false, |x| x.get(o.1).is_some())).map(|o| rule.decide(eid, &e(&[o.clone()])) == Decision::Keep).collect::<Vec<_>>())
+    };
+    let web = |more: Value| {
+        let mut c = json!({"Id": "ab", "Name": "web", "Image": "shop/web:1"});
+        c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        c
+    };
+    let process = json!({"ProcessId": 7, "Image": "/usr/bin/cp"});
+    for (eid, event, n) in [(175, json!({"Container": web(json!({"Sign": "kernel_crypto"})), "Process": process}), 2), (106, json!({"Container": web(json!({"Kind": "key"})), "Process": process}), 2),
+                            (174, json!({"Container": web(json!({"Origin": "written"})), "Process": process}), 2), (176, json!({"Container": web(json!({"Act": "exec"}))}), 1),
+                            (171, json!({"Container": web(json!({"Signs": ["host_pid", "privileged"]}))}), 1), (177, json!({"Kubernetes": {"User": "a", "Verb": "create", "Resource": "pods", "Signs": ["exec"]}}), 2)] {
+        let (text, same, others) = from(eid, event);
+        assert_eq!((same, others), (Decision::Drop(0), vec![true; n]), "{}", text);
+        assert!(!text.contains("AUID"), "{}", text);
+    }
+    // nothing to tell it by but the image
+    assert!(rule_from(&ev(r#"{"ID":"1.0:2","EVENT":{"EventID":172,"Container":{"Id":"ab","Image":"shop/web:1"}},"USER":{"msg":"x"}}"#)).unwrap().contains("EVENT.Container.Image"));
+}
+
+/// A rule made from an event holds for this event.
+#[test]
+fn a_rule_from_an_event_of_a_container() {
+    for (of, more) in [("", vec![]), (",\"Container\":{\"Id\":\"ab\",\"Image\":\"web\",\"Namespace\":\"shop\"}", vec!["EVENT.Container.Namespace", "EVENT.Container.Image", "SYSCALL.AUID"]),
+                       (",\"Container\":{\"Id\":\"ab\"}", vec!["EVENT.Container.Id", "SYSCALL.AUID"])] {
+        let e = ev(&format!("{{\"ID\":\"1.0:2\",\"EVENT\":{{\"EventID\":1{}}},\"SYSCALL\":{{\"exe\":\"/usr/bin/curl\",\"UID\":\"root\",\"AUID\":\"unset\",\"key\":\"k\"}}}}", of));
+        let text = rule_from(&e).unwrap();
+        for f in ["EVENT.Container.Namespace", "EVENT.Container.Image", "EVENT.Container.Id", "SYSCALL.AUID"] {
+            assert_eq!(text.contains(f), more.contains(&f), "{} {}", f, text);
+        }
+        assert_eq!(parse(&format!("version = 1\n{}", text.replace("\"test\"", "\"drop\"")), &known()).unwrap().decide(1, &e), Decision::Drop(0), "{}", text);
+    }
 }
 
 #[test]

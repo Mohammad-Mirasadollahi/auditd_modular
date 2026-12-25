@@ -4,10 +4,12 @@
 # ---- config file (docs/config.md)
 CFGF=/etc/auditd-modular/config.toml
 # sha256 of the files earlier versions shipped: such a file was never edited, so it is updated (docs/config.md)
-# 8d893f1 (first config.toml), 30d45a3 (1.4.1), 269ab37 (1.5.0 before the discovery filters)
+# 8d893f1 (first config.toml), 30d45a3 (1.1.0 to 1.4.1), 269ab37 (1.5.0 before the discovery filters), 74cd927 (release 1.5.0), afdfaa0 (before the containers)
 CFGF_SHIPPED="d65ebf018b3d18da22dcb8f43f4fc4a913756a514c3cadfbe82f07fc8b6b568b
 d6e9af599104f3687f5f93abeea87e490d5eda0e414a79fcff481ff4c559559a
-f36077b2571c3c7ff0472c38fa4a9752ac16973540b544f986a34bec2a8ff096"
+f36077b2571c3c7ff0472c38fa4a9752ac16973540b544f986a34bec2a8ff096
+c28bef162767ef84e126b52978a7b8fb28a8a00e20f00c5d696f6e6c5335af43
+36c671a198453849b5bb119c2b0816f37bcdc9d927a34cfd0b4b8e91a03f4a43"
 config_step() {
   echo "== Config file ($CFGF, docs/config.md)"
   if [ -f "$CFGF" ] && cmp -s "$CFGF" "$REPO/auditd/config.example.toml"; then
@@ -22,6 +24,9 @@ config_step() {
       echo "NOTE: $CFGF has no builtin-* rule: the filters this project used to set in the kernel rules and in Laurel"
       echo "      (forks, threads, cgroup xattrs, loopback, trusted network programs) are not applied on this host."
       echo "      Copy the section 'Filters moved from the kernel rules and Laurel' of $REPO/auditd/config.example.toml"
+    elif [ "$CFGMODE" -eq 1 ]; then
+      cfg_new=$(sed -n 's/^name = "\(builtin-[^"]*\)"$/\1/p' "$REPO/auditd/config.example.toml" | while read -r n; do grep -q "\"$n\"" "$CFGF" || echo "$n"; done | tr '\n' ' ')
+      [ -z "$cfg_new" ] || echo "NOTE: rules of $REPO/auditd/config.example.toml that $CFGF does not have (copy those that you want): $cfg_new"
     fi
   else
     echo "install: $CFGF (shipped filters as builtin-* rules; examples as comments)"
