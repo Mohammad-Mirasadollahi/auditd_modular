@@ -1,0 +1,38 @@
+# A process in a mount namespace of its own opens a disk as a device.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/fs/block_dev.c
+#   https://github.com/torvalds/linux/blob/v5.16/block/fops.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-disk"
+spec:
+  kprobes:
+    - call: "blkdev_open"
+      syscall: false
+      return: true
+      returnArg:
+        index: 0
+        type: "int"
+      args:
+        - index: 0
+          type: "uint32"
+          resolve: "i_rdev"
+          label: "rdev"
+        - index: 1
+          type: "uint32"
+          resolve: "f_mode"
+          label: "mode"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

@@ -1,0 +1,110 @@
+# A process in a mount namespace of its own changes its namespaces: setns(2), unshare(2).
+# Three probes on one function, for a probe has five arguments and there are twelve numbers: tetragon.rs puts them together by their labels.
+# At its end a process gives up its namespaces by the same function: then "new" is NULL, its members cannot be read, and the condition does not hold.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/kernel/nsproxy.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/options.md
+#   setns(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-spaces"
+spec:
+  options:
+    # three probes on the same function
+    - name: "disable-kprobe-multi"
+      value: "1"
+  kprobes:
+    - call: "switch_task_namespaces"
+      syscall: false
+      args:
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.mnt_ns.ns.inum"
+          label: "o_mnt"
+        - index: 1
+          type: "uint32"
+          resolve: "mnt_ns.ns.inum"
+          label: "n_mnt"
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.pid_ns_for_children.ns.inum"
+          label: "o_pid"
+        - index: 1
+          type: "uint32"
+          resolve: "pid_ns_for_children.ns.inum"
+          label: "n_pid"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "NotEqual"
+              values:
+                - "0"
+    - call: "switch_task_namespaces"
+      syscall: false
+      args:
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.net_ns.ns.inum"
+          label: "o_net"
+        - index: 1
+          type: "uint32"
+          resolve: "net_ns.ns.inum"
+          label: "n_net"
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.ipc_ns.ns.inum"
+          label: "o_ipc"
+        - index: 1
+          type: "uint32"
+          resolve: "ipc_ns.ns.inum"
+          label: "n_ipc"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "NotEqual"
+              values:
+                - "0"
+    - call: "switch_task_namespaces"
+      syscall: false
+      args:
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.uts_ns.ns.inum"
+          label: "o_uts"
+        - index: 1
+          type: "uint32"
+          resolve: "uts_ns.ns.inum"
+          label: "n_uts"
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.cgroup_ns.ns.inum"
+          label: "o_cgroup"
+        - index: 1
+          type: "uint32"
+          resolve: "cgroup_ns.ns.inum"
+          label: "n_cgroup"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "NotEqual"
+              values:
+                - "0"

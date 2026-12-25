@@ -10,6 +10,7 @@ publish = false
 libc = "0.2"
 memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+serde_core = "1"
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
 toml = "1"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
@@ -45,6 +46,10 @@ path = "src/bin/collectwatch/main.rs"
 [[bin]]
 name = "auditd-modular-stealthwatch"
 path = "src/bin/stealthwatch/main.rs"
+
+[[bin]]
+name = "auditd-modular-contwatch"
+path = "src/bin/contwatch/main.rs"
 
 [[bin]]
 name = "auditd-modular-capacity"

@@ -1,0 +1,559 @@
+# A process in a mount namespace of its own deletes or renames a file that matters, or gives it a second name; or something gets such a name, that of a
+# log or a history, or that of a directory with such files: by a rename, a link or a symbolic link. The names are those of files.rs (a test in
+# tetragon.rs compares them); of the directories that a file lies in there is only the last one here, and files.rs looks at the one above it. Two files
+# that change their names (RENAME_EXCHANGE): exchange.yaml.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   files.rs
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-change"
+spec:
+  kprobes:
+    - call: "security_inode_unlink"
+      syscall: false
+      args:
+        - index: 1
+          type: "dentry"
+          label: "path"
+        - index: 1
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+        - index: 1
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/wtmp"
+                - "/btmp"
+                - "/lastlog"
+                - "/auth.log"
+                - "/syslog"
+                - "/access.log"
+                - "/error.log"
+                - "/.bash_history"
+                - "/.ash_history"
+                - "/.sh_history"
+                - "/.zsh_history"
+                - "/.python_history"
+                - "/.mysql_history"
+                - "/.psql_history"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [2]
+              operator: "Equal"
+              values:
+                - "log"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_inode_rename"
+      syscall: false
+      args:
+        - index: 1
+          type: "dentry"
+          label: "path"
+        - index: 3
+          type: "dentry"
+          label: "to"
+        - index: 1
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+        - index: 1
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "up"
+        - index: 3
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "to_up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Postfix"
+              values:
+                - "/etc/passwd"
+                - "/etc/shadow"
+                - "/etc/group"
+                - "/etc/gshadow"
+                - "/etc/sudoers"
+                - "/authorized_keys"
+                - "/authorized_keys2"
+                - "/ld.so.preload"
+                - "/etc/crontab"
+                - ".service"
+                - ".timer"
+                - ".container"
+                - ".kube"
+                - "/etc/profile"
+                - "/bash.bashrc"
+                - "/.bashrc"
+                - "/.bash_profile"
+                - "/.bash_login"
+                - "/.profile"
+                - "/.zshrc"
+                - "/.zshenv"
+                - "/sudoers.d"
+                - "/.ssh"
+                - "/cron.d"
+                - "/cron.hourly"
+                - "/cron.daily"
+                - "/cron.weekly"
+                - "/cron.monthly"
+                - "/crontabs"
+                - "/systemd/system"
+                - "/systemd/user"
+                - "/containers/systemd"
+                - "/profile.d"
+                - "/kubernetes/manifests"
+                - "/server/manifests"
+                - "/agent/pod-manifests"
+                - "/wtmp"
+                - "/btmp"
+                - "/lastlog"
+                - "/auth.log"
+                - "/syslog"
+                - "/access.log"
+                - "/error.log"
+                - "/.bash_history"
+                - "/.ash_history"
+                - "/.sh_history"
+                - "/.zsh_history"
+                - "/.python_history"
+                - "/.mysql_history"
+                - "/.psql_history"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [4]
+              operator: "Equal"
+              values:
+                - "sudoers.d"
+                - "cron.d"
+                - "cron.hourly"
+                - "cron.daily"
+                - "cron.weekly"
+                - "cron.monthly"
+                - "crontabs"
+                - "profile.d"
+                - "manifests"
+                - "pod-manifests"
+                - "log"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/wtmp"
+                - "/btmp"
+                - "/lastlog"
+                - "/auth.log"
+                - "/syslog"
+                - "/access.log"
+                - "/error.log"
+                - "/.bash_history"
+                - "/.ash_history"
+                - "/.sh_history"
+                - "/.zsh_history"
+                - "/.python_history"
+                - "/.mysql_history"
+                - "/.psql_history"
+                - "/shadow"
+                - "/gshadow"
+                - "/shadow-"
+                - "/gshadow-"
+                - "/opasswd"
+                - "/id_rsa"
+                - "/id_dsa"
+                - "/id_ecdsa"
+                - "/id_ed25519"
+                - "/id_ecdsa_sk"
+                - "/id_ed25519_sk"
+                - "/.aws/credentials"
+                - "/.docker/config.json"
+                - "/.dockerconfigjson"
+                - "/containers/auth.json"
+                - "/containers/0/auth.json"
+                - "/application_default_credentials.json"
+                - "/gcloud/credentials.db"
+                - "/.azure/msal_token_cache.json"
+                - "/.azure/accessTokens.json"
+                - "/.git-credentials"
+                - "/.netrc"
+                - "/.pgpass"
+                - "/.my.cnf"
+                - "/.vault-token"
+                - "/.kube/config"
+                - "/kubeconfig"
+                - "/admin.conf"
+                - "/super-admin.conf"
+                - "/kubelet.conf"
+                - "/k3s.yaml"
+                - "/rke2.yaml"
+                - "/admin.kubeconfig"
+                - "/credentials/client.config"
+                - "/kcore"
+                - "/.kube"
+                - "/.aws"
+                - "/.docker"
+                - "/.azure"
+                - "/gcloud"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [3]
+              operator: "Equal"
+              values:
+                - "log"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/token"
+            - args: [3]
+              operator: "Prefix"
+              values:
+                - "..2"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_inode_link"
+      syscall: false
+      args:
+        - index: 0
+          type: "dentry"
+          label: "path"
+        - index: 2
+          type: "dentry"
+          label: "to"
+        - index: 0
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+        - index: 0
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "up"
+        - index: 2
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "to_up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/shadow"
+                - "/gshadow"
+                - "/shadow-"
+                - "/gshadow-"
+                - "/opasswd"
+                - "/id_rsa"
+                - "/id_dsa"
+                - "/id_ecdsa"
+                - "/id_ed25519"
+                - "/id_ecdsa_sk"
+                - "/id_ed25519_sk"
+                - "/.aws/credentials"
+                - "/.docker/config.json"
+                - "/.dockerconfigjson"
+                - "/containers/auth.json"
+                - "/containers/0/auth.json"
+                - "/application_default_credentials.json"
+                - "/gcloud/credentials.db"
+                - "/.azure/msal_token_cache.json"
+                - "/.azure/accessTokens.json"
+                - "/.git-credentials"
+                - "/.netrc"
+                - "/.pgpass"
+                - "/.my.cnf"
+                - "/.vault-token"
+                - "/.kube/config"
+                - "/kubeconfig"
+                - "/admin.conf"
+                - "/super-admin.conf"
+                - "/kubelet.conf"
+                - "/k3s.yaml"
+                - "/rke2.yaml"
+                - "/admin.kubeconfig"
+                - "/credentials/client.config"
+                - "/kcore"
+                - "/etc/passwd"
+                - "/etc/shadow"
+                - "/etc/group"
+                - "/etc/gshadow"
+                - "/etc/sudoers"
+                - "/authorized_keys"
+                - "/authorized_keys2"
+                - "/ld.so.preload"
+                - "/etc/crontab"
+                - ".service"
+                - ".timer"
+                - ".container"
+                - ".kube"
+                - "/etc/profile"
+                - "/bash.bashrc"
+                - "/.bashrc"
+                - "/.bash_profile"
+                - "/.bash_login"
+                - "/.profile"
+                - "/.zshrc"
+                - "/.zshenv"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [3]
+              operator: "Equal"
+              values:
+                - "sudoers.d"
+                - "cron.d"
+                - "cron.hourly"
+                - "cron.daily"
+                - "cron.weekly"
+                - "cron.monthly"
+                - "crontabs"
+                - "profile.d"
+                - "manifests"
+                - "pod-manifests"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/token"
+            - args: [3]
+              operator: "Prefix"
+              values:
+                - "..2"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Postfix"
+              values:
+                - "/etc/passwd"
+                - "/etc/shadow"
+                - "/etc/group"
+                - "/etc/gshadow"
+                - "/etc/sudoers"
+                - "/authorized_keys"
+                - "/authorized_keys2"
+                - "/ld.so.preload"
+                - "/etc/crontab"
+                - ".service"
+                - ".timer"
+                - ".container"
+                - ".kube"
+                - "/etc/profile"
+                - "/bash.bashrc"
+                - "/.bashrc"
+                - "/.bash_profile"
+                - "/.bash_login"
+                - "/.profile"
+                - "/.zshrc"
+                - "/.zshenv"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [4]
+              operator: "Equal"
+              values:
+                - "sudoers.d"
+                - "cron.d"
+                - "cron.hourly"
+                - "cron.daily"
+                - "cron.weekly"
+                - "cron.monthly"
+                - "crontabs"
+                - "profile.d"
+                - "manifests"
+                - "pod-manifests"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_inode_symlink"
+      syscall: false
+      args:
+        - index: 2
+          type: "string"
+          label: "old"
+        - index: 1
+          type: "dentry"
+          label: "to"
+        - index: 1
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+        - index: 1
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "to_up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Postfix"
+              values:
+                - "/etc/passwd"
+                - "/etc/shadow"
+                - "/etc/group"
+                - "/etc/gshadow"
+                - "/etc/sudoers"
+                - "/authorized_keys"
+                - "/authorized_keys2"
+                - "/ld.so.preload"
+                - "/etc/crontab"
+                - ".service"
+                - ".timer"
+                - ".container"
+                - ".kube"
+                - "/etc/profile"
+                - "/bash.bashrc"
+                - "/.bashrc"
+                - "/.bash_profile"
+                - "/.bash_login"
+                - "/.profile"
+                - "/.zshrc"
+                - "/.zshenv"
+                - "/sudoers.d"
+                - "/.ssh"
+                - "/cron.d"
+                - "/cron.hourly"
+                - "/cron.daily"
+                - "/cron.weekly"
+                - "/cron.monthly"
+                - "/crontabs"
+                - "/systemd/system"
+                - "/systemd/user"
+                - "/containers/systemd"
+                - "/profile.d"
+                - "/kubernetes/manifests"
+                - "/server/manifests"
+                - "/agent/pod-manifests"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [3]
+              operator: "Equal"
+              values:
+                - "sudoers.d"
+                - "cron.d"
+                - "cron.hourly"
+                - "cron.daily"
+                - "cron.weekly"
+                - "cron.monthly"
+                - "crontabs"
+                - "profile.d"
+                - "manifests"
+                - "pod-manifests"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

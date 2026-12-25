@@ -1,0 +1,61 @@
+[Unit]
+Description=Auditd-Modular: Tetragon as the sensor of the container watcher on kernels before 6.6 (EventIDs 171 to 175)
+Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/event-ids.md https://tetragon.io/docs/
+# After Tetragon's own unit (install/linux-tarball/systemd/tetragon.service of v1.8.0). It is a copy with names of its own, and touches nothing of
+# another Tetragon: when one runs, /run/tetragon/tetragon.pid names it, and this one ends at once with "process is already running"
+# (cmd/tetragon/main.go, pkg/pidfile). No Conflicts=: that would stop the other one.
+After=network.target local-fs.target
+StartLimitBurst=10
+StartLimitIntervalSec=2min
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+LogsDirectory=tetragon
+LogsDirectoryMode=0700
+# The options, a file for each (scripts/deploy/tetragon.sh installs them; what a file says is all of the value, so the reasons are here):
+# - bpf-lib: the programs of this version; tracing-policy-dir: empty, for one policy there that a kernel cannot load ends Tetragon
+# - server-address: a socket for root only; health-server-address, gops-address, metrics-server, pprof-address: empty, nothing listens on the network
+# - export-*: the log that auditd-modular-contwatch reads, for root only, at most four files of 50 MB; export-allowlist: programs in a mount namespace of
+#   their own or started from one, what our policies tell, and what was lost
+# - field-filters: the arguments of a program are in its own line only, and not again in those of its children and of all that it does: a line can have 2 MB of
+#   them (327360 bytes, six letters for each that is no text), and somebody who wants to fill this log would use that
+# - process-cache-gc-interval: it keeps the arguments of all programs that run, and of one that has ended until the second such round. The default of 30 seconds
+#   lets a container fill the memory with short programs that have long arguments
+# - enable-process-ns, enable-process-cred: the namespaces and capabilities in each line; enable-cri, enable-k8s-api: it asks no engine and no cluster
+# - cgroup-rate: one control group that starts more than 10000 programs a second on a CPU is not told until it stops: the log says so
+# Options in /etc/tetragon count too, but these win (cmd/tetragon/conf.go).
+ExecStart=/usr/local/sbin/auditd-modular-tetragon --config-dir /usr/local/lib/auditd-modular-tetragon/conf.d
+# Each policy by itself: what one kernel cannot load does not take the others with it. Of cut.yaml and cut-idmap.yaml one is always refused.
+# Not before this Tetragon answers: a socket alone can be one that a killed Tetragon left, or that of another Tetragon, which must not get our policies.
+# systemd waits for this step also when the main process has ended (src/core/service.c), so it looks for that itself.
+# A slow host needs many seconds for one policy. When tetra waits no longer, Tetragon goes on with it all the same (pkg/sensors/handler.go), and what is
+# missing in the end the watcher says (WARN probes missing=).
+ExecStartPost=/bin/sh -c 't="/usr/local/sbin/auditd-modular-tetra --server-address unix:///run/tetragon/tetragon.sock"; i=0; \
+  until [ "$$(cat /run/tetragon/tetragon.pid 2>/dev/null)" = "$$MAINPID" ] && $$t --timeout 5s status >/dev/null 2>&1; do \
+    i=$$((i + 1)); \
+    if [ $$i -gt 150 ] || ! kill -0 "$$MAINPID" 2>/dev/null; then echo "this Tetragon does not answer: no policy is loaded"; exit 1; fi; \
+    sleep 2; \
+  done; \
+  for p in /usr/local/lib/auditd-modular-tetragon/policies/*.yaml; do \
+    $$t --timeout 60s --retries 3 tracingpolicy add "$$p" || echo "not loaded: $$p"; \
+  done'
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=5
+# Estimates, for a host with many containers: with one after the other it held 107 to 160 MB, and its tables in the kernel 125 MB (docs/performance.md, "Container
+# watcher"). From Linux 5.11 on these count too. Near GOMEMLIMIT the runtime of Go cleans up harder (https://go.dev/doc/gc-guide#Memory_limit). When it is ended for
+# its memory, systemd starts it again, and the watcher says what was lost.
+Environment=GOMEMLIMIT=1500MiB
+MemoryMax=2G
+# without a limit of its own, what goes past MemoryMax fills the swap of the host (docs/performance.md, "Watchers: processor time and memory")
+MemorySwapMax=64M
+# It has to load programs into the kernel and read every process: its rights are not limited here. But it has nobody to talk to on a network.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

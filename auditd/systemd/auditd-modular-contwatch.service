@@ -1,0 +1,54 @@
+[Unit]
+Description=Auditd-Modular container watcher: what happens in containers and pods, and in which one (EventIDs 171 to 178)
+Documentation=https://github.com/Mohammad-Mirasadollahi/auditd_modular/blob/main/docs/event-ids.md
+# Tetragon: only when it is the sensor (deploy --tetragon); not needed from Linux 6.6 on
+After=auditd.service auditd-modular-tetragon.service
+Wants=auditd.service
+# started anew however often it ends: a container must not be able to switch it off for good (systemd.unit(5))
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Where the acts of containers are heard (auto, kernel, tetragon or off), the engines that are asked (auto, off, or sockets and the word journal,
+# separated by commas) and the audit log of the Kubernetes API server (auto, off, or its file); change them in /etc/auditd-modular/contwatch.conf with
+# SENSOR=, TETRAGON_LOG=, ENGINES= and KUBE_AUDIT= (docs/operations.md, "Containers")
+Environment=SENSOR=auto TETRAGON_LOG= ENGINES=auto KUBE_AUDIT=auto
+EnvironmentFile=-/etc/auditd-modular/contwatch.conf
+ExecStart=/usr/local/sbin/auditd-modular-contwatch --sensor ${SENSOR} --tetragon-log ${TETRAGON_LOG} --engines ${ENGINES} --kube-audit ${KUBE_AUDIT}
+Restart=always
+RestartSec=1
+# It says every 30 seconds that it is alive. A thread that asks a file system of a container (FUSE) that does not answer can be impossible to end, and
+# then the end of the watcher itself is not seen: started anew after these times all the same (systemd.service(5))
+WatchdogSec=180
+TimeoutStopSec=10
+# the signal to stop goes to the watcher alone: journalctl, which it runs for Podman, ends with it and is not told as a loss (systemd.kill(5))
+KillMode=mixed
+# tracefs (/sys/kernel/tracing) and the sockets of the engines belong to root
+User=root
+# CAP_SYS_PTRACE: the namespaces, mounts and files of the processes in containers. CAP_DAC_READ_SEARCH: the layers of an image and what the engines wrote
+AmbientCapabilities=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_AUDIT_WRITE CAP_DAC_READ_SEARCH
+UMask=0077
+# where it stopped to read the audit log of Kubernetes
+StateDirectory=auditd-modular-contwatch
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/kernel/tracing
+ProtectHome=read-only
+# not PrivateTmp: the files of containers can lie below /tmp
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictRealtime=yes
+MemoryMax=64M
+# without a limit of its own, what goes past MemoryMax fills the swap of the host (docs/performance.md, "Watchers: processor time and memory")
+MemorySwapMax=64M
+
+[Install]
+WantedBy=multi-user.target

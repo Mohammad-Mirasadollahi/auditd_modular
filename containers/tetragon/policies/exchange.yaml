@@ -1,0 +1,47 @@
+# Two files change their names in a mount namespace of its own: renameat2(2) with RENAME_EXCHANGE. Each of them has the place of the other one then, so both
+# names count, and files.rs looks at them; programs do that so seldom that all are told. A policy of its own: in change.yaml a hook has no room for the
+# flag. What this one has as `flags` is a set of bits, and 2 is RENAME_EXCHANGE (linux/fs.h).
+# Kernel: as change.yaml.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/torvalds/linux/blob/v5.14/include/uapi/linux/fs.h
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   renameat2(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-exchange"
+spec:
+  kprobes:
+    - call: "security_inode_rename"
+      syscall: false
+      args:
+        - index: 4
+          type: "uint32"
+          label: "flags"
+        - index: 1
+          type: "dentry"
+          label: "path"
+        - index: 3
+          type: "dentry"
+          label: "to"
+        - index: 1
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Mask"
+              values:
+                - "2"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

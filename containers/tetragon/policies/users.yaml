@@ -1,0 +1,25 @@
+# A process in a mount namespace of its own makes a user namespace. Not security_create_user_ns: that is only there since Linux 6.1.
+# Kernel: any with BTF and CONFIG_USER_NS.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/kernel/user_namespace.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   user_namespaces(7)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-users"
+spec:
+  kprobes:
+    - call: "create_user_ns"
+      syscall: false
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

@@ -1,0 +1,48 @@
+# A process in a mount namespace of its own opens a file by its number: open_by_handle_at(2). The second probe also hears a program of 32 bits; of some
+# kernels that function is not there under its own name.
+# Kernel: any with BTF.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/fs/fhandle.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   open_by_handle_at(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-handle"
+spec:
+  kprobes:
+    - call: "sys_open_by_handle_at"
+      syscall: true
+      return: true
+      returnArg:
+        index: 0
+        type: "int"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "do_handle_open"
+      syscall: false
+      ignore:
+        callNotFound: true
+      return: true
+      returnArg:
+        index: 0
+        type: "int"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

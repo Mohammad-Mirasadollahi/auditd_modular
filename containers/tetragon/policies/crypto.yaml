@@ -1,0 +1,45 @@
+# A process in a mount namespace of its own opens a socket to the cryptography of the kernel: AF_ALG, 38 (linux/socket.h). `kern`: the kernel makes one
+# for itself.
+# The seccomp profile of Docker refuses it, and Kubernetes gives a pod no profile by itself. One of its errors let a container change files that it can
+# only read (CVE-2026-31431).
+# Kernel: any with BTF.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   https://nvd.nist.gov/vuln/detail/CVE-2026-31431
+#   address_families(7)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-crypto"
+spec:
+  kprobes:
+    - call: "security_socket_create"
+      syscall: false
+      args:
+        - index: 0
+          type: "int"
+          label: "family"
+        - index: 3
+          type: "int"
+          label: "kern"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [0]
+              operator: "Equal"
+              values:
+                - "38"
+            - args: [1]
+              operator: "Equal"
+              values:
+                - "0"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

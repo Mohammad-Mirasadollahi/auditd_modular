@@ -1,0 +1,2 @@
+{"fields":"parent.arguments","event_set":["PROCESS_EXEC","PROCESS_KPROBE"],"action":"EXCLUDE"}
+{"fields":"process.arguments","event_set":["PROCESS_KPROBE"],"action":"EXCLUDE"}

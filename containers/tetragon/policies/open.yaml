@@ -1,0 +1,215 @@
+# A process in a mount namespace of its own opens a file that has one of the names that matter. The names are those of files.rs (a test in tetragon.rs
+# compares them).
+# "path" is the path within one file system, for a dentry has no more: the last name, and those of its directories. In the order of the selectors: read one
+# of these; read the token of a service account (the kubelet makes the directory "..2026_01_31_..."); write one of these; write anything in one of these
+# directories; write to a switch of the kernel. FMODE_READ is 1, FMODE_WRITE 2 (linux/fs.h).
+# Device and kind of the file system are those of the dentry, not of f_inode: overlayfs opens the file of the layer below with the path of its own (before
+# Linux 6.7, open_with_fake_path()), and f_inode would then say that a file of the image is a file of the host.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/torvalds/linux/blob/v5.14/fs/open.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   files.rs
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-open"
+spec:
+  kprobes:
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "dentry"
+          resolve: "f_path.dentry"
+          label: "path"
+        - index: 0
+          type: "uint32"
+          resolve: "f_mode"
+          label: "mode"
+        - index: 0
+          type: "uint32"
+          resolve: "f_path.dentry.d_sb.s_dev"
+          label: "dev"
+        - index: 0
+          type: "uint64"
+          resolve: "f_path.dentry.d_sb.s_magic"
+          label: "magic"
+        - index: 0
+          type: "string"
+          resolve: "f_path.dentry.d_parent.d_name.name"
+          label: "up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "1"
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/shadow"
+                - "/gshadow"
+                - "/shadow-"
+                - "/gshadow-"
+                - "/opasswd"
+                - "/id_rsa"
+                - "/id_dsa"
+                - "/id_ecdsa"
+                - "/id_ed25519"
+                - "/id_ecdsa_sk"
+                - "/id_ed25519_sk"
+                - "/.aws/credentials"
+                - "/.docker/config.json"
+                - "/.dockerconfigjson"
+                - "/containers/auth.json"
+                - "/containers/0/auth.json"
+                - "/application_default_credentials.json"
+                - "/gcloud/credentials.db"
+                - "/.azure/msal_token_cache.json"
+                - "/.azure/accessTokens.json"
+                - "/.git-credentials"
+                - "/.netrc"
+                - "/.pgpass"
+                - "/.my.cnf"
+                - "/.vault-token"
+                - "/.kube/config"
+                - "/kubeconfig"
+                - "/admin.conf"
+                - "/super-admin.conf"
+                - "/kubelet.conf"
+                - "/k3s.yaml"
+                - "/rke2.yaml"
+                - "/admin.kubeconfig"
+                - "/credentials/client.config"
+                - "/kcore"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "1"
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/token"
+            - args: [4]
+              operator: "Prefix"
+              values:
+                - "..2"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "2"
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/etc/passwd"
+                - "/etc/shadow"
+                - "/etc/group"
+                - "/etc/gshadow"
+                - "/etc/sudoers"
+                - "/authorized_keys"
+                - "/authorized_keys2"
+                - "/ld.so.preload"
+                - "/etc/crontab"
+                - ".service"
+                - ".timer"
+                - ".container"
+                - ".kube"
+                - "/etc/profile"
+                - "/bash.bashrc"
+                - "/.bashrc"
+                - "/.bash_profile"
+                - "/.bash_login"
+                - "/.profile"
+                - "/.zshrc"
+                - "/.zshenv"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "2"
+            - args: [4]
+              operator: "Equal"
+              values:
+                - "sudoers.d"
+                - "cron.d"
+                - "cron.hourly"
+                - "cron.daily"
+                - "cron.weekly"
+                - "cron.monthly"
+                - "crontabs"
+                - "profile.d"
+                - "manifests"
+                - "pod-manifests"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "2"
+            - args: [3]
+              operator: "Equal"
+              values:
+                - "0x9fa0"
+                - "0x62656572"
+                - "0x27e0eb"
+                - "0x42494e4d"
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/core_pattern"
+                - "/modprobe"
+                - "/hotplug"
+                - "/poweroff_cmd"
+                - "/sysrq-trigger"
+                - "/uevent_helper"
+                - "/release_agent"
+                - "/register"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

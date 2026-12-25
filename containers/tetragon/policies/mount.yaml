@@ -1,0 +1,187 @@
+# A process in a mount namespace of its own mounts something. security_sb_mount: bind, move and remount only (MS_REMOUNT 0x20, MS_BIND 0x1000, MS_MOVE 0x2000
+# of linux/mount.h); a new file system is told by vfs_get_tree or mount_fs, whichever this kernel has: the first one since Linux 5.1, the other one before.
+# The newer calls do not come by security_sb_mount, and mount(8) uses them since util-linux 2.39: move_mount(2) (Linux 5.2) puts into a place what
+# open_tree(2) or fsmount(2) made, fsconfig(2) changes a file system as mount(2) with MS_REMOUNT does, mount_setattr(2) (5.12) the rights of a mount.
+# A program of 64 bits can make that last call by the entry for programs of 32 bits as well (int 0x80): that one is told without its path.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# With mount_fs it is not told what came of it.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/fs/super.c
+#   https://github.com/torvalds/linux/blob/v4.18/fs/super.c
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/torvalds/linux/blob/v5.14/fs/namespace.c
+#   https://github.com/torvalds/linux/blob/v5.14/arch/x86/include/asm/syscall_wrapper.h (__ia32_sys_)
+#   https://github.com/util-linux/util-linux/blob/v2.39.3/libmount/src/hook_mount.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   mount(2), move_mount(2), mount_setattr(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-mount"
+spec:
+  kprobes:
+    - call: "security_sb_mount"
+      syscall: false
+      args:
+        - index: 0
+          type: "string"
+          label: "dev"
+        - index: 2
+          type: "string"
+          label: "type"
+        - index: 3
+          type: "uint64"
+          label: "flags"
+        - index: 1
+          type: "path"
+          label: "to"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [2]
+              operator: "Mask"
+              values:
+                - "0x3020"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_move_mount"
+      syscall: false
+      ignore:
+        callNotFound: true
+      args:
+        - index: 0
+          type: "string"
+          resolve: "dentry.d_name.name"
+          label: "from"
+        - index: 0
+          type: "string"
+          resolve: "dentry.d_parent.d_name.name"
+          label: "from_up"
+        - index: 0
+          type: "uint32"
+          resolve: "mnt.mnt_sb.s_dev"
+          label: "dev"
+        - index: 1
+          type: "path"
+          label: "to"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_sb_remount"
+      syscall: false
+      ignore:
+        callNotFound: true
+      args:
+        - index: 0
+          type: "string"
+          resolve: "s_type.name"
+          label: "fs"
+        - index: 0
+          type: "string"
+          resolve: "s_id"
+          label: "src"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "sys_mount_setattr"
+      syscall: true
+      ignore:
+        callNotFound: true
+      args:
+        - index: 1
+          type: "string"
+          label: "path"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "__ia32_sys_mount_setattr"
+      syscall: false
+      ignore:
+        callNotFound: true
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "vfs_get_tree"
+      syscall: false
+      ignore:
+        callNotFound: true
+      return: true
+      returnArg:
+        index: 0
+        type: "int"
+      args:
+        - index: 0
+          type: "string"
+          resolve: "fs_type.name"
+          label: "fs"
+        - index: 0
+          type: "string"
+          resolve: "source"
+          label: "src"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "mount_fs"
+      syscall: false
+      ignore:
+        callNotFound: true
+      args:
+        - index: 0
+          type: "string"
+          resolve: "name"
+          label: "fs"
+        - index: 2
+          type: "string"
+          label: "src"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

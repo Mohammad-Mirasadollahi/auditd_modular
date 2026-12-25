@@ -1,0 +1,84 @@
+# A process in a mount namespace of its own cuts a log or a history file: truncate(2), or open(2) with O_TRUNC (ATTR_SIZE, 8 of linux/fs.h). The names are
+# those of files.rs (a test in tetragon.rs compares them).
+# For security_inode_setattr up to Linux 5.19: the dentry is its first argument. Tetragon refuses this policy when it is not (RHEL 9 has the later form in
+# its Linux 5.14); then cut-idmap.yaml is the right one.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/torvalds/linux/blob/v6.1/security/security.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   files.rs
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-cut"
+spec:
+  kprobes:
+    - call: "security_inode_setattr"
+      syscall: false
+      args:
+        - index: 0
+          type: "dentry"
+          label: "path"
+        - index: 1
+          type: "uint32"
+          resolve: "ia_valid"
+          label: "valid"
+        - index: 0
+          type: "uint32"
+          resolve: "d_sb.s_dev"
+          label: "dev"
+        - index: 0
+          type: "string"
+          resolve: "d_parent.d_name.name"
+          label: "up"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "8"
+            - args: [0]
+              operator: "Postfix"
+              values:
+                - "/wtmp"
+                - "/btmp"
+                - "/lastlog"
+                - "/auth.log"
+                - "/syslog"
+                - "/access.log"
+                - "/error.log"
+                - "/.bash_history"
+                - "/.ash_history"
+                - "/.sh_history"
+                - "/.zsh_history"
+                - "/.python_history"
+                - "/.mysql_history"
+                - "/.psql_history"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "Mask"
+              values:
+                - "8"
+            - args: [3]
+              operator: "Equal"
+              values:
+                - "log"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

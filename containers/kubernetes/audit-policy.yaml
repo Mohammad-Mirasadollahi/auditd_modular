@@ -1,0 +1,337 @@
+# Audit policy of the API server of Kubernetes for auditd-modular-contwatch: the smallest log that has all that rust/src/bin/contwatch/kube.rs looks for.
+# Installed by scripts/deploy/kube.sh (--audit-policy-file). The first rule that fits a request decides; what fits none is not logged.
+# An installed copy is replaced by the next version: for rules of your own name another file in --audit-policy-file.
+#
+# "pods" does not mean "pods/exec": a subresource has to be named. A rule without users, verbs or resources fits all of them. A request without a valid
+# login has no user and no group: it fits no rule that names one, and is logged with the stage ResponseStarted only. So that stage is kept everywhere, and each
+# rule that leaves something out says for whom: else a token could be tried on /version without a line. Every valid login has the group system:authenticated;
+# up to Kubernetes 1.31 the API server's own login has system:masters only (pkg/server/config.go).
+# The bodies of workloads are logged: a password written into the environment of a pod is in this log then, as it is in etcd. The log is a file of the API server's user (0600):
+# root, on k0s kube-apiserver. Below /var/log, as kubeadm has it, the kubelet of that node also serves it to whoever may use nodes/proxy or nodes/log (docs/operations.md).
+# Sources: https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/, https://kubernetes.io/docs/reference/config-api/apiserver-audit.v1/,
+# https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/audit/policy/checker.go (how a rule fits); what is noise:
+# create-master-audit-policy in https://github.com/kubernetes/kubernetes/blob/v1.38.0/cluster/gce/gci/configure-helper.sh
+apiVersion: audit.k8s.io/v1
+kind: Policy
+# The begin of a request (RequestReceived) says nothing that its end does not say, so the rules leave it out. Not of a patch whose content is asked for: before
+# Kubernetes 1.37 the API server cannot write the end of one in YAML, later ones not when the YAML begins with a brace, and without the begin there would be nothing at
+# all. Each rule names it: what stands here for all rules cannot be taken back by one of them.
+# Who changed which field of an object is not needed (Kubernetes 1.23)
+omitManagedFields: true
+rules:
+  # Who deletes what holds the data of the cluster, its traces, or what keeps others out, whoever it is. The body has only the options of the deletion: with
+  # dryRun nothing was deleted. Events are written all day; their deletion is of interest
+  - level: Request
+    verbs: ["delete", "deletecollection"]
+    resources:
+      - group: ""
+        resources: ["events", "namespaces", "persistentvolumes", "persistentvolumeclaims"]
+      - group: "events.k8s.io"
+        resources: ["events"]
+      - group: "snapshot.storage.k8s.io"
+      - group: "groupsnapshot.storage.k8s.io"
+      - group: "apiextensions.k8s.io"
+        resources: ["customresourcedefinitions"]
+      - group: "rbac.authorization.k8s.io"
+      - group: "admissionregistration.k8s.io"
+      - group: "apiregistration.k8s.io"
+      - group: "networking.k8s.io"
+        resources: ["networkpolicies"]
+      - group: "policy.networking.k8s.io"
+      - group: "cilium.io"
+        resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
+      - group: "crd.projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "crd.antrea.io"
+        resources: ["networkpolicies", "clusternetworkpolicies"]
+    omitStages: ["RequestReceived"]
+  # Events, and the leases that each node and controller renews every few seconds. Only what the components of the cluster do: somebody else can change what an event
+  # tells (the API v1 lets him: pkg/apis/core/validation/events.go, ValidateEventUpdate), and who holds one of the two leases named here stops all controllers, or the
+  # scheduler (inferred)
+  - level: None
+    users: ["system:apiserver", "system:kube-controller-manager", "system:cloud-controller-manager", "system:kube-scheduler", "system:kube-proxy"]
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: "events.k8s.io"
+        resources: ["events"]
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+  - level: None
+    userGroups: ["system:nodes", "system:serviceaccounts"]
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: "events.k8s.io"
+        resources: ["events"]
+  - level: Metadata
+    namespaces: ["kube-system"]
+    resources:
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+        resourceNames: ["kube-controller-manager", "kube-scheduler"]
+    omitStages: ["RequestReceived"]
+  # k3s, RKE2, k0s and kube-vip renew others with the login of an administrator: so what anybody does to the others is not in the log, but for their deletion
+  - level: None
+    userGroups: ["system:authenticated", "system:masters"]
+    verbs: ["get", "create", "update", "patch"]
+    resources:
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+  # Health checks, and the version: everybody may read these without a login. With --anonymous-auth=false such a request is a login that failed, and logged
+  - level: None
+    userGroups: ["system:authenticated", "system:unauthenticated", "system:masters"]
+    nonResourceURLs: ["/healthz", "/livez", "/readyz", "/version", "/version/"]
+  # A kubelet looks after the ConfigMaps of its pods
+  - level: None
+    userGroups: ["system:nodes"]
+    verbs: ["get", "list", "watch"]
+    resources:
+      - group: ""
+        resources: ["configmaps"]
+
+  # Commands and connections into pods and nodes. The command and the path are in the URI. The watcher tells a session when it is opened (ResponseStarted), for a shell can
+  # stay open for days: whatever the answer is there is a line of its begin (endpoints/filters/audit.go), and its end would only double what a monitoring service does all day
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward", "pods/proxy", "services/proxy", "nodes/proxy"]
+    omitStages: ["RequestReceived", "ResponseComplete"]
+  # Who watches secrets has them all at once, and can keep the watch open as long as he likes (timeoutSeconds): its begin too
+  - level: Metadata
+    verbs: ["watch"]
+    resources:
+      - group: ""
+        resources: ["secrets"]
+    omitStages: ["RequestReceived", "ResponseComplete"]
+  # Informers: every component watches what it works with, and the API server ends each watch after some minutes. Not without a login
+  - level: None
+    userGroups: ["system:authenticated", "system:masters"]
+    verbs: ["watch"]
+  # Secrets and tokens: never more than Metadata, their content must not be in a log
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+      - group: "authentication.k8s.io"
+        resources: ["tokenreviews", "selfsubjectreviews"]
+      - group: "authorization.k8s.io"
+        resources: ["selfsubjectaccessreviews", "selfsubjectrulesreviews"]
+    omitStages: ["RequestReceived"]
+  # Roles and bindings: also the answer, because a patch does not say to which role a subject was added. And client certificates that are approved: only the answer has
+  # the name and the groups that they are good for. A client sends these too, and the server does not look at what he says
+  - level: RequestResponse
+    verbs: ["create", "update"]
+    resources:
+      - group: "rbac.authorization.k8s.io"
+        resources: ["roles", "clusterroles", "rolebindings", "clusterrolebindings"]
+      - group: "certificates.k8s.io"
+        resources: ["certificatesigningrequests/approval"]
+    omitStages: ["RequestReceived"]
+  # ... and patches of what others rely on (see below): only the answer says what stands there now. The same patch can do something else the second time: a JSON patch that takes the first
+  # out of a list, or an apply that does not name what it had put there before
+  - level: RequestResponse
+    verbs: ["patch"]
+    resources:
+      - group: "rbac.authorization.k8s.io"
+        resources: ["roles", "clusterroles", "rolebindings", "clusterrolebindings"]
+      - group: "certificates.k8s.io"
+        resources: ["certificatesigningrequests/approval"]
+      - group: "admissionregistration.k8s.io"
+      - group: "apiregistration.k8s.io"
+        resources: ["apiservices"]
+      - group: "networking.k8s.io"
+        resources: ["networkpolicies"]
+      - group: "policy.networking.k8s.io"
+        resources: ["adminnetworkpolicies", "baselineadminnetworkpolicies", "clusternetworkpolicies"]
+      - group: "cilium.io"
+        resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
+      - group: "crd.projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "crd.antrea.io"
+        resources: ["networkpolicies", "clusternetworkpolicies"]
+  # Workloads: what they may do to their host is in the body. Not their status, which changes all the time. And volumes: one can be a directory of a node
+  - level: Request
+    verbs: ["create", "update"]
+    resources:
+      - group: ""
+        resources: ["pods", "pods/ephemeralcontainers", "pods/dynamic", "replicationcontrollers", "podtemplates", "persistentvolumes"]
+      - group: "apps"
+        resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
+      - group: "batch"
+        resources: ["jobs", "cronjobs"]
+    omitStages: ["RequestReceived"]
+  # The label of a namespace for Pod Security: a change of its status can change it too, and by itself only the namespace controller writes that, when a namespace is
+  # deleted. Then what others rely on: the webhooks and policies of admission, which server answers for a group of the API (the API server makes one for itself with each new
+  # group of a CustomResourceDefinition, and that has to be told from others), and the policies that keep pods apart. Without its content a change that opens everything
+  # looks like the one before it, which did nothing. (Where Calico's own API server answers for projectcalico.org, this one only passes the request on, and does not write down what is
+  # in it: that is in the request that Calico's server makes for crd.projectcalico.org a moment later)
+  - level: Request
+    verbs: ["create", "update"]
+    resources:
+      - group: ""
+        resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
+      - group: "admissionregistration.k8s.io"
+      - group: "apiregistration.k8s.io"
+        resources: ["apiservices"]
+      - group: "networking.k8s.io"
+        resources: ["networkpolicies"]
+      - group: "policy.networking.k8s.io"
+        resources: ["adminnetworkpolicies", "baselineadminnetworkpolicies", "clusternetworkpolicies"]
+      - group: "cilium.io"
+        resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
+      - group: "crd.projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "projectcalico.org"
+        resources: ["networkpolicies", "globalnetworkpolicies"]
+      - group: "crd.antrea.io"
+        resources: ["networkpolicies", "clusternetworkpolicies"]
+    omitStages: ["RequestReceived"]
+  # Patches of workloads, volumes and namespaces, with their begin (those of the others are above, with the answer)
+  - level: Request
+    verbs: ["patch"]
+    resources:
+      - group: ""
+        resources: ["pods", "pods/ephemeralcontainers", "pods/dynamic", "replicationcontrollers", "podtemplates", "persistentvolumes", "namespaces", "namespaces/status", "namespaces/finalize"]
+      - group: "apps"
+        resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
+      - group: "batch"
+        resources: ["jobs", "cronjobs"]
+
+  # From here on only these have a sign of their own: what a kubelet asks about somebody (kubelet_api), a service account that is made (account_created), lists of many kinds of
+  # objects (enumeration), the token of a pod that is used elsewhere (token_elsewhere), and changes of network policies of groups that are not named above. The rest is needed to
+  # see requests that are refused, made without a login or in the name of others.
+  # The status of objects: kubelets and controllers write it all day. With it the annotations, the owners and mostly the labels of an object can be changed too (only its spec is
+  # put back: pkg/registry/apps/statefulset/strategy.go, PrepareForUpdate of the status), and what has an owner that does not exist is deleted by the garbage collector. So
+  # who else writes it is logged. The groups by their names: "*" is a group since Kubernetes 1.36 only, and an older API server does not start with it
+  # (apis/audit/validation/validation.go). So the status of custom resources is logged too
+  - level: None
+    userGroups: ["system:nodes", "system:serviceaccounts:kube-system"]
+    verbs: ["update", "patch"]
+    resources:
+      - group: ""
+        resources: ["*/status"]
+      - group: "apps"
+        resources: ["*/status"]
+      - group: "batch"
+        resources: ["*/status"]
+      - group: "autoscaling"
+        resources: ["*/status"]
+      - group: "policy"
+        resources: ["*/status"]
+      - group: "networking.k8s.io"
+        resources: ["*/status"]
+      - group: "storage.k8s.io"
+        resources: ["*/status"]
+      - group: "resource.k8s.io"
+        resources: ["*/status"]
+      - group: "certificates.k8s.io"
+        resources: ["*/status"]
+      - group: "apiextensions.k8s.io"
+        resources: ["*/status"]
+      - group: "apiregistration.k8s.io"
+        resources: ["*/status"]
+      - group: "flowcontrol.apiserver.k8s.io"
+        resources: ["*/status"]
+  - level: None
+    users: ["system:apiserver", "system:kube-controller-manager", "system:cloud-controller-manager", "system:kube-scheduler"]
+    verbs: ["update", "patch"]
+    resources:
+      - group: ""
+        resources: ["*/status"]
+      - group: "apps"
+        resources: ["*/status"]
+      - group: "batch"
+        resources: ["*/status"]
+      - group: "autoscaling"
+        resources: ["*/status"]
+      - group: "policy"
+        resources: ["*/status"]
+      - group: "networking.k8s.io"
+        resources: ["*/status"]
+      - group: "storage.k8s.io"
+        resources: ["*/status"]
+      - group: "resource.k8s.io"
+        resources: ["*/status"]
+      - group: "certificates.k8s.io"
+        resources: ["*/status"]
+      - group: "apiextensions.k8s.io"
+        resources: ["*/status"]
+      - group: "apiregistration.k8s.io"
+        resources: ["*/status"]
+      - group: "flowcontrol.apiserver.k8s.io"
+        resources: ["*/status"]
+  # What is asked of a kubelet directly (port 10250) is not in this log, but the kubelet asks here whether that user may: with the answer
+  - level: RequestResponse
+    userGroups: ["system:nodes"]
+    verbs: ["create"]
+    resources:
+      - group: "authorization.k8s.io"
+        resources: ["subjectaccessreviews"]
+    omitStages: ["RequestReceived"]
+  # Other components that ask whether somebody else may do something
+  - level: None
+    userGroups: ["system:authenticated", "system:masters"]
+    resources:
+      - group: "authorization.k8s.io"
+        resources: ["subjectaccessreviews"]
+  # What the control plane itself reads. What it changes is logged, for each of these logins can be stolen, and some may do everything: a line for each pod and replica
+  # set that is deleted because its owner is gone, and for a namespace about thirty, one for each kind of object and of custom resource. One that hangs in Terminating, because
+  # nobody takes a finalizer away, gets as many again every eight seconds: some 430 MB a day (docs/operations.md)
+  - level: None
+    verbs: ["get", "list"]
+    users:
+      - system:apiserver
+      - system:kube-controller-manager
+      - system:cloud-controller-manager
+      - system:kube-scheduler
+      - system:kube-proxy
+      - system:serviceaccount:kube-system:deployment-controller
+      - system:serviceaccount:kube-system:disruption-controller
+      - system:serviceaccount:kube-system:endpoint-controller
+      - system:serviceaccount:kube-system:endpointslice-controller
+      - system:serviceaccount:kube-system:endpointslicemirroring-controller
+      - system:serviceaccount:kube-system:generic-garbage-collector
+      - system:serviceaccount:kube-system:horizontal-pod-autoscaler
+      - system:serviceaccount:kube-system:job-controller
+      - system:serviceaccount:kube-system:namespace-controller
+      - system:serviceaccount:kube-system:node-controller
+      - system:serviceaccount:kube-system:replicaset-controller
+      - system:serviceaccount:kube-system:resourcequota-controller
+      - system:serviceaccount:kube-system:statefulset-controller
+  # ... but not where each pod goes, and which pods a service has at the moment
+  - level: None
+    users:
+      - system:apiserver
+      - system:kube-controller-manager
+      - system:kube-scheduler
+      - system:serviceaccount:kube-system:endpoint-controller
+      - system:serviceaccount:kube-system:endpointslice-controller
+      - system:serviceaccount:kube-system:endpointslicemirroring-controller
+    verbs: ["create", "update", "patch"]
+    resources:
+      - group: ""
+        resources: ["endpoints", "pods/binding"]
+      - group: "discovery.k8s.io"
+        resources: ["endpointslices"]
+  # A kubelet looks after its node, the pods on it and their volumes
+  - level: None
+    userGroups: ["system:nodes"]
+    verbs: ["get", "list", "update", "patch"]
+    resources:
+      - group: ""
+        resources: ["nodes", "pods", "services", "persistentvolumes", "persistentvolumeclaims"]
+      - group: "storage.k8s.io"
+      - group: "node.k8s.io"
+  # Every client reads first what the server offers, and Prometheus its metrics
+  - level: None
+    userGroups: ["system:authenticated"]
+    nonResourceURLs: ["/", "/api*", "/openapi*", "/metrics*"]
+
+  # Everything else, without its content
+  - level: Metadata
+    omitStages: ["RequestReceived"]

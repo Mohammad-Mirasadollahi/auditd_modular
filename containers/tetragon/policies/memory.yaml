@@ -1,0 +1,25 @@
+# A process in a mount namespace of its own opens /dev/mem, /dev/kmem or /dev/port, whatever its name is in the container.
+# Kernel: any with BTF and CONFIG_DEVMEM or CONFIG_DEVPORT. The function has no other callers than these devices.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/drivers/char/mem.c (open_mem, open_port)
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   mem(4)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-memory"
+spec:
+  kprobes:
+    - call: "open_port"
+      syscall: false
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

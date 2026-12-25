@@ -1,0 +1,60 @@
+# A process in a mount namespace of its own gets another root directory: chroot(2), pivot_root(2). tetragon.rs keeps those that make it the host's own.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# security_path_chroot is only there with CONFIG_SECURITY_PATH.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   chroot(2), pivot_root(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-root"
+spec:
+  kprobes:
+    - call: "security_path_chroot"
+      syscall: false
+      ignore:
+        callNotFound: true
+      args:
+        - index: 0
+          type: "uint32"
+          resolve: "mnt.mnt_sb.s_dev"
+          label: "dev"
+        - index: 0
+          type: "uint64"
+          resolve: "dentry.d_inode.i_ino"
+          label: "ino"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
+    - call: "security_sb_pivotroot"
+      syscall: false
+      ignore:
+        callNotFound: true
+      args:
+        - index: 1
+          type: "uint32"
+          resolve: "mnt.mnt_sb.s_dev"
+          label: "dev"
+        - index: 1
+          type: "uint64"
+          resolve: "dentry.d_inode.i_ino"
+          label: "ino"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

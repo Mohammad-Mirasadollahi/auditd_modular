@@ -18,8 +18,10 @@ pub use signals::{install_reload_signal, install_signals, reload_pending, signal
 pub use sha256::{sha256_hex, sha256_reader};
 pub use time::{now_s, sleep_s, strftime};
 
+pub mod btf;
 pub mod cmdline;
 pub mod config;
+pub mod container;
 pub mod environ;
 pub mod identity;
 pub mod interpreter;

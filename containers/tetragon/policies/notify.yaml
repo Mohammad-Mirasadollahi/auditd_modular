@@ -1,0 +1,41 @@
+# A process in a mount namespace of its own has whatever is opened on a mount, or in a file system, handed over to it: fanotify_mark(2) with FAN_MARK_MOUNT
+# or FAN_MARK_FILESYSTEM. It gets open files, on the mount of whoever opened them, so a directory of the host leads to all files of the host.
+# `type`: 0 is a mark on one file or directory, which looks like one of inotify(7) here and is not told; what the others are called differs between
+# kernels (enum fsnotify_obj_type). Whether the group gets open files, or is only told of them, nobody can see here.
+# Kernel: 5.4 or later, with BTF.
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/torvalds/linux/blob/v5.14/include/linux/fsnotify_backend.h
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   fanotify_mark(2), fanotify(7)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-notify"
+spec:
+  kprobes:
+    - call: "security_path_notify"
+      syscall: false
+      args:
+        - index: 0
+          type: "path"
+          label: "path"
+        - index: 2
+          type: "uint32"
+          label: "type"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [1]
+              operator: "NotEqual"
+              values:
+                - "0"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"

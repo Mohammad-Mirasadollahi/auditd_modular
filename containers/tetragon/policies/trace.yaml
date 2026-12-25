@@ -1,0 +1,42 @@
+# A process in a mount namespace of its own takes hold of another one: ptrace(2), /proc/PID/mem. PTRACE_MODE_ATTACH (0x02 of linux/ptrace.h): to change it.
+# Kernel: any with BTF on which Tetragon can follow members of structures (its "resolve": programs of more than 4096 instructions, Linux 5.4 or a backport).
+# Sources:
+#   https://github.com/torvalds/linux/blob/v5.14/security/security.c
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/hooks.md
+#   https://github.com/cilium/tetragon/blob/v1.8.0/docs/content/en/docs/concepts/tracing-policy/selectors.md
+#   ptrace(2)
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "auditd-modular-trace"
+spec:
+  kprobes:
+    - call: "security_ptrace_access_check"
+      syscall: false
+      args:
+        - index: 0
+          type: "int32"
+          resolve: "tgid"
+          label: "child"
+        - index: 0
+          type: "uint32"
+          resolve: "nsproxy.mnt_ns.ns.inum"
+          label: "mnt"
+        - index: 1
+          type: "uint32"
+          label: "mode"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - args: [2]
+              operator: "Mask"
+              values:
+                - "2"
+          matchActions:
+            - action: Post
+              rateLimit: "10s"
+              rateLimitScope: "process"
