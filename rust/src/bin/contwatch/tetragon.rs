@@ -61,7 +61,7 @@ use auditd_modular::ring::{self, kind, thread, Format, Ring};
 use auditd_modular::starts::{self, Began, Id, Then, STARTS_KB};
 use auditd_modular::tracefs::{Changed, Switched, Tracefs};
 use crate::files::{self, Names};
-use crate::image::{patient, PATIENCE};
+use crate::image::{mounts_with, patient, Mount, PATIENCE};
 use crate::kernel::{root_of_host, words, Did, Event, Is, Spaces, What, KTHREAD, OVERLAY, TMPFS};
 use crate::sensor::Sensor;
 use crate::table::mnt_of;
@@ -488,9 +488,6 @@ fn status<'a>(s: &'a str, name: &str) -> &'a str {
     s.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).map_or("", str::trim)
 }
 
-/// So much of a list of mounts: a container can make very many, and it is read for each program
-const MOUNTS: u64 = 1 << 18;
-
 /// The number of a program file that has no name in any directory: only of such a one the line has it (initProcessInternalExec()).
 fn unlinked(p: &Value) -> Option<u64> {
     let i = &p["binary_properties"]["file"]["inode"];
@@ -502,29 +499,31 @@ fn by_descriptor(path: &str) -> bool {
     path.starts_with("/dev/fd/") || path.starts_with("/proc/") && path.contains("/fd/")
 }
 
-/// The file behind a link of /proc: its id, the kind of its file system (0: neither overlay nor tmpfs) and the time of its last change (ns). A file system in a
-/// container can be a program of an attacker that does not answer (FUSE), and this thread must not wait for it: so no path is walked, no statfs(2)
-/// asked, and statx(2) takes what the kernel has already (AT_STATX_DONT_SYNC). `mounts`: /proc/PID/mountinfo; the kind of what is in none of them is None.
-fn quiet(link: &str, mounts: &str) -> Option<(Id, Option<u64>, i64)> {
+type Quiet = (Option<u64>, Id, i64);
+
+/// The file behind a link of /proc: the number of the mount that it lies on, its id, and the time of its last change (ns). A file system in a container can be a program of an attacker that
+/// does not answer (FUSE), and this thread must not wait for it: so no path is walked, no statfs(2) asked, and statx(2) takes what the kernel has already (AT_STATX_DONT_SYNC).
+/// Without a number: a FUSE that somebody has mounted for himself says nothing to others, and that is like one that does not answer.
+fn quiet(link: &str) -> Option<Quiet> {
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(link).ok()?;
     let mut x: libc::statx = unsafe { std::mem::zeroed() };
     if unsafe { libc::statx(f.as_raw_fd(), c"".as_ptr(), libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC, libc::STATX_BASIC_STATS, &mut x) } != 0 {
-        // a FUSE that somebody has mounted for himself says nothing to others: that is like one that does not answer
-        return Some(((0, 0), Some(0), i64::MAX));
+        return Some((None, (0, 0), i64::MAX));
     }
     let info = small(&format!("/proc/self/fdinfo/{}", f.as_raw_fd()))?;
-    let id = status(std::str::from_utf8(&info).ok()?, "mnt_id").to_string();
-    // "36 35 98:0 / /mnt rw - ext3 /dev/root rw" (proc_pid_mountinfo(5)); stat(2) has another number for a file of btrfs, or of an overlay
-    let mount = mounts.lines().find(|l| l.split(' ').next() == Some(&id)).and_then(|l| {
-        let (a, b) = l.split(' ').nth(2)?.split_once(':')?;
-        Some((a.parse::<u32>().ok()? << 20 | b.parse::<u32>().ok()?, l.split_once(" - ")?.1.split(' ').next()?))
-    });
-    let magic = mount.map(|m| match m.1 {
+    let id = status(std::str::from_utf8(&info).ok()?, "mnt_id").parse().ok()?;
+    Some((Some(id), (x.stx_dev_major << 20 | x.stx_dev_minor, x.stx_ino), x.stx_ctime.tv_sec.saturating_mul(1_000_000_000).saturating_add(x.stx_ctime.tv_nsec as i64)))
+}
+
+/// ... and the kind of its file system (0: neither overlay nor tmpfs; None: it is not known), by these mounts. stat(2) has another number for a file of btrfs, or of an overlay.
+fn on_mounts((id, file, changed): Quiet, mounts: &[Mount]) -> (Id, Option<u64>, i64) {
+    let mount = mounts.iter().find(|m| Some(m.id) == id);
+    let magic = mount.map(|m| match &m.kind[..] {
         "overlay" => OVERLAY,
         "tmpfs" => TMPFS,
         _ => 0,
     });
-    Some(((mount.map_or(x.stx_dev_major << 20 | x.stx_dev_minor, |m| m.0), x.stx_ino), magic, x.stx_ctime.tv_sec.saturating_mul(1_000_000_000).saturating_add(x.stx_ctime.tv_nsec as i64)))
+    ((mount.map_or(file.0, |m| m.dev), file.1), if id.is_none() { Some(0) } else { magic }, changed)
 }
 
 /// The arguments, out of the one text that Tetragon makes of them: `"` stands around one that has a space or nothing in it, and a `"` of its own is not marked
@@ -602,17 +601,16 @@ fn seen(b: &mut Began, is: &mut Is, p: &Value) -> Option<Vec<u8>> {
     then.ppid = stat_field(&stat, 4).unwrap_or(0) as i32;
     then.uid = status(&s, "Uid").split_ascii_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(then.uid);
     then.ses = small(&proc("sessionid")).and_then(|v| String::from_utf8(v).ok()?.trim().parse().ok()).unwrap_or(then.ses);
-    let mut mounts = Vec::new();
-    let _ = File::open(proc("mountinfo")).and_then(|f| f.take(MOUNTS).read_to_end(&mut mounts));
-    let mounts = String::from_utf8_lossy(&mounts);
-    let id = |f: &str| quiet(&proc(f), &mounts).map_or((0, 0), |q| q.0);
-    (then.root, then.cwd) = (id("root"), id("cwd"));
+    let [root, cwd, file] = ["root", "cwd", "exe"].map(|f| quiet(&proc(f)));
+    let mounts = mounts_with(b.pid, [root, cwd, file].iter().flatten().filter_map(|q| q.0).collect());
+    let id = |q: Option<Quiet>| q.map_or((0, 0), |q| on_mounts(q, &mounts).0);
+    (then.root, then.cwd) = (id(root), id(cwd));
     // Tetragon has the mounts that its maker had when that one started a program itself
     is.maker_mnt = Some(mnt_of(then.ppid)).filter(|m| *m != 0).unwrap_or(is.maker_mnt);
     is.root = then.root;
     let group = small(&proc("cgroup"));
     let exe = proc("exe");
-    let (Some((id, magic, changed)), Ok(link)) = (quiet(&exe, &mounts), std::fs::read_link(&exe)) else { return group };
+    let (Some((id, magic, changed)), Ok(link)) = (file.map(|q| on_mounts(q, &mounts)), std::fs::read_link(&exe)) else { return group };
     let link = link.as_os_str().as_bytes();
     // a file can be called like the mark of one that was removed: then it is there under the whole name
     let called = || {
@@ -1792,8 +1790,13 @@ mod tests {
         let m = std::fs::metadata(&exe).unwrap();
         assert_eq!((is.magic, is.changed, is.root), (kind("/proc/self/exe"), m.ctime() * 1_000_000_000 + m.ctime_nsec(), t.root));
         // a mount that is not in the list, and a file that is not there
-        let q = quiet("/proc/self/exe", "").unwrap();
-        assert_eq!((q.0.1, q.1, quiet("/proc/self/no such", "")), (t.file.1, None, None));
+        let q = quiet("/proc/self/exe").unwrap();
+        assert_eq!((q.1.1, on_mounts(q, &[]).1, quiet("/proc/self/no such")), (t.file.1, None, None));
+        // one that says nothing to others; and the number that the kernel has for the file system
+        assert_eq!(on_mounts((None, (0, 0), i64::MAX), &[]), ((0, 0), Some(0), i64::MAX));
+        let on = |line: &str| on_mounts((Some(36), (5, 6), 7), &[crate::image::mount(line).unwrap()]);
+        assert_eq!([on("36 35 0:50 / / rw - overlay o rw"), on("36 35 0:51 / / rw - tmpfs x rw"), on("36 35 0:52 / / rw - btrfs /dev/a rw"), on("37 35 0:50 / / rw - overlay o rw")],
+                   [((50, 6), Some(OVERLAY), 7), ((51, 6), Some(TMPFS), 7), ((52, 6), Some(0), 7), ((5, 6), None, 7)]);
         // a script: its interpreter is what runs
         let mut script = v.clone();
         script["process_exec"]["process"]["binary"] = "/etc/passwd".into();

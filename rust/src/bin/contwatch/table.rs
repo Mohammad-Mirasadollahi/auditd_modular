@@ -33,7 +33,7 @@ use auditd_modular::container::{by_bundle, inner, owner, place, About, Place};
 use auditd_modular::now_s;
 use auditd_modular::process::{id_of, lines, mount_point, process_of, read_text, small, stat_field};
 use auditd_modular::starts::{self, Id};
-use crate::image::{mount_id, on_itself, patient, root_id, used, Eyes, Made, Mount, View, PATIENCE, TIMELY};
+use crate::image::{begins_anew, mount_id, on_itself, patient, root_id, Eyes, Made, Mount, View, PATIENCE, TIMELY};
 use crate::kernel::{bits, root_of_host, Is, Spaces};
 
 /// A number that no container had before it, as long as this program runs
@@ -341,6 +341,7 @@ impl Table {
                 self.idle -= 1;
             }
             (c.started, c.known, c.first, c.spaces, c.bound, c.root, c.waits) = (Some((at, clock)), at, pid, spaces, bound, root, false);
+            begins_anew(spaces.mnt);
         }
     }
 
@@ -379,13 +380,13 @@ impl Table {
     }
 
     /// The mounts of a container, as this process of it has them. The first program can have another root directory (chroot(2)), or other mounts, before anybody has looked: then this is a part of them.
-    pub(crate) fn listed(&self, k: Key, pid: i32, host: impl FnOnce() -> Vec<Mount>) -> Option<View> {
+    pub(crate) fn listed<'a>(&self, k: Key, pid: i32, host: impl FnOnce() -> &'a [Mount]) -> Option<View> {
         let (v, c) = (View::of(pid)?, self.containers.get(&k)?);
         let same = c.spaces.mnt == 0 || mnt_of(pid) == c.spaces.mnt;
         if same && v.begins_on(c.root.0) && (v.is_top(Path::new("/")) || root_of(pid, c.spaces.mnt) == Some(c.root)) {
             return Some(v);
         }
-        let mut v = v.seen_from(c.root.0, &host());
+        let mut v = v.seen_from(c.root.0, host());
         if !same {
             // it can have unmounted some of them in there
             v.part.get_or_insert_with(String::new);
@@ -656,21 +657,27 @@ impl Table {
 
     /// Is there somebody in a container who runs one of its programs, though none was seen to start? Then it has started with him: he and all others are taken in, and
     /// he is returned. `now`: this is asked because of something that was done at the time `clock`. The start of an ordinary program may still have to be heard of then:
-    /// so only who is older than that and never called execve(2) counts, as whom criu(8) has made; or who has made the process that did it (0: that is not known).
-    pub(crate) fn restored(&mut self, k: Key, now: Option<i32>, at: u64, clock: i64) -> Option<(Key, i32)> {
+    /// so only who is older than that and never called execve(2) counts, as whom criu(8) has made; or who has made the process that did it (0: that is not known). With who has done it, or has made that one.
+    pub(crate) fn restored(&mut self, k: Key, now: Option<(i32, i32)>, at: u64, clock: i64) -> Option<(Key, i32)> {
         let c = self.containers.get(&k).filter(|c| c.started.is_none())?;
-        let all = self.all_of(k, &c.path);
+        let (began_at, mut all) = (Instant::now(), self.all_of(k, &c.path));
+        if let Some((_, by)) = now {
+            // The first process has made all others, by itself or through one of them: so it is found at once, also when there is no time for all
+            let there: HashSet<i32> = all.iter().copied().collect();
+            let up: Vec<i32> = std::iter::successors(Some(by), |p| Some(maker_of(*p))).take(64).take_while(|p| *p > 1).filter(|p| there.contains(p)).collect();
+            all.splice(0..0, up.into_iter().rev());
+        }
         // a process with a thousand threads is looked at once
-        let (mut seen, mut inside, mut others, mut known, began_at) = (HashSet::new(), Vec::new(), Vec::new(), Known::new(), used());
+        let (mut seen, mut inside, mut others, mut known) = (HashSet::new(), Vec::new(), Vec::new(), Known::new());
         for p in all {
-            // what is asked for while events wait must not take long: resumed() asks once more
-            if now.is_some() && used().saturating_sub(began_at) > LOOKS {
-                return None;
+            // What is asked for while events wait must not take long. When nobody was found by then resumed() asks once more, and who was not looked at is taken in when he does something (came_in())
+            if now.is_some() && began_at.elapsed() > LOOKS {
+                break;
             }
             let Some(p) = Some(p).filter(|p| !seen.contains(p)).and_then(process_of).filter(|p| seen.insert(*p)) else { continue };
             let (mnt, threads) = (mnt_of(p), threads(p));
             seen.extend(&threads);
-            if mnt == 0 || self.hooks.contains(&p) || now.map_or(false, |maker| p != maker && !never_ran(p)) {
+            if mnt == 0 || self.hooks.contains(&p) || now.map_or(false, |(maker, _)| p != maker && !never_ran(p)) {
                 continue;
             }
             if self.inside(p, mnt, &mut known) { &mut inside } else { &mut others }.push((p, mnt, threads));
@@ -729,7 +736,7 @@ impl Table {
         let (first, runtime, started) = self.containers.get(&k).map(|c| (c.first, c.runtime, c.started.is_some()))?;
         let on = mount_id(&format!("/proc/{}/exe", tid)).filter(|on| *on != runtime && self.looks.may(k))?;
         let began = Instant::now();
-        let found = if started { None } else { self.restored(k, Some(0), at, clock) };
+        let found = if started { None } else { self.restored(k, Some((0, tid)), at, clock) };
         if let Some(pid) = process_of(tid).filter(|_| found.is_none()) {
             self.came_in(k, pid, on, started.then_some(first));
         }
@@ -1245,8 +1252,12 @@ fn never_ran(pid: i32) -> bool {
     small(&format!("/proc/{}/stat", pid)).and_then(|s| stat_field(&s, 9)).map_or(false, |flags| flags & 0x40 != 0)
 }
 
-pub(crate) fn threads(pid: i32) -> Vec<i32> {
-    std::fs::read_dir(format!("/proc/{}/task", pid)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
+pub(crate) fn threads_of(pid: i32) -> impl Iterator<Item = i32> {
+    std::fs::read_dir(format!("/proc/{}/task", pid)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
+}
+
+fn threads(pid: i32) -> Vec<i32> {
+    threads_of(pid).collect()
 }
 
 /// The number that a process has in its own PID namespace: the last one of its list (proc_pid_status(5)). The first process of a container has 1.
@@ -1684,11 +1695,11 @@ mod tests {
         t.containers.get_mut(&k).unwrap().root = root;
         let part = |t: &Table, pid: i32, asked: bool| {
             let mut host = false;
-            let v = t.listed(k, pid, || { host = true; Vec::new() }).unwrap();
+            let v = t.listed(k, pid, || { host = true; &[] }).unwrap();
             assert_eq!(host, asked);
             v.part
         };
-        assert_eq!((part(&t, me, false), t.listed(k + 1, me, Vec::new).is_none(), t.listed(k, NONE, Vec::new).is_none()), (None, true, true));
+        assert_eq!((part(&t, me, false), t.listed(k + 1, me, || &[]).is_none(), t.listed(k, NONE, || &[]).is_none()), (None, true, true));
         // (the root directory of this machine is no overlay, so nobody knows what is above that one)
         let of = |t: &Table| crate::image::below_root("/usr", |pid| part(t, pid, true));
         assert!(of(&t).map_or(true, |p| p == Some("/usr".into())));
@@ -1698,7 +1709,7 @@ mod tests {
         assert_eq!(part(&t, me, true), Some(String::new()));
         // not known is not another one
         t.containers.get_mut(&k).unwrap().root = (0, 0);
-        assert_eq!(part(&t, me, true), None);
+        assert_eq!(part(&t, me, false), None);
         t.containers.get_mut(&k).unwrap().root = root;
         let ran = Ran { mnt: 7, root: (8, 9), ..Ran::default() };
         let is = |e: Eyes| (e.pid, e.others, e.mnt, e.home, e.at, e.apart());
@@ -1737,11 +1748,32 @@ mod tests {
         assert!(!t.helps((50, 1)) && t.looks.took[&k] == LOOKS);
         // is somebody in there who was restored? Of very many that is asked for later, while no events wait
         (0..150_000).for_each(|n| t.put(NONE + n, of(70)));
-        let began = used();
-        assert_eq!(t.restored(k, Some(0), 5, i64::MAX), None);
-        let took = used() - began;
+        let began = Instant::now();
+        assert_eq!(t.restored(k, Some((0, NONE)), 5, i64::MAX), None);
+        let took = began.elapsed();
         assert!((LOOKS..LOOKS * 6).contains(&took), "{:?}", took);
         assert_eq!(t.restored(k, None, 5, 5), Some((k, me)));
+    }
+
+    /// A database with a thousand processes is restored, and one of these starts a program before anybody has looked: there is no time for all of them, but the first one of all has made that one.
+    #[test]
+    fn restored_with_very_many_processes() {
+        let one = Forked::new(false).unwrap();
+        let me = std::process::id() as i32;
+        let found = |by: i32, many: i32| {
+            let mut t = Table::empty(HOST);
+            t.group(11, &format!("/docker/{}", "a".repeat(64)), true, true, 1);
+            let k = t.of_group(11, 0).unwrap();
+            let of = |mnt| Task { of: k, joined: false, enters: true, mnt, out: false, ran: Ran::default() };
+            t.put(one.0, of(mnt_of(one.0)));
+            (0..many).for_each(|n| t.put(NONE + n, of(70)));
+            let began = Instant::now();
+            let found = t.restored(k, Some((0, by)), 5, i64::MAX);
+            (found == Some((k, one.0)) && t.containers[&k].started.is_some(), began.elapsed() < LOOKS * 6)
+        };
+        // by itself, through one that it has made (this process has made it, and is none of them), and by nobody that is known
+        assert_eq!([found(one.0, 0), found(one.0, 150_000), found(NONE + 7, 0)], [(true, true); 3]);
+        assert_eq!(maker_of(one.0), me);
     }
 
     /// Two processes with the same mounts and the same program: the list is read once.

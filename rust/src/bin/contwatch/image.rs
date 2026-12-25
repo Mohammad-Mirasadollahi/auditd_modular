@@ -32,7 +32,7 @@ use auditd_modular::told::number;
 use crate::files::Names;
 use crate::kernel::{BTRFS, OVERLAY, TMPFS};
 use crate::posture::places;
-use crate::table::{mnt_of, threads, Ran};
+use crate::table::{mnt_of, threads_of, Ran};
 
 /// So far can the time of a file be behind, in nanoseconds: one hundredth of a second, the longest tick of the kernel's clock (time(7))
 const TICK: i64 = 10_000_000;
@@ -145,6 +145,11 @@ impl Facts {
     /// What the kernel has told of a program.
     pub(crate) fn told(changed: i64, magic: u64) -> Facts {
         Facts { changed, magic, ..Facts::default() }
+    }
+
+    /// ... which lies on the file system with this number.
+    pub(crate) fn on(self, dev: u32) -> Facts {
+        Facts { dev, ..self }
     }
 
     pub(crate) fn is_file(&self) -> bool {
@@ -275,6 +280,10 @@ const LISTS: Duration = Duration::from_millis(50);
 const ALL_LISTS: Duration = Duration::from_millis(250);
 const ONE_LIST: Duration = Duration::from_millis(5);
 
+/// Who reads a list has to wait for whoever makes mounts, or a copy of a mount namespace, in any other namespace of the host, too (namespace_sem, fs/namespace.c). An ordinary user can keep all others
+/// waiting with that, for seconds, again and again. So the lists are read as a file of a container is (patient()), and all of them count as those of one: no mount namespace has this number.
+const LISTED: u32 = 2;
+
 /// How long the lists were read since then: that of each namespace, and all.
 #[derive(Default)]
 struct Reads {
@@ -285,6 +294,27 @@ struct Reads {
 
 thread_local!(static READS: RefCell<Reads> = RefCell::default());
 
+impl Reads {
+    /// So long may a list of this namespace be read now.
+    fn left(&mut self, mnt: u32) -> Duration {
+        if self.since.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+            *self = Reads { since: Some(Instant::now()), ..Reads::default() };
+        }
+        let own = LISTS.saturating_sub(self.of.get(&mnt).copied().unwrap_or_default());
+        if own.is_zero() { own } else { own.min(ALL_LISTS.saturating_sub(self.all).max(ONE_LIST)) }
+    }
+
+    fn took(&mut self, mnt: u32, time: Duration) {
+        *self.of.entry(mnt).or_default() += time;
+        self.all += time;
+    }
+}
+
+/// A container begins with these mounts. Until then its runtime was in there, with all those of the host: what it took to read them does not count any more.
+pub(crate) fn begins_anew(mnt: u32) {
+    READS.with_borrow_mut(|r| r.of.remove(&mnt));
+}
+
 /// The time of the processor that this thread has used (clock_gettime(2)). What else the host has to do does not count.
 pub(crate) fn used() -> Duration {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
@@ -292,10 +322,10 @@ pub(crate) fn used() -> Duration {
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
-/// The mounts of a process line by line, as long as there is time for those of its namespace.
+/// The mounts of a process line by line, for as long as this thread may work on them, and may wait for them.
 struct List {
     lines: Option<Box<dyn Iterator<Item = String>>>,
-    mnt: u32,
+    since: Instant,
     began: Duration,
     may: Duration,
     n: usize,
@@ -304,17 +334,14 @@ struct List {
 }
 
 impl List {
-    fn of(pid: i32) -> List {
-        let (mnt, began) = (std::fs::metadata(format!("/proc/{}/ns/mnt", pid)).map_or(0, |m| m.ino() as u32), used());
-        let may = READS.with_borrow_mut(|r| {
-            if r.since.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
-                *r = Reads { since: Some(Instant::now()), ..Reads::default() };
-            }
-            let own = LISTS.saturating_sub(r.of.get(&mnt).copied().unwrap_or_default());
-            if own.is_zero() { own } else { own.min(ALL_LISTS.saturating_sub(r.all).max(ONE_LIST)) }
-        });
-        let lines = (!may.is_zero()).then(|| Box::new(lines(format!("/proc/{}/mountinfo", pid))) as Box<dyn Iterator<Item = String>>);
-        List { cut: lines.is_none(), lines, mnt, began, may, n: 0 }
+    /// None of them: there is no time.
+    fn none() -> List {
+        List { lines: None, since: Instant::now(), began: Duration::ZERO, may: Duration::ZERO, n: 0, cut: true }
+    }
+
+    /// For a thread that somebody waits for (patient()); the others have ask_list().
+    fn of(pid: i32, may: Duration) -> List {
+        List { lines: Some(Box::new(lines(format!("/proc/{}/mountinfo", pid)))), since: Instant::now(), began: used(), may, n: 0, cut: false }
     }
 }
 
@@ -323,61 +350,92 @@ impl Iterator for List {
 
     fn next(&mut self) -> Option<String> {
         self.n += 1;
-        self.cut |= self.n % 64 == 0 && used().saturating_sub(self.began) >= self.may;
+        self.cut |= self.n % 64 == 0 && (used().saturating_sub(self.began) >= self.may || self.since.elapsed() >= PATIENCE);
         if self.cut { None } else { self.lines.as_mut()?.next() }
     }
 }
 
-impl Drop for List {
-    fn drop(&mut self) {
-        let took = used().saturating_sub(self.began);
-        READS.with_borrow_mut(|r| {
-            *r.of.entry(self.mnt).or_default() += took;
-            r.all += took;
-        });
+/// Asks something of the mounts of a process. When there is no time for them, or they do not come in time, `f` is asked with a list that has none and was cut.
+fn ask_list<T: Send + 'static>(pid: i32, f: impl Fn(&mut List) -> T + Clone + Send + 'static) -> T {
+    // for those of the host there is always time
+    let (mnt, host) = (mnt_of(pid), pid == 1);
+    let may = if host { Duration::MAX } else { READS.with_borrow_mut(|r| r.left(mnt)) };
+    let read = f.clone();
+    let got = Some(may).filter(|m| !m.is_zero()).and_then(|may| patient(LISTED, PATIENCE, move || {
+        let mut l = List::of(pid, may);
+        (read(&mut l), used().saturating_sub(l.began))
+    }));
+    if !host {
+        READS.with_borrow_mut(|r| r.took(mnt, got.as_ref().map_or(may, |g| g.1)));
     }
+    got.map_or_else(|| f(&mut List::none()), |g| g.0)
 }
 
-/// The mounts of a process. Of too many the root directory is still looked for: what lies on that is asked for most.
-pub(crate) fn mounts(pid: i32, most: (usize, usize)) -> Vec<Mount> {
-    let (mut all, mut size, mut root) = (Vec::new(), 0, false);
-    // for those of the host there is always time
-    let list: Box<dyn Iterator<Item = String>> = if pid == 1 { Box::new(lines("/proc/1/mountinfo")) } else { Box::new(List::of(pid)) };
-    for l in list {
-        let is_root = l.split(' ').nth(4) == Some("/");
-        if all.len() >= most.0 || size >= most.1 {
-            if root {
-                break;
+/// The mounts of a process. Of too many the root directory is still looked for: what lies on that is asked for most. None: there was no time for them.
+pub(crate) fn mounts(pid: i32, most: (usize, usize)) -> Option<Vec<Mount>> {
+    ask_list(pid, move |list| {
+        let (mut all, mut size, mut root) = (Vec::new(), 0, false);
+        for l in list.by_ref() {
+            let is_root = l.split(' ').nth(4) == Some("/");
+            if all.len() >= most.0 || size >= most.1 {
+                if root {
+                    break;
+                }
+                if !is_root {
+                    continue;
+                }
             }
-            if !is_root {
-                continue;
-            }
+            (size, root) = (size + l.len(), root || is_root);
+            all.extend(mount(&l));
         }
-        (size, root) = (size + l.len(), root || is_root);
-        all.extend(mount(&l));
-    }
-    all
+        Some(all).filter(|all| !all.is_empty() || !list.cut)
+    })
+}
+
+/// Those with these numbers, as far as a process has them.
+pub(crate) fn mounts_with(pid: i32, mut ids: Vec<u64>) -> Vec<Mount> {
+    ids.sort_unstable();
+    ids.dedup();
+    ask_list(pid, move |list| {
+        let is = |l: &String| l.split(' ').next().and_then(|n| n.parse().ok()).map_or(false, |n| ids.contains(&n));
+        list.filter(is).take(ids.len()).filter_map(|l| mount(&l)).collect()
+    })
+}
+
+/// The number of the file system of this kind that a process has mounted last from there. None: it is not known.
+pub(crate) fn mounted_from(pid: i32, kind: &str, from: &str) -> Option<u32> {
+    let (kind, from) = (kind.to_string(), from.to_string());
+    ask_list(pid, move |list| {
+        let last = list.by_ref().filter(|l| l.contains(&kind)).filter_map(|l| mount(&l)).filter(|m| m.kind == kind && m.from == from).last();
+        last.filter(|_| !list.cut).map(|m| m.dev)
+    })
 }
 
 /// Does a process have an overlay with this number twice at the same place?
 pub(crate) fn on_itself(pid: i32, dev: u32) -> bool {
-    let (dev, mut places) = (format!("{}:{}", dev >> 20, dev & 0xfffff), HashSet::new());
-    let mut all = List::of(pid).filter(|l| l.split(' ').nth(2) == Some(&dev) && l.contains(" - overlay "));
-    all.any(|l| !places.insert(number(l.split(' ').nth(4))))
+    let dev = format!("{}:{}", dev >> 20, dev & 0xfffff);
+    ask_list(pid, move |list| {
+        let mut places = HashSet::new();
+        list.filter(|l| l.split(' ').nth(2) == Some(&dev) && l.contains(" - overlay ")).any(|l| !places.insert(number(l.split(' ').nth(4))))
+    })
 }
 
-/// The root directory of a process as the kernel names it. Of a btrfs stat(2) has another number than that; it is in the list of the mounts (proc_pid_mountinfo(5)).
+/// The root directory of a process as the kernel names it. Of a btrfs stat(2) has another number than that; it is in the list of the mounts (proc_pid_mountinfo(5)). For a thread that somebody waits for
+/// (patient()).
 pub(crate) fn root_id(pid: i32) -> Option<Id> {
     let root = format!("/proc/{}/root", pid);
     let f = Facts::of(&held(&root, libc::O_DIRECTORY).ok()?)?;
-    let listed = || { let id = mount_id(&root)?; List::of(pid).filter_map(|l| mount(&l)).find(|m| m.id == id) };
+    let listed = || { let id = mount_id(&root)?; List::of(pid, LISTS).filter_map(|l| mount(&l)).find(|m| m.id == id) };
     Some((Some(f.magic).filter(|m| *m == BTRFS).and_then(|_| listed()).map_or(f.dev, |m| m.dev), f.ino))
 }
 
 /// The number of the mount that a file lies on. The file system is not asked: it may not answer. statx(2) has it since Linux 5.8, this one since 3.15
 /// (proc_pid_fdinfo(5)).
 pub(crate) fn mount_id(path: &str) -> Option<u64> {
-    let f = held(path, 0).ok()?;
+    mount_below(&held(path, 0).ok()?)
+}
+
+fn mount_below(f: &std::fs::File) -> Option<u64> {
     let info = std::fs::read_to_string(format!("/proc/thread-self/fdinfo/{}", f.as_raw_fd())).ok()?;
     info.lines().find_map(|l| l.strip_prefix("mnt_id:"))?.trim().parse().ok()
 }
@@ -397,6 +455,12 @@ pub(crate) fn mount(line: &str) -> Option<Mount> {
 /// The one that a path leads to: the deepest, and of two on the same directory the later one.
 pub(crate) fn covering<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
     mounts.iter().filter(|m| below(path, &m.point)).max_by_key(|m| m.point.len())
+}
+
+/// ... and how the file system that is mounted there calls it.
+pub(crate) fn on_its_disk<'a>(mounts: &'a [Mount], path: &str) -> Option<(&'a Mount, String)> {
+    let m = covering(mounts, path)?;
+    Some((m, format!("{}{}", m.root.trim_end_matches('/'), path[m.point.trim_end_matches('/').len()..].trim_end_matches('/'))))
 }
 
 /// Is it this directory, or in it?
@@ -665,9 +729,9 @@ impl View {
         self.layers.as_ref().map_or(false, |l| if dir != 0 { l.work == dir } else { file.up == "work" && file.up2 == l.place })
     }
 
-    /// As a process of the container has it. None: it is gone.
+    /// As a process of the container has it. None: it is gone, or there was no time to read it.
     pub(crate) fn of(pid: i32) -> Option<View> {
-        let all = mounts(pid, MOUNTS);
+        let all = mounts(pid, MOUNTS)?;
         // after the list: a root directory that it gets in between is not taken for that of the container (Table::listed())
         let top = std::fs::read_link(format!("/proc/{}/root", pid)).map(|l| l.to_string_lossy().into_owned());
         // nothing is mounted below the one that it has by now
@@ -750,9 +814,9 @@ impl View {
 
     /// Does this process have the mount with this number? None: there are too many of them to say it.
     pub(crate) fn has(pid: i32, id: u64) -> Option<bool> {
-        let mut all = List::of(pid);
-        let there = all.any(|l| l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)) || mount_id(&format!("/proc/{}/root", pid)) == Some(id);
-        Some(there).filter(|t| *t || !all.cut)
+        let (there, cut) = ask_list(pid, move |list| (list.any(|l| l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)), list.cut));
+        let there = there || mount_id(&format!("/proc/{}/root", pid)) == Some(id);
+        Some(there).filter(|t| *t || !cut)
     }
 
     /// The directory that a process works in lies on none of the mounts that it has: it was given one of the host, and all others are above that one.
@@ -761,12 +825,15 @@ impl View {
     pub(crate) fn works_outside(pid: i32, host: &[Mount]) -> bool {
         let of = |what: &str| mount_id(&format!("/proc/{}/{}", pid, what));
         let Some(id) = of("cwd").filter(|id| of("root") != Some(*id)) else { return false };
-        let (mut own, mut n) = (List::of(pid), 0);
-        let there = own.any(|l| {
-            n += 1;
-            l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)
+        let (there, n, cut) = ask_list(pid, move |list| {
+            let mut n = 0;
+            let there = list.any(|l| {
+                n += 1;
+                l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)
+            });
+            (there, n, list.cut)
         });
-        !there && if own.cut { host.iter().any(|m| m.id == id) } else { n > 0 }
+        !there && if cut { host.iter().any(|m| m.id == id) } else { n > 0 }
     }
 
     /// Is this the root directory of the container, by the link of proc(5) and the number of its file system?
@@ -798,7 +865,10 @@ impl View {
 
     /// Is it in a directory of the host that was given to the container to write to? Where the system has its own programs does not count, nor who has it all.
     pub(crate) fn shares(&self, path: &str, host: &[Mount]) -> bool {
-        !SYSTEM.iter().any(|d| below(path, d)) && self.mounts.iter().filter(|m| !m.read_only && m.point != "/").flat_map(|m| places(m.dev, &m.root, host)).any(|(_, d)| d != "/" && below(path, &d))
+        let Some((on, at)) = on_its_disk(host, path).filter(|_| !SYSTEM.iter().any(|d| below(path, d))) else { return false };
+        let all = on_its_disk(host, "/").filter(|r| r.0.dev == on.dev);
+        let has_all = |m: &Mount| all.as_ref().map_or(false, |r| below(if r.1.is_empty() { "/" } else { &r.1 }, &m.root));
+        self.mounts.iter().any(|m| m.dev == on.dev && !m.read_only && m.point != "/" && below(&at, &m.root) && !has_all(m))
     }
 
     /// Where a file of this container came from that a process of the host runs, as far as its path says which one it is: by the directory where the host has the same
@@ -1106,6 +1176,11 @@ impl Eyes {
         self.at.1.0 != 0 && self.home.0 != 0 && self.at.1 != self.home
     }
 
+    /// Does the process go on?
+    pub(crate) fn lives(self) -> bool {
+        self.pid != 0 && Root::of(self.pid, 0, (0, 0)).is_some()
+    }
+
     /// The root directories of those who find the same files as the process did. Where it is not known what that had, it is what it has now, and then what the container has.
     fn roots(self) -> impl Iterator<Item = Root> {
         let (mnt, dir) = self.at;
@@ -1145,17 +1220,25 @@ impl Eyes {
         let (mnt, home) = has(others[1]);
         Eyes { pid, others, mnt, home, at: has(at) }
     }
+
+    /// ... for a process of a container that nobody else is in: `like` has the mounts and the root directory that it began with.
+    #[cfg(test)]
+    pub(crate) fn alone(pid: i32, like: i32) -> Eyes {
+        Eyes { others: [0, pid], ..Eyes::told(pid, like, [0, like]) }
+    }
 }
 
 impl Root {
     /// That of a process, if it is in this mount namespace and has this root directory; what is 0 is not known.
     fn of(pid: i32, mnt: u32, id: Id) -> Option<Root> {
-        let open = |who: i32| Some((held(format!("/proc/{}/root", who), libc::O_DIRECTORY).ok()?, who));
-        // the first thread can have ended while the others go on
-        let (dir, who) = (pid != 0).then(|| open(pid).or_else(|| threads(pid).into_iter().take(THREADS).find_map(open))).flatten()?;
-        // of a btrfs stat(2) has another number than the kernel
-        let is = id.0 == 0 || Facts::of(&dir).map_or(false, |f| f.ino == id.1 && (f.dev == id.0 || f.magic == BTRFS));
-        (is && (mnt == 0 || mnt_of(who) == mnt)).then_some(Root { dir, who, own: 0 })
+        let of = |who: i32| {
+            let dir = Some(who).filter(|w| mnt == 0 || mnt_of(*w) == mnt).and_then(|w| held(format!("/proc/{}/root", w), libc::O_DIRECTORY).ok())?;
+            // of a btrfs stat(2) has another number than the kernel
+            let is = id.0 == 0 || Facts::of(&dir).map_or(false, |f| f.ino == id.1 && (f.dev == id.0 || f.magic == BTRFS));
+            is.then_some(Root { dir, who, own: 0 })
+        };
+        // the first thread can have ended while the others go on, and each one can have a root directory of its own (unshare(2), CLONE_FS)
+        (pid != 0).then(|| of(pid).or_else(|| threads_of(pid).take(THREADS).find_map(of))).flatten()
     }
 
     /// What is at a path below it, or why nobody can say it. A file system can give any error for an answer (FUSE), also one that is mostly a trouble of the watcher, or says that the process has just ended:
@@ -1184,9 +1267,11 @@ const SLOW: usize = 4;
 const ALL_SLOW: usize = 64;
 
 /// Each answer can come a little too late, and then nobody waits any more for a thread, but for the next answer. So of a minute this much is waited at most for those
-/// about one container, and ALL times as much for all together, but never more than two thirds of it. The first moment of each question does not count.
+/// about one container, and ALL times as much for all together, but never more than two thirds of it. The first moment of each question does not count, for the host can have much to do. But thousands of
+/// answers can come just before it is over: with these moments it is WHOLE times as much for one container, and two thirds of the minute for all, unless the thread has more time than the others.
 const MOST: Duration = Duration::from_secs(3);
 const ALL: u32 = 8;
+const WHOLE: u32 = 3;
 const MOMENT: Duration = Duration::from_millis(50);
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -1208,6 +1293,8 @@ struct Helper {
     /// how long was waited since then, and for whom; and what is the most here, if not MOST
     since: Option<Instant>,
     waited: HashMap<u32, Duration>,
+    /// the same with the first moments
+    whole: HashMap<u32, Duration>,
     most: Option<Duration>,
     /// questions without an answer
     silent: u64,
@@ -1238,14 +1325,17 @@ fn ask<T: Send + 'static>(whose: u32, time: Duration, f: impl FnOnce() -> T + Se
     HELPER.with_borrow_mut(|h| {
         h.slow.retain(|t| !t.1.is_finished());
         if h.since.map_or(true, |t| t.elapsed() >= MINUTE) {
-            (h.since, h.waited) = (Some(Instant::now()), HashMap::new());
+            (h.since, h.waited, h.whole) = (Some(Instant::now()), HashMap::new(), HashMap::new());
         }
-        let most = h.most.unwrap_or(MOST);
+        let one = h.most.unwrap_or(MOST);
+        // the lists of the mounts of all containers are asked for with one number
+        let most = if whose == LISTED { one * 4 } else { one };
         let (own, slow) = (h.waited.get(&whose).copied().unwrap_or_default(), h.slow.iter().filter(|t| t.0 == whose).count());
-        let left = (most * ALL).min(MINUTE * 2 / 3).saturating_sub(h.waited.values().sum());
+        let left = (one * ALL).min(MINUTE * 2 / 3).saturating_sub(h.waited.values().sum());
         let all = left.is_zero() || h.slow.len() >= ALL_SLOW;
         let asks_on = h.most.is_some() && own.is_zero() && slow == 0;
-        if own >= most || slow >= SLOW || all && !asks_on {
+        let moments = h.most.is_none() && (h.whole.get(&whose).map_or(false, |w| *w >= most * WHOLE) || h.whole.values().sum::<Duration>() >= MINUTE * 2 / 3);
+        if own >= most || slow >= SLOW || all && !asks_on || moments {
             REFUSED.fetch_add(1, Ordering::Relaxed);
             h.silent += 1;
             return Err(Silent::Refused);
@@ -1265,7 +1355,9 @@ fn ask<T: Send + 'static>(whose: u32, time: Duration, f: impl FnOnce() -> T + Se
         // not longer than what is left of this minute
         let left = most.saturating_sub(own).min(if all { most } else { left });
         let a = got.recv_timeout(time.min(left + MOMENT)).map_err(|_| Silent::Late);
-        if let Some(more) = began.elapsed().checked_sub(MOMENT) {
+        let took = began.elapsed();
+        *h.whole.entry(whose).or_default() += took;
+        if let Some(more) = took.checked_sub(MOMENT) {
             *h.waited.entry(whose).or_default() += more;
         }
         if a.is_err() {
@@ -1275,6 +1367,39 @@ fn ask<T: Send + 'static>(whose: u32, time: Duration, f: impl FnOnce() -> T + Se
         }
         a
     })
+}
+
+/// Where a file of a container came from that lies beside its overlay, as this path of the host says it (/proc/PID/root/x): the list of the mounts can be a moment older. None: it lies on that, or it is gone.
+pub(crate) fn beside(whose: u32, path: &str) -> Option<From> {
+    let path = path.to_string();
+    match patient(whose, PATIENCE, move || Some(Facts::of(&held(&path, 0).ok()?).map_or(0, |f| f.magic))) {
+        Some(m) => m.filter(|m| *m != OVERLAY).map(|m| if m == TMPFS { From::Memory } else { From::Volume }),
+        // no answer in time
+        None => Some(From::Unknown),
+    }
+}
+
+/// What is known of a file of a container that has this path on the host. None: it is gone, or there was no answer in time.
+pub(crate) fn on_host(whose: u32, path: &str) -> Option<Facts> {
+    let path = path.to_string();
+    patient(whose, PATIENCE, move || Facts::of(&held(&path, 0).ok()?)).flatten()
+}
+
+/// The number of the file system that this file (`own`) of a process lies on, and its path there. A process that has mounts of its own can have a directory of an overlay at another place (`mount --bind`,
+/// BindPaths= of systemd.exec(5)), or another overlay; and what stat(2) says can be the number of a layer. None: nobody can say it.
+pub(crate) fn lies_at(eyes: Eyes, own: Facts, itself: Itself) -> Option<(u32, String)> {
+    let link = |l: String| Some(std::fs::read_link(l).ok()?.to_string_lossy().into_owned());
+    let look = move || {
+        let f = itself()?;
+        Facts::of(&f).filter(|f| (f.dev, f.ino) == (own.dev, own.ino))?;
+        let who = eyes.roots().next()?.who;
+        Some((mount_below(&f)?, link(format!("/proc/thread-self/fd/{}", f.as_raw_fd()))?, who, link(format!("/proc/{}/root", who))?))
+    };
+    let (id, path, who, top) = patient(eyes.mnt, PATIENCE, look).flatten()?;
+    let m = mounts_with(who, vec![id]).pop()?;
+    // the list begins at the root directory of the process, and the link at the top of its mounts
+    let point = format!("{}{}", top.trim_end_matches('/'), m.point);
+    Some((m.dev, format!("{}{}", m.root.trim_end_matches('/'), path.strip_prefix(point.trim_end_matches('/'))?)))
 }
 
 /// For a test: when a file was changed last, as the process sees it, and the kind of its file system.
@@ -1304,12 +1429,17 @@ pub(crate) fn is_at(eyes: Eyes, path: &str, ino: u64, told: bool) -> Option<bool
 
 /// The beginning of a file of a container.
 pub(crate) fn begins(eyes: Eyes, path: &str, n: usize) -> Option<Vec<u8>> {
+    read(eyes, path, n, <[u8]>::to_vec)
+}
+
+/// ... and what `with` makes of it: that takes its time, too.
+pub(crate) fn read<T: Send + 'static>(eyes: Eyes, path: &str, n: usize, with: impl FnOnce(&[u8]) -> T + Send + 'static) -> Option<T> {
     let path = path.to_string();
     patient(eyes.mnt, PATIENCE, move || {
         let f = readable(&eyes.open(&path)?)?;
         let mut b = Vec::new();
         f.take(n as u64).read_to_end(&mut b).ok()?;
-        Some(b)
+        Some(with(&b))
     })?
 }
 
@@ -1351,12 +1481,51 @@ fn thread<T>(own: i32, does: impl FnOnce() + Send + 'static, with: impl FnOnce(i
     all
 }
 
+/// For a test: another process, with the mounts and the root directory of this one. (Those above are threads of this one, and of a process it is asked for all of them)
+#[cfg(test)]
+pub(crate) struct Another(pub(crate) i32);
+
+#[cfg(test)]
+impl Another {
+    pub(crate) fn new() -> Another {
+        // SAFETY: after fork() the child only makes system calls
+        match unsafe { libc::fork() } {
+            0 => loop {
+                unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); libc::pause(); }
+            },
+            pid => Another(pid),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Another {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0, libc::SIGKILL); libc::waitpid(self.0, std::ptr::null_mut(), 0); }
+    }
+}
+
 /// ... mount(2) in there.
 #[cfg(test)]
 pub(crate) fn puts(kind: &str, from: &str, at: &str, flags: libc::c_ulong) {
     let [kind, from, at] = [kind, from, at].map(|s| CString::new(s).unwrap());
     let done = unsafe { libc::mount(from.as_ptr(), at.as_ptr(), kind.as_ptr(), flags, std::ptr::null()) };
     assert_eq!(done, 0, "{:?} {:?}: {}", from, at, std::io::Error::last_os_error());
+}
+
+/// ... pivot_root(2): this directory, on which a file system is mounted, is the root directory of all from now on.
+#[cfg(test)]
+pub(crate) fn turns_to(dir: &str) {
+    let (dir, here) = (CString::new(dir).unwrap(), c".".as_ptr());
+    let done = unsafe { libc::chdir(dir.as_ptr()) == 0 && libc::syscall(libc::SYS_pivot_root, here, here) == 0 && libc::umount2(here, libc::MNT_DETACH) == 0 && libc::chdir(c"/".as_ptr()) == 0 };
+    assert!(done, "{:?}: {}", dir, std::io::Error::last_os_error());
+}
+
+/// ... an overlay on DIR/m. `lower`: its layers of an image. False: not every file system can have a layer.
+#[cfg(test)]
+pub(crate) fn overlays(dir: &str, lower: &str) -> bool {
+    let [kind, at, layers] = ["overlay".to_string(), format!("{}/m", dir), format!("lowerdir={1},upperdir={0}/u,workdir={0}/w", dir, lower)].map(|s| CString::new(s).unwrap());
+    unsafe { libc::mount(kind.as_ptr(), at.as_ptr(), kind.as_ptr(), 0, layers.as_ptr().cast()) == 0 }
 }
 
 /// For a test: the time of this second for the lists of this mount namespace is used up.
@@ -1387,16 +1556,24 @@ mod tests {
         assert_eq!([look(0, none, none), look(0, LISTS, none), look(0, none, ALL_LISTS), look(0, LISTS, ALL_LISTS), look(1000, LISTS, ALL_LISTS)], [read, not, read, not, read]);
         // that of the host is always read; and what it takes counts
         used_up(space(me), 0, LISTS, ALL_LISTS);
-        assert!(!mounts(1, MOUNTS_OF_HOST).is_empty());
+        assert!(mounts(1, MOUNTS_OF_HOST).map_or(false, |all| !all.is_empty()));
+        assert!(mounts(me, MOUNTS).is_none() && mounts_with(me, vec![root]).is_empty() && !on_itself(me, 1));
         used_up(7, 0, none, none);
         mounts(me, MOUNTS);
         assert!(READS.with_borrow(|r| r.of[&space(me)] > none && r.of[&space(me)] == r.all));
         // a long one is left in the middle
-        let mut long = List { lines: Some(Box::new(std::iter::repeat_with(|| "x".to_string()))), mnt: 8, began: used(), may: Duration::from_millis(3), n: 0, cut: false };
+        let endless = |may: Duration, since: Instant| List { lines: Some(Box::new(std::iter::repeat_with(|| "x".to_string()))), since, began: used(), may, n: 0, cut: false };
+        let (began, mut long) = (used(), endless(Duration::from_millis(3), Instant::now()));
         assert!(long.by_ref().count() > 64 && long.cut);
-        drop(long);
-        let took = READS.with_borrow(|r| r.of[&8]);
+        let took = used() - began;
         assert!((3..100).contains(&took.as_millis()), "{:?}", took);
+        // ... and so is one that only comes slowly
+        let mut slow = endless(Duration::MAX, Instant::now().checked_sub(PATIENCE).unwrap());
+        assert!(slow.by_ref().count() < 64 && slow.cut);
+        // when a container begins it has all of its time again
+        used_up(space(me), 0, LISTS, LISTS);
+        begins_anew(space(me));
+        assert!(mounts(me, MOUNTS).is_some());
         // who works in a directory that lies on none of his mounts: not when there was no time to look for it
         let d = std::env::temp_dir().join(format!("amod-lists-{}", me));
         std::fs::create_dir_all(&d).unwrap();
@@ -1524,6 +1701,73 @@ mod tests {
         assert!(same.iter().all(|n| is_number(n.0, n.1)) && !other.iter().any(|n| is_number(n.0, n.1)));
     }
 
+    /// What a file of a container lies on, when only its path on the host is known.
+    #[test]
+    fn what_it_lies_on() {
+        let d = std::env::temp_dir().join(format!("amod-lies-{}", std::process::id()));
+        let own = d.to_str().unwrap().to_string();
+        for f in ["l/run", "u", "w", "m"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        std::fs::write(d.join("l/x"), "image").unwrap();
+        let (at, done) = (own.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let mounted = done.clone();
+        let there = apart(move || {
+            if overlays(&at, &format!("{}/l", at)) {
+                puts("tmpfs", "x", &format!("{}/m/run", at), 0);
+                std::fs::write(format!("{}/m/run/x", at), "").unwrap();
+                mounted.store(true, Ordering::Relaxed);
+            }
+        }, |pid| ["m/x", "m/run/x", "m/none", "l/x"].map(|f| beside(1, &format!("/proc/{}/root{}/{}", pid, own, f))));
+        let on = if seen_by(Eyes::of(std::process::id() as i32, 0, 0), &format!("{}/l/x", own)).unwrap().1 == TMPFS { From::Memory } else { From::Volume };
+        assert!(!done.load(Ordering::Relaxed) || there == Some([None, Some(From::Memory), None, Some(on)]), "{:?}", there);
+        // no answer in time
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        for _ in 0..SLOW {
+            let w = wait.clone();
+            assert_eq!(patient(2, Duration::from_millis(1), move || _ = w.lock().map(|w| w.recv())), None);
+        }
+        assert_eq!(beside(2, "/etc/passwd"), Some(From::Unknown));
+        drop(go);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// ... and by which path, for a process that has mounts and a root directory of its own.
+    #[test]
+    fn where_it_lies() {
+        let d = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("amod-where-{}", std::process::id()));
+        let own = d.to_str().unwrap().to_string();
+        for f in ["t", "b", "bb", "r/x"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        let at = own.clone();
+        let there = apart(move || {
+            puts("tmpfs", "x", &format!("{}/t", at), 0);
+            for f in ["t/a/in", "t/c"] {
+                std::fs::create_dir_all(format!("{}/{}", at, f)).unwrap();
+                std::fs::write(format!("{}/{}/x", at, f), "").unwrap();
+            }
+            puts("", &format!("{}/t/a", at), &format!("{}/b", at), libc::MS_BIND);
+            puts("", &format!("{}/t/a/in/x", at), &format!("{}/t/c/x", at), libc::MS_BIND);
+            let root = CString::new(at).unwrap();
+            assert_eq!(unsafe { libc::chroot(root.as_ptr()) }, 0);
+        }, |pid| {
+            let eyes = Eyes::told(pid, pid, [0, pid]);
+            let facts = |f: &str| Facts::of(&eyes.open(f).unwrap()).unwrap();
+            let of = |f: &str| lies_at(eyes, facts(f), eyes.file(f));
+            let dev = facts("/t").dev;
+            // (what the root directory itself lies on is not in the list of a process that has gone into it by chroot(2))
+            assert_eq!(["/t/a/in/x", "/b/in/x", "/b", "/t/c/x", "/bb", "/r/x"].map(of), [Some((dev, "/a/in/x".to_string())), Some((dev, "/a/in/x".into())), Some((dev, "/a".into())), Some((dev, "/a/in/x".into())), None, None]);
+            // it is another file by now, or gone
+            assert_eq!([lies_at(eyes, facts("/t/c"), eyes.file("/b")), lies_at(eyes, facts("/b"), eyes.file("/none"))], [None, None]);
+            no_time_for(eyes.mnt);
+            of("/b")
+        });
+        assert!(there.map_or(true, |none| none.is_none()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// What a process has at a path, or runs, against what the image has there. On the overlay itself the number and the times say it, and everywhere the content.
     #[test]
     fn another_file_at_the_same_path() {
@@ -1587,6 +1831,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(patient(1, COMPARE, || 7), Some(7));
+    }
+
+    /// Whoever keeps the lock of the kernel for all mounts lets every list come late. That says nothing of a mount, costs no more than so much of a minute, and nothing of the time for the files of a container.
+    #[test]
+    fn lists_that_come_late() {
+        let me = std::process::id() as i32;
+        let slow = |l: &mut List| {
+            // (it is asked with an empty list when no answer came)
+            if !l.cut {
+                std::thread::sleep(PATIENCE + MOMENT);
+            }
+            l.cut
+        };
+        let began = Instant::now();
+        assert!(ask_list(me, slow) && began.elapsed() >= PATIENCE && began.elapsed() < PATIENCE * 3);
+        assert!(ask_list(1, slow));
+        // none of these was read, so nobody knows how long that would have taken
+        assert_eq!(READS.with_borrow(|r| (r.of[&mnt_of(me)], r.of.len())), (LISTS, 1));
+        let list = |own: Duration, others: Duration| {
+            READS.with_borrow_mut(|r| *r = Reads::default());
+            HELPER.with_borrow_mut(|h| (h.since, h.slow, h.whole, h.waited) = (Some(Instant::now()), Vec::new(), HashMap::new(), HashMap::from([(LISTED, own), (9, others)])));
+            (mounts(me, MOUNTS).is_some(), mounts(1, MOUNTS_OF_HOST).is_some(), View::of(me).is_some(), patient(5, COMPARE, || 7))
+        };
+        let none = Duration::ZERO;
+        assert_eq!([list(MOST * 4 - MOMENT, none), list(MOST * 4, none), list(none, MOST * ALL)], [(true, true, true, Some(7)), (false, false, false, Some(7)), (false, false, false, None)]);
+    }
+
+    /// Each answer comes just before the moment that is free is over: a thousand of these would take a minute.
+    #[test]
+    fn moments_count_too() {
+        let of = |most: Option<Duration>, own: Duration, others: Duration| {
+            HELPER.with_borrow_mut(|h| (h.most, h.since, h.waited, h.whole) = (most, Some(Instant::now()), HashMap::new(), HashMap::from([(3, own), (4, others)])));
+            patient(3, COMPARE, || std::thread::sleep(MOMENT / 5)).is_some()
+        };
+        let (none, one, all, step) = (Duration::ZERO, MOST * WHOLE, MINUTE * 2 / 3, Duration::from_millis(1));
+        assert_eq!([of(None, one - step, none), of(None, one, none), of(None, none, all - step), of(None, none, all)], [true, false, true, false]);
+        assert!(HELPER.with_borrow(|h| h.waited.is_empty()));
+        // each one adds what it took
+        assert!(of(None, none, none) && HELPER.with_borrow(|h| h.whole[&3] >= MOMENT / 5));
+        // nobody waits for the thread that has more time
+        assert_eq!([of(Some(MOST * 7), all, none), of(Some(MOST * 7), none, all)], [true, true]);
     }
 
     /// Each answer comes, and always a little too late: then there is always a thread free for the next question.
@@ -1661,7 +1946,7 @@ mod tests {
         // the options are kept only of an overlay
         assert_eq!((&mount("1 0 0:9 / /x rw - overlay o rw,lowerdir=/a").unwrap().options[..], &mount("1 0 8:2 / / rw - ext4 /dev/a rw,data=x").unwrap().options[..]), ("rw,lowerdir=/a", ""));
         // more of them than are kept: the first ones, and the root directory
-        let (all, two) = (mounts(std::process::id() as i32, MOUNTS), mounts(std::process::id() as i32, (2, 1 << 20)));
+        let [all, two] = [MOUNTS, (2, 1 << 20)].map(|most| mounts(std::process::id() as i32, most).unwrap());
         assert!(all.len() > 3 && two.len() <= 3 && two[..1] == all[..1] && two.iter().rfind(|m| m.point == "/") == all.iter().rfind(|m| m.point == "/"));
         // this process works in a place of its own, and its program lies in one
         assert!(mount_id("/proc/self/cwd").is_some() && !View::works_outside(std::process::id() as i32, &all) && !View::works_outside(0, &all) && View::runs_inside(std::process::id() as i32) == Some(true));
@@ -1879,9 +2164,10 @@ mod tests {
             (f.path.replacen(&own, "", 1), f.is)
         };
         let of_all = |eyes: Eyes| ["bin/x.sh", "bin/y.sh", "no/x.sh"].map(|f| by(eyes, format!("{}/{}", own, f)));
+        let first = Another::new();
         let there = apart(move || puts("tmpfs", "x", &at, 0), |pid| {
             // as it was when its program was started; it has gone there since then, or come back; it has ended, and the one that has made it is still there, or nobody
-            [(pid, pid, 0), (pid, me, 0), (me, pid, 0), (0, pid, pid), (0, pid, 0)].map(|(p, at, maker)| of_all(Eyes::told(p, at, [maker, me])))
+            [(pid, pid, 0), (pid, me, 0), (first.0, pid, 0), (0, pid, pid), (0, pid, 0)].map(|(p, at, maker)| of_all(Eyes::told(p, at, [maker, first.0])))
         });
         let empty = is([("/bin/x.sh", Look::Gone), ("/bin/y.sh", Look::Gone), ("/no/x.sh", Look::Gone)]);
         assert!(there.as_ref().map_or(true, |t| *t == [empty.clone(), home.clone(), none.clone(), empty, none.clone()]), "{:?}", there);
@@ -1892,7 +2178,7 @@ mod tests {
         assert!(there.as_ref().map_or(true, |t| *t == is([("/jail/bin/y.sh", Look::There), ("/jail/bin/z.sh", Look::Gone), ("/jail/bin/x.sh", Look::There)])), "{:?}", there);
         // As above: it has it from the start, or since then, or no more; it has ended, and its maker has it, or nobody
         let ways = |pid: i32| {
-            let all = [(pid, pid, 0), (pid, me, 0), (me, pid, 0), (0, pid, pid), (0, pid, 0)].map(|(p, at, maker)| Eyes::told(p, at, [maker, me]));
+            let all = [(pid, pid, 0), (pid, me, 0), (first.0, pid, 0), (0, pid, pid), (0, pid, 0)].map(|(p, at, maker)| Eyes::told(p, at, [maker, first.0]));
             // what it calls so itself, and what the links of proc(5) call so
             (all.map(|e| by(e, "/amod-in/y.sh".into())), all.map(|e| by(e.from_top(), format!("{}/bin/x.sh", own)).1), all.map(Eyes::apart))
         };
@@ -1925,12 +2211,42 @@ mod tests {
         assert_eq!((of(false), of(true)), ([n, g, g, r, r, r, r, r, r, r, r], [n, g, g, r, r, n, n, n, n, n, r]));
     }
 
+    extern "C" fn waits(_: *mut libc::c_void) -> i32 {
+        loop { unsafe { libc::pause(); } }
+    }
+
+    /// The first thread of a process has another root directory than the others (unshare(2), CLONE_FS): it is the one that has that of the process at its start who is asked.
+    #[test]
+    fn threads_with_other_root_directories() {
+        let mut stack = vec![0u128; 4096];
+        let top = unsafe { stack.as_mut_ptr().add(stack.len()) };
+        let flags = libc::CLONE_VM | libc::CLONE_FILES | libc::CLONE_SIGHAND | libc::CLONE_THREAD;
+        // SAFETY: as below
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                libc::clone(waits, top.cast(), flags, std::ptr::null_mut());
+                libc::chroot(c"/usr".as_ptr());
+                libc::chdir(c"/".as_ptr());
+                libc::pause();
+            }
+        }
+        let me = std::process::id() as i32;
+        let (mnt, all, usr) = (mnt_of(me), root_id(me).unwrap(), auditd_modular::process::kernel_id("/usr").unwrap());
+        let end = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_link(format!("/proc/{}/cwd", pid)).map_or(true, |l| l != Path::new("/usr")) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let who = [all, usr, (0, 0), (1, 2)].map(|id| Root::of(pid, mnt, id).map(|r| r.who == pid));
+        let lives = [pid, 0].map(|pid| Eyes { pid, ..Eyes::default() }.lives());
+        unsafe { libc::kill(pid, libc::SIGKILL); libc::waitpid(pid, std::ptr::null_mut(), 0); }
+        assert!(unsafe { libc::geteuid() } != 0 || who == [Some(false), Some(true), Some(true), None], "{:?}", who);
+        assert_eq!((lives, Eyes { pid, ..Eyes::default() }.lives()), ([true, false], false));
+    }
+
     /// The first thread of a process ends, and the others go on: what the links of proc(5) say of the process is gone, and not what they say of its threads.
     #[test]
     fn a_process_without_its_first_thread() {
-        extern "C" fn waits(_: *mut libc::c_void) -> i32 {
-            loop { unsafe { libc::pause(); } }
-        }
         let mut stack = vec![0u128; 4096];
         let top = unsafe { stack.as_mut_ptr().add(stack.len()) };
         let flags = libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_FILES | libc::CLONE_SIGHAND | libc::CLONE_THREAD;

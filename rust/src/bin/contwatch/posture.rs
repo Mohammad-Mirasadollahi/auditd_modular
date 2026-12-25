@@ -20,12 +20,12 @@
 //! mount(8)), https://github.com/containers/podman/blob/v5.6.2/docs/source/markdown/options/volume.md ("Overlay Volume Mounts").
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use auditd_modular::container::docker_roots;
 use auditd_modular::process::lines;
 use crate::files::SOCKETS;
-use crate::image::{below, covering, made_of, mounts, Mount, View, MOUNTS_OF_HOST};
+use crate::image::{below, made_of, mounts, on_its_disk, Mount, View, MOUNTS_OF_HOST};
 use crate::kernel::{Is, Spaces};
 
 /// Capabilities that lead out of a container, or into another one: their numbers in linux/capability.h
@@ -64,6 +64,27 @@ pub(crate) struct Posture {
     pub(crate) caps: Vec<&'static str>,
     /// directories and files of the host in the container
     pub(crate) paths: BTreeSet<String>,
+    /// there was no time to look at all of its mounts
+    pub(crate) late: bool,
+}
+
+/// So long may that take. The mounts of a usual container take less than one thousandth of a second, but who makes one likes to have thousands of them, with the layers of thousands of overlays, and an
+/// ordinary user makes hundreds of such containers one after the other: so long may it take for all of a minute, and for each one there is always so much.
+const LOOKS: Duration = Duration::from_millis(250);
+const ALL_LOOKS: Duration = Duration::from_secs(6);
+const ONE_LOOK: Duration = Duration::from_millis(5);
+
+// when this minute began, and how long it took in it
+thread_local!(static LOOKED: RefCell<(Option<Instant>, Duration)> = RefCell::default());
+
+/// So long may it take for the next one.
+fn may_look() -> Duration {
+    LOOKED.with_borrow_mut(|l| {
+        if l.0.map_or(true, |t| t.elapsed() >= Duration::from_secs(60)) {
+            *l = (Some(Instant::now()), Duration::ZERO);
+        }
+        LOOKS.min(ALL_LOOKS.saturating_sub(l.1)).max(ONE_LOOK)
+    })
 }
 
 /// What Docker keeps in its own directory for its containers, wherever that is: for a user without root in his home directory (rootless), with "userns-remap" one
@@ -102,9 +123,9 @@ fn elsewhere() -> Vec<String> {
 pub(crate) type Place<'a> = (&'a str, String);
 
 /// All places where the host has the file or directory `root` of the file system `dev`: that of the mount that begins deepest in there comes first.
-pub(crate) fn places<'a>(dev: u32, root: &str, host: &'a [Mount]) -> Vec<Place<'a>> {
+pub(crate) fn places<'a>(dev: u32, root: &str, host: impl IntoIterator<Item = &'a Mount>) -> Vec<Place<'a>> {
     let rest = |h: &Mount| if h.root == "/" { Some(root.trim_end_matches('/').to_string()) } else { root.strip_prefix(&h.root[..]).filter(|r| r.is_empty() || r.starts_with('/')).map(str::to_string) };
-    let mut all: Vec<(&Mount, String)> = host.iter().filter(|h| h.dev == dev).filter_map(|h| Some((h, rest(h)?))).collect();
+    let mut all: Vec<(&Mount, String)> = host.into_iter().filter(|h| h.dev == dev).filter_map(|h| Some((h, rest(h)?))).collect();
     all.sort_by_key(|(h, _)| (std::cmp::Reverse(h.root.len()), h.point.len()));
     all.into_iter().map(|(h, r)| (&h.point[..], if r.is_empty() { h.point.clone() } else { format!("{}{}", h.point.trim_end_matches('/'), r) })).collect()
 }
@@ -122,18 +143,35 @@ pub(crate) fn real<'a, 'b>(all: &'b [Place<'a>]) -> Vec<&'b Place<'a>> {
     if outside.is_empty() { all.iter().collect() } else { outside }
 }
 
-/// All places of this path of the host: the file system that lies there, wherever else that is.
-fn places_of<'a>(path: &str, host: &'a [Mount]) -> Vec<Place<'a>> {
-    let of = |m: &Mount| places(m.dev, &format!("{}{}", m.root.trim_end_matches('/'), path[m.point.trim_end_matches('/').len()..].trim_end_matches('/')), host);
-    covering(host, path).map(of).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![("", path.to_string())])
+/// The mounts of the host, by their file systems too: it and a container can have thousands of mounts each.
+struct Host<'a> {
+    all: &'a [Mount],
+    of: HashMap<u32, Vec<&'a Mount>>,
 }
 
-/// What is behind a mount: all places of it, and whether files there are only read. An overlay that the host has nowhere outside of its engines was made for containers, and what
-/// it shows are directories of the host: a volume of the driver `local` with "type=overlay", `podman run -v DIR:/x:O`. `root`: the directory of the file system that is meant.
-fn behind<'a>(m: &Mount, root: &str, read_only: bool, host: &'a [Mount]) -> Vec<(Vec<Place<'a>>, bool)> {
-    let all = places(m.dev, root, host);
-    let layers = if m.kind == "overlay" && outside(&all).is_empty() { made_of(m, root) } else { Vec::new() };
-    layers.into_iter().map(|(dir, reads)| (places_of(&dir, host), reads || read_only)).chain([(all, read_only)]).collect()
+impl<'a> Host<'a> {
+    fn new(all: &'a [Mount]) -> Host<'a> {
+        let mut of: HashMap<u32, Vec<&Mount>> = HashMap::new();
+        all.iter().for_each(|m| of.entry(m.dev).or_default().push(m));
+        Host { all, of }
+    }
+
+    fn places(&self, dev: u32, root: &str) -> Vec<Place<'a>> {
+        places(dev, root, self.of.get(&dev).into_iter().flatten().copied())
+    }
+
+    /// All places of this path of the host: the file system that lies there, wherever else that is.
+    fn places_of(&self, path: &str) -> Vec<Place<'a>> {
+        on_its_disk(self.all, path).map(|(m, at)| self.places(m.dev, &at)).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![("", path.to_string())])
+    }
+
+    /// What is behind a mount: all places of it, and whether files there are only read. An overlay that the host has nowhere outside of its engines was made for containers, and what
+    /// it shows are directories of the host: a volume of the driver `local` with "type=overlay", `podman run -v DIR:/x:O`. `root`: the directory of the file system that is meant.
+    fn behind(&self, m: &Mount, root: &str, read_only: bool) -> Vec<(Vec<Place<'a>>, bool)> {
+        let all = self.places(m.dev, root);
+        let layers = if m.kind == "overlay" && outside(&all).is_empty() { made_of(m, root) } else { Vec::new() };
+        layers.into_iter().map(|(dir, reads)| (self.places_of(&dir), reads || read_only)).chain([(all, read_only)]).collect()
+    }
 }
 
 /// Is it in the directory that the kubelet has for this pod? `pod`: its unique ID, or ANY; empty: it is none.
@@ -185,7 +223,8 @@ fn matters(path: &str, read_only: bool) -> bool {
     list.iter().any(|d| below(&p, d) || below(d, &p) && p != "/var" && p != "/opt" || p == "/var")
 }
 
-pub(crate) fn mounts_of_host() -> Vec<Mount> {
+/// None: they did not come in time.
+pub(crate) fn mounts_of_host() -> Option<Vec<Mount>> {
     mounts(1, MOUNTS_OF_HOST)
 }
 
@@ -223,15 +262,22 @@ pub(crate) fn posture(is: &Is, host: &Spaces, all: u64, view: Option<&View>, giv
         _ => true,
     };
     let has = view.map_or(&[][..], |v| &v.mounts);
-    let own = has.iter().filter(shown).flat_map(|m| behind(m, &m.root, m.read_only, mounts));
+    let (began, may, host, mut known) = (Instant::now(), may_look(), Host::new(mounts), HashSet::new());
+    // the same directory at a hundred places is one
+    let own = has.iter().filter(shown).filter(|m| known.insert((m.dev, &m.root, m.read_only))).flat_map(|m| host.behind(m, &m.root, m.read_only));
     // made on top of all of the host: of the layers of an image nothing else is asked, for images lie where somebody likes to have them
     let whole = |l: &(Vec<Place>, bool)| l.0.iter().any(|p| p.1 == "/");
-    let on_top = has.iter().filter(|m| m.point == "/" && m.kind == "overlay").flat_map(|m| made_of(m, "/")).map(|(dir, reads)| (places_of(&dir, mounts), reads)).filter(whole);
-    let written = given.iter().flat_map(|(path, read_only)| match covering(mounts, path).filter(|m| m.kind == "overlay") {
-        Some(m) => behind(m, &format!("{}{}", m.root.trim_end_matches('/'), path[m.point.trim_end_matches('/').len()..].trim_end_matches('/')), *read_only, mounts),
-        None => vec![(places_of(path, mounts), *read_only)],
+    let on_top = has.iter().filter(|m| m.point == "/" && m.kind == "overlay").flat_map(|m| made_of(m, "/")).map(|(dir, reads)| (host.places_of(&dir), reads)).filter(whole);
+    let written = given.iter().flat_map(|(path, read_only)| match on_its_disk(mounts, path).filter(|m| m.0.kind == "overlay") {
+        Some((m, at)) => host.behind(m, &at, *read_only),
+        None => vec![(host.places_of(path), *read_only)],
     });
-    for (all, read_only) in own.chain(on_top).chain(written) {
+    // what lies at the top first: that says the most
+    for (all, read_only) in on_top.chain(written).chain(own) {
+        if began.elapsed() > may {
+            p.late = true;
+            break;
+        }
         let all = real(&all);
         let is = |f: &dyn Fn(&str) -> bool| all.iter().map(|p| &p.1).find(|p| f(p));
         let (sign, path) = if let Some(p) = is(&|p| SOCKETS.contains(&p.rsplit('/').next().unwrap_or(""))) {
@@ -248,6 +294,7 @@ pub(crate) fn posture(is: &Is, host: &Spaces, all: u64, view: Option<&View>, giv
         p.signs.insert(sign);
         p.paths.insert(path.clone());
     }
+    LOOKED.with_borrow_mut(|l| l.1 += began.elapsed());
     // what lies in a directory that is there too goes without saying
     let all = p.paths.clone();
     p.paths.retain(|x| !all.iter().any(|d| d != x && (d == "/" || below(x, d))) || SOCKETS.contains(&x.rsplit('/').next().unwrap_or("")));
@@ -266,6 +313,42 @@ pub(crate) fn beyond(is: &Is, own: u64, all: u64) -> Option<(&'static str, Vec<&
 mod tests {
     use super::*;
     use crate::image::mount;
+
+    /// Whoever makes a container makes thousands of mounts in it, of a disk that the host has at a thousand places: that takes no more than its time.
+    #[test]
+    fn very_many_mounts() {
+        let all = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(|i| mount(&line(i)).unwrap()).collect::<Vec<_>>();
+        let is = Is { users: 0, ..Is::default() };
+        let of = |view: Vec<Mount>, host: &[Mount]| {
+            let began = Instant::now();
+            let p = posture(&is, &Spaces::default(), 0, Some(&View::from(view)), &[], host, "");
+            (p.signs.contains("host_path"), p.late, began.elapsed())
+        };
+        let host = all(3000, &|i| format!("{} 1 8:2 {} rw - ext4 /dev/a rw", i + 1, if i == 0 { "/ /".into() } else { format!("/data/{0} /x/{0}", i) }));
+        // each one another directory of the same disk, and the same one at many places; the last one matters
+        let last = "9 1 8:2 /etc/shadow /etc/shadow rw - ext4 /dev/a rw";
+        for same in [false, true] {
+            let mut view = all(3000, &|i| format!("{} 1 8:2 /srv/{} /y/{} rw - ext4 /dev/a rw", i + 10, if same { 1 } else { i }, i));
+            view.push(mount(last).unwrap());
+            let (found, late, took) = of(view, &host);
+            assert!(found && !late && took < LOOKS, "{} {} {:?}", found, late, took);
+        }
+        // overlays, each with many layers: all of them would take minutes
+        let mut view = all(3000, &|i| format!("{0} 1 0:{0} / /y/{0} rw - overlay o rw,lowerdir={1}/{0}", i + 10, (0..60).map(|n| format!("/l/{}", n)).collect::<Vec<_>>().join(":")));
+        view.push(mount(last).unwrap());
+        let many = all(30_000, &|i| format!("{} 1 8:2 /data/{1} /l/{1} rw - ext4 /dev/a rw", i + 1, i));
+        let (found, late, took) = of(view.clone(), &many);
+        assert!(!found && late && took >= LOOKS && took < LOOKS * 8, "{} {} {:?}", found, late, took);
+        assert!(LOOKED.with_borrow(|l| l.1) >= LOOKS);
+        // the time for all of this minute is used up: a usual one still has enough
+        LOOKED.with_borrow_mut(|l| l.1 = ALL_LOOKS);
+        let (found, late, _) = of(vec![mount(last).unwrap()], &host);
+        assert!(found && !late && may_look() == ONE_LOOK);
+        let (_, late, took) = of(view, &many);
+        assert!(late && took < LOOKS, "{:?}", took);
+        LOOKED.with_borrow_mut(|l| *l = (Instant::now().checked_sub(Duration::from_secs(60)), ALL_LOOKS));
+        assert_eq!(may_look(), LOOKS);
+    }
 
     const HOST: Spaces = Spaces { mnt: 1, pid: 2, net: 3, ipc: 4, uts: 5, cgroup: 6 };
     const ALL: u64 = 0x1ff_ffff_ffff;

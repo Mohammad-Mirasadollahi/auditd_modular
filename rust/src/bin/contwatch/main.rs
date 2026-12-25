@@ -77,10 +77,12 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(o)
 }
 
-/// When the main loop was last at its beginning, in seconds since the start
+/// When the main loop has last gone on, in seconds since the start
 static TURN: AtomicU64 = AtomicU64::new(0);
-/// It takes a second, or as long as it takes to look at every process of the host
+/// An event takes a moment, or as long as it takes to look at every process of the host
 const STUCK: u64 = 120;
+/// So often the watcher looks after itself
+const CARE: Duration = Duration::from_secs(30);
 
 /// Something in /proc can wait for ever: the arguments of a process may lie in a file of a file system that is a program (FUSE) and does not answer. Then the
 /// watcher says so and is started anew by systemd, and is not silent while it looks alive.
@@ -113,10 +115,29 @@ fn blind(groups: &str) -> Option<&str> {
     groups.lines().next().filter(|l| path(l) && !groups.lines().all(path))
 }
 
-fn tell(w: &mut Watch, all: Vec<kernel::Event>) {
+/// The main loop, for those who look whether it is stuck.
+struct Pace {
+    began: Instant,
+    /// when systemd was told last
+    said: Instant,
+}
+
+impl Pace {
+    /// Thousands of events that each take a while are more than two minutes, and still nothing is stuck: whoever makes them must not get the watcher started anew.
+    fn goes_on(&mut self) {
+        TURN.store(self.began.elapsed().as_secs(), Ordering::Relaxed);
+        if self.said.elapsed() >= CARE {
+            self.said = Instant::now();
+            alive();
+        }
+    }
+}
+
+fn tell(w: &mut Watch, all: Vec<kernel::Event>, pace: &mut Pace) {
     // from the clock of the trace to the time of the day
     let boot = now_s() - starts::now() as f64 / 1e9;
     for e in all {
+        pace.goes_on();
         let t = boot + e.at as f64 / 1e9;
         w.event(e, t);
     }
@@ -157,12 +178,12 @@ fn main() {
     if let Some(tree) = &first {
         emit(&format!("WARN laurel blind tree={}", text(tree.as_bytes())));
     }
-    let (mut lost, mut checked) = (0u64, Instant::now());
+    let (mut lost, mut checked, mut pace) = (0u64, Instant::now(), Pace { began, said: Instant::now() });
     let mut next = Instant::now() + LOOK;
     // the files that stop the probes of all, and whether own ones are gone
     let (mut stopped, mut anew) = (Vec::new(), false);
     while stop_signal() == 0 {
-        TURN.store(began.elapsed().as_secs(), Ordering::Relaxed);
+        pace.goes_on();
         let full = s.wait(next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
         let mut all = s.heard();
         if full || !all.is_empty() || Instant::now() >= next {
@@ -174,7 +195,7 @@ fn main() {
         if missed {
             w.lost();
         }
-        tell(&mut w, all);
+        tell(&mut w, all, &mut pace);
         if missed {
             w.lost();
         }
@@ -183,7 +204,7 @@ fn main() {
         }
         w.resumed();
         engine::renamed().iter().for_each(|id| w.renamed(id));
-        if checked.elapsed() >= Duration::from_secs(30) {
+        if checked.elapsed() >= CARE {
             checked = Instant::now();
             w.tidy();
             let (dropped, now, untold) = (DROPPED.swap(0, Ordering::Relaxed), s.overruns(), w.untold());
@@ -195,7 +216,6 @@ fn main() {
             if refused > 0 {
                 emit(&format!("ALERT no answer from the files of containers, not asked={}", refused));
             }
-            alive();
             let (changed, off) = (s.restore(), off_for_all());
             s.notes().iter().for_each(|n| emit(n));
             if !changed.again.is_empty() {
@@ -220,7 +240,7 @@ fn main() {
     if !anew {
         let mut all = s.heard();
         s.last(&mut all);
-        tell(&mut w, all);
+        tell(&mut w, all, &mut pace);
     }
     s.close();
     kube::stop();
@@ -233,6 +253,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each event is a step, however many there are; and systemd hears of it not more often than it has to.
+    #[test]
+    fn a_long_turn_is_not_stuck() {
+        let mut w = Watch::new(kernel::Spaces::default(), sync_channel(1).0);
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        let mut p = Pace { began: ago(100), said: ago(20) };
+        let said = p.said;
+        tell(&mut w, Vec::new(), &mut p);
+        assert_eq!(TURN.load(Ordering::Relaxed), 0);
+        tell(&mut w, vec![kernel::Event { at: 1, tid: 1, what: kernel::What::Untold }], &mut p);
+        assert_eq!((TURN.load(Ordering::Relaxed), p.said), (100, said));
+        p.said = ago(31);
+        p.goes_on();
+        assert!(p.said.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn what_laurel_sees() {

@@ -2,7 +2,7 @@
 //!
 //! | record | when | EventID |
 //! | :--- | :--- | :--- |
-//! | START | the first program of a container runs; with `signs` of what it may do to the host (posture.rs); `group`: of one without a name of an engine; `restart`: Docker starts it again; `kind=running`: it ran already when the watcher was started, or events had been lost, for `seconds`; `kind=restored`: criu(8) has made its processes from files, and no program started; `mounts=unknown`: it was gone before its mounts were read | 171 |
+//! | START | the first program of a container runs; with `signs` of what it may do to the host (posture.rs); `group`: of one without a name of an engine; `restart`: Docker starts it again; `kind=running`: it ran already when the watcher was started, or events had been lost, for `seconds`; `kind=restored`: criu(8) has made its processes from files, and no program started; `mounts=unknown`: not all of its mounts are known (it was gone before they were read) | 171 |
 //! | STOP | its control group is gone, or its last process | 172 |
 //! | JOIN | a program starts in a container that runs, and its maker is outside: `docker exec`, `kubectl exec`, nsenter(1); with `signs` and `caps` when it has rights over the host that the container does not have | 173 |
 //! | PROGRAM | a program or script that did not come with the image (image.rs) | 174 |
@@ -52,11 +52,12 @@ use auditd_modular::container::{about, given};
 use auditd_modular::identity::LOADER;
 use auditd_modular::process::{lines, read_process, read_text, small, stat_field, text, At, Proc};
 use auditd_modular::procs::{cwd_of, path_of, Procs};
+use auditd_modular::program::{main_of, resolved};
 use auditd_modular::starts::{self, Began, Did as Life, Id};
 use auditd_modular::now_s;
 use auditd_modular::told::number;
 use crate::files::{self, Kind, Names};
-use crate::image::{self, below, covering, patient, Eyes, Facts, From, Itself, Look, Mount, View, PATIENCE};
+use crate::image::{self, below, covering, on_its_disk, patient, Eyes, Facts, From, Itself, Look, Mount, View, PATIENCE};
 use crate::kernel::{bits, Did, Event, Is, Spaces, What, CLONE_THREAD, INTO_CGROUP, NEW_SPACES, ONLY_TOLD, OVERLAY, TMPFS};
 use crate::output::{by, report, Told, Who, DROPPED};
 use crate::posture::{self, places, posture, real, usual, ANY};
@@ -122,6 +123,8 @@ const INNER: u64 = 1_000_000_000;
 const VIEW: Duration = Duration::from_secs(1);
 /// So old can the list of the mounts of the host be
 const LISTED: Duration = Duration::from_secs(10);
+/// ... when a container starts, whose own file system was mounted a moment ago. An ordinary user can start a hundred of them in a second
+const JUST: Duration = Duration::from_millis(50);
 
 fn join(l: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     l.into_iter().map(|s| s.as_ref().to_string()).collect::<Vec<_>>().join(",")
@@ -136,6 +139,23 @@ fn device(rdev: u32, block: bool) -> String {
 /// A process as /proc has it, unless it lets nobody look (Procs::asking()): then what the kernel told of its start has to do.
 fn patiently(tid: i32) -> Option<Proc> {
     patient(mnt_of(tid), PATIENCE, move || read_process(tid)).flatten()
+}
+
+/// The mounts of the host, as they were not longer than this ago. When they cannot be read now, the old ones have to do.
+fn of_the_host(mounts: &mut (Instant, Vec<Mount>), ago: Duration) -> &[Mount] {
+    if mounts.0.elapsed() > ago {
+        let now = posture::mounts_of_host();
+        *mounts = (Instant::now(), now.unwrap_or_else(|| std::mem::take(&mut mounts.1)));
+    }
+    &mounts.1
+}
+
+/// What a container has mounted since its list was `old`, as Tetragon does not tell the number of a file system: the overlays last (Table::made()). What has the number of one that is gone is mostly of
+/// another kind. What was not in a part of the list was given to the container when the host has it, too; and `root`, the overlay that is its root directory, was there first.
+fn new_ones<'a>(now: &'a View, old: &View, host: &[Mount], root: u32) -> Vec<&'a Mount> {
+    let had: HashSet<(u32, &str)> = old.mounts.iter().chain(host).map(|m| (m.dev, &m.kind[..])).chain([(root, "overlay")]).collect();
+    let (over, under): (Vec<&Mount>, Vec<&Mount>) = now.mounts.iter().filter(|m| !had.contains(&(m.dev, &m.kind[..]))).partition(|m| m.kind == "overlay");
+    under.into_iter().chain(over).collect()
 }
 
 /// The file on the host by the path that a program was started by (Procs::asking()).
@@ -184,7 +204,7 @@ fn by_itself(path: &str, cwd: Option<&[u8]>) -> Option<(String, bool)> {
 
 /// The mark of the kernel behind the name of a file that was removed (d_path(), fs/d_path.c)
 const REMOVED: &str = " (deleted)";
-/// A longer package.json is not read
+/// A longer package.json is not read to its end, and so it says nothing
 const PACKAGE: usize = 1 << 20;
 
 /// Where a program that runs came from, and its file. `is`: what the sensor told of the program file when it started, and the time of that; for a script
@@ -219,6 +239,20 @@ struct Origin<'a> {
     is: Option<&'a Ran>,
 }
 
+/// By the time when a file was changed. `started`: when the container was, `path`: how that one calls it.
+fn by_time(v: &View, started: i64, file: Facts, path: &str) -> From {
+    // whatever time it has, also none
+    let own = v.on_its_own(path, &file);
+    match (file.changed, started) {
+        (0, _) | (_, 0) if !own => From::Unknown,
+        (c, s) if c <= s && !own => From::Image,
+        _ if file.magic == TMPFS => From::Memory,
+        // a root directory that is no overlay: what the image had is older. (When nobody knows what the container is made of, an overlay will be its own)
+        _ if v.mount_of(path).map_or(file.magic == OVERLAY, |m| m.point == "/" && m.kind != "overlay") => From::Written,
+        _ => From::Volume,
+    }
+}
+
 impl Origin<'_> {
     /// `removed`: `exe` was the name of its file, which is none any more.
     fn of(&self, exe: &str, removed: bool) -> (From, String, bool) {
@@ -237,16 +271,7 @@ impl Origin<'_> {
     }
 
     fn by_time(&self, file: Facts, path: &str) -> From {
-        // whatever time it has, also none
-        let own = self.v.on_its_own(path, &file);
-        match (file.changed, self.started) {
-            (0, _) | (_, 0) if !own => From::Unknown,
-            (c, s) if c <= s && !own => From::Image,
-            _ if file.magic == TMPFS => From::Memory,
-            // a root directory that is no overlay: what the image had is older. (When nobody knows what the container is made of, an overlay will be its own)
-            _ if self.v.mount_of(path).map_or(file.magic == OVERLAY, |m| m.point == "/" && m.kind != "overlay") => From::Written,
-            _ => From::Volume,
-        }
+        by_time(self.v, self.started, file, path)
     }
 
     /// What is gone by now, or is no file any more: nobody can say when it was written.
@@ -259,8 +284,17 @@ impl Origin<'_> {
     }
 
     /// What lies on the overlay that is the root directory of the container, as far as the list of its mounts says. That can be too long: then it can lie on a volume that is not in it, and was there before.
-    fn by_layers(&self, path: &str, own: Option<Facts>, itself: Itself) -> From {
-        self.v.shown(path, None, own, itself, self.eyes.mnt).unwrap_or_else(|other| if self.by_time(own.unwrap_or_default(), path) == From::Image { From::Image } else { other })
+    fn by_layers(&self, path: &str, own: Option<Facts>, itself: impl Fn() -> Itself) -> From {
+        let of_image = |path: &str| self.by_time(own.unwrap_or_default(), path) == From::Image;
+        let by = |path: &str| self.v.shown(path, None, own, itself(), self.eyes.mnt).unwrap_or_else(|other| if of_image(path) { From::Image } else { other });
+        let from = by(path);
+        let Some(file) = own.filter(|_| matches!(from, From::Changed | From::Written)) else { return from };
+        // ... or its process has another directory of the image there, or, in a container in this one, another overlay. (The layers of this one can lie on several file systems: then stat(2) does not say it)
+        let is_image = match image::lies_at(self.eyes, file, itself()) {
+            Some((dev, there)) if dev == self.v.overlay() => there != path && by(&there) == From::Image,
+            there => there.is_some() && of_image(path),
+        };
+        if is_image { From::Image } else { from }
     }
 
     fn program(&self, exe: &str, removed: bool) -> (From, String) {
@@ -292,7 +326,7 @@ impl Origin<'_> {
                     _ if found.path.starts_with("/memfd:") && found.is == Look::Gone => From::Memory,
                     Some(m) if m.point == "/" && m.kind == "overlay" => {
                         let own = (p.live && !removed).then(|| image::running(eyes, &p.exe)).flatten();
-                        let from = self.by_layers(&found.path, own, eyes.program(&p.exe));
+                        let from = self.by_layers(&found.path, own, || eyes.program(&p.exe));
                         if from == From::Image && another(&found.path) { From::Changed } else { from }
                     }
                     m if matches!(found.is, Look::Gone | Look::NoFile) => self.by_place(m),
@@ -309,7 +343,8 @@ impl Origin<'_> {
         }
         // a process calls its files by its own root directory; but where it works the links of proc(5) say, from the top of its mount namespace on
         let (own, top) = (self.eyes, self.eyes.from_top());
-        let (mut path, mut eyes) = (r.path.clone(), if r.relative { top } else { own });
+        // (Node.js takes ".." off a path by itself, and asks nobody where the name before it leads)
+        let (mut path, mut eyes) = (if r.by == "node" { resolved("/", &r.path) } else { r.path.clone() }, if r.relative { top } else { own });
         // `/proc/self/root/proc/self/cwd/x` is one too. But a directory can itself be called /proc/self/cwd: what is not shorter begins with the real one
         while let Some((next, works)) = by_itself(&path, self.p.cwd.as_deref()) {
             let more = next.len() < path.len();
@@ -324,12 +359,25 @@ impl Origin<'_> {
         if r.is_place() && found.is != Look::There && eyes.apart() {
             (found, eyes) = (v.find(top, &path, &ends), top);
         }
+        // nobody has the mounts any more that the process had at its start: then it is what the container itself has there
+        let (alone, own_mounts) = (found.is == Look::Nobody, eyes.at.0 != 0 && eyes.at.0 != eyes.mnt);
+        if alone && eyes.mnt != 0 && !eyes.apart() {
+            eyes = Eyes { at: (eyes.mnt, eyes.home), ..eyes };
+            found = v.find(eyes, &path, &ends);
+        }
         // what package.json names goes before index.js (https://nodejs.org/api/modules.html#folders-as-modules)
         if r.by == "node" && (found.file.is_dir() && found.is == Look::NoFile || found.name.len() > path.len() && found.name.contains("/index.")) {
             match self.main(eyes, &path) {
-                Some(Ok(main)) => found = Some(v.find(eyes, &format!("{}/{}", path, main), &ends)).filter(|f| f.is != Look::Gone).unwrap_or(found),
-                Some(Err(())) => return (From::Hidden, format!("{}/package.json", path)),
-                None => {}
+                Ok(None) => {}
+                Ok(Some(main)) => {
+                    eyes = if main.starts_with('/') { own } else { eyes };
+                    found = v.find(eyes, &resolved(&path, &main), &ends);
+                    // nothing is there: an older Node.js takes index.js then, or it was there and has run
+                    if matches!(found.is, Look::Gone | Look::NoFile) {
+                        return (From::Hidden, found.path);
+                    }
+                }
+                Err(()) => return (From::Hidden, format!("{}/package.json", path)),
             }
         }
         let from = match v.mount_of(&found.path) {
@@ -345,7 +393,7 @@ impl Origin<'_> {
             Some(m) if found.is == Look::Silent && m.point == "/" => From::Unknown,
             // ... and it lets the watcher look, unless all of the container lies on one of a user (fuse-overlayfs)
             Some(m) if found.is == Look::Refused => if m.point != "/" { From::Hidden } else if m.kind == "overlay" { From::Volume } else { From::Unknown },
-            Some(m) if m.point == "/" && m.kind == "overlay" => match self.by_layers(&found.path, Some(found.file), eyes.file(&found.name)) {
+            Some(m) if m.point == "/" && m.kind == "overlay" => match self.by_layers(&found.path, Some(found.file), || eyes.file(&found.name)) {
                 // It ran, so it was there, and nothing is there now, or no file: another one than that of the image, which only this process had
                 From::Image if matches!(found.is, Look::Gone | Look::NoFile) && !found.file.is_file() => From::Changed,
                 from => from,
@@ -353,13 +401,21 @@ impl Origin<'_> {
             m if matches!(found.is, Look::Gone | Look::NoFile) => self.by_place(m),
             _ => self.by_time(found.file, &found.path),
         };
-        (from, found.path)
+        // ... but the process goes on, and has changed them since (unshare(2), and then chroot(2)): that a file of the image has this name says nothing about the one that it ran. Not one that had those of
+        // the container: the first program of many a container is a script that ends with `exec chroot /host ..`
+        let hides = alone && own_mounts && matches!(from, From::Image | From::Unknown) && !r.is_place() && eyes.lives();
+        (if hides { From::Hidden } else { from }, found.path)
     }
 
     /// The file that package.json names in this directory. Err: nobody can say it.
-    fn main(&self, eyes: Eyes, dir: &str) -> Option<Result<String, ()>> {
-        let text = image::begins(eyes, &format!("{}/package.json", dir), PACKAGE)?;
-        serde_json::from_slice::<serde_json::Value>(&text).map(|v| v["main"].as_str().map(String::from)).map_err(|_| ()).transpose()
+    fn main(&self, eyes: Eyes, dir: &str) -> Result<Option<String>, ()> {
+        let name = format!("{}/package.json", dir);
+        match self.v.find(eyes, &name, &[]).is {
+            Look::Gone | Look::Nobody => Ok(None),
+            Look::There => image::read(eyes, &name, PACKAGE, main_of).unwrap_or(Err(())),
+            // it can come through a pipe
+            _ => Err(()),
+        }
     }
 }
 
@@ -402,7 +458,7 @@ fn origin_in(table: &Table, k: Key, p: &Proc) -> From {
 
 impl Watch {
     pub(crate) fn new(host: Spaces, checks: SyncSender<Check>) -> Watch {
-        Watch { table: Table::new(host), procs: Procs::new().asking(patiently, found_patiently), host, all: bits(1, "CapBnd:"), mounts: (Instant::now(), posture::mounts_of_host()), told: Told::default(), checks, overlay: Default::default(), made: (0, None),
+        Watch { table: Table::new(host), procs: Procs::new().asking(patiently, found_patiently), host, all: bits(1, "CapBnd:"), mounts: (Instant::now(), posture::mounts_of_host().unwrap_or_default()), told: Told::default(), checks, overlay: Default::default(), made: (0, None),
                 asked: (0, 0), due: false, from: 0, untold: 0, found: VecDeque::new(), told_at: None }
     }
 
@@ -488,19 +544,16 @@ impl Watch {
     /// `ago`: so old can the list of the mounts of the host be, where the container's own file system is looked for.
     fn listed(&mut self, k: Key, pid: i32, ago: Duration) -> Option<View> {
         let mounts = &mut self.mounts;
-        self.table.listed(k, pid, || {
-            if mounts.0.elapsed() > ago {
-                *mounts = (Instant::now(), posture::mounts_of_host());
-            }
-            mounts.1.clone()
-        })
+        self.table.listed(k, pid, || of_the_host(mounts, ago))
     }
 
     /// The mounts that a container begins with. None: whoever they were read from is gone, and soon another one is asked.
     fn sees(&mut self, k: Key, v: Option<View>) {
         match v {
             Some(v) => {
-                self.table.containers.entry(k).and_modify(|c| c.view = None);
+                // (it can be that the host has the overlay since a moment ago, and the list of its mounts does not)
+                let again = Some(Instant::now()).filter(|_| v.part.is_some() && v.overlay() == 0);
+                self.table.containers.entry(k).and_modify(|c| (c.view, c.mounted) = (None, again));
                 self.table.sees(k, v)
             }
             None => {
@@ -525,14 +578,10 @@ impl Watch {
         let Some(c) = self.table.containers.get_mut(&k) else { return };
         (c.viewed, c.mounted) = (Instant::now(), c.mounted.filter(|t| v.is_none() || t.elapsed() < VIEW));
         if let Some(v) = v {
-            // Tetragon does not tell the number of a file system. What has the number of one that is gone is mostly of another kind
-            let old = c.view.clone();
-            // what was not in a part of the list was given to the container when the host has it, too
-            let host = if old.as_ref().map_or(false, |o| o.part.is_some()) { self.mounts_since(VIEW).to_vec() } else { Vec::new() };
-            let had: Option<HashSet<(u32, &str)>> = old.as_ref().map(|o| o.mounts.iter().chain(&host).map(|m| (m.dev, &m.kind[..])).collect());
-            let new = |m: &&Mount| had.as_ref().map_or(false, |h| !h.contains(&(m.dev, &m.kind[..])));
-            let (over, under): (Vec<&Mount>, Vec<&Mount>) = v.mounts.iter().filter(new).partition(|m| m.kind == "overlay");
-            under.into_iter().chain(over).for_each(|m| self.table.made(k, Some(m.dev), &m.kind));
+            if let (Some(old), root) = (c.view.clone(), c.root.0) {
+                let host = if old.part.is_some() { of_the_host(&mut self.mounts, VIEW) } else { &[] };
+                new_ones(&v, &old, host, root).into_iter().for_each(|m| self.table.made(k, Some(m.dev), &m.kind));
+            }
             self.table.sees(k, v);
         }
     }
@@ -554,10 +603,7 @@ impl Watch {
 
     /// The mounts of the host, as they were not longer than this ago.
     fn mounts_since(&mut self, ago: Duration) -> &[Mount] {
-        if self.mounts.0.elapsed() > ago {
-            self.mounts = (Instant::now(), posture::mounts_of_host());
-        }
-        &self.mounts.1
+        of_the_host(&mut self.mounts, ago)
     }
 
     /// The number of containers that run.
@@ -603,6 +649,7 @@ impl Watch {
         });
         let Some((k, own)) = found else { return };
         // what the kernel says of a file is meant for the program that it has started, and not for the script, or the argument, of that
+        let told = Some(Facts::told(is.changed, is.magic).on(dev)).filter(|f| !matches!(f.changed, 0 | i64::MAX) && own == path);
         let (path, seen, beside) = (own.clone(), Some(is).filter(|is| is.known && is.magic == OVERLAY && own == path), Some(is.magic).filter(|m| is.known && *m != OVERLAY && own == path));
         self.procs.did(Life::Exec(Box::new(b)));
         let (p, who) = (self.procs.at(pid, at), self.who(k));
@@ -617,7 +664,14 @@ impl Watch {
                     (Some(is), _) if !is.upper => Some(From::Image),
                     // for the container it does not lie on its overlay: on something that was mounted there a moment ago, or on a volume
                     (_, Some(magic)) => Some(if magic == TMPFS { From::Memory } else { From::Volume }),
-                    (seen, _) => v.from_host(&path, inside, seen.map(|is| Ran::of(is, 0)), host, c.spaces.mnt).or(seen.map(|_| From::Written)),
+                    (seen, _) => {
+                        // (Tetragon does not say what it lies on)
+                        let asks = !is.known && inside.is_some() && v.overlay() != 0;
+                        let beside = if asks { image::beside(c.spaces.mnt, &path) } else { None };
+                        // it lies in the root directory of the container, and that is no overlay
+                        let on_plain = || Some(by_time(v, c.started?.1, told.or_else(|| image::on_host(c.spaces.mnt, &path))?, "/"));
+                        beside.or_else(|| v.from_host(&path, inside, seen.map(|is| Ran::of(is, 0)), host, c.spaces.mnt)).or(seen.map(|_| From::Written)).or_else(|| if v.overlay() == 0 { on_plain() } else { None })
+                    }
                 }
             };
             by("ESCAPE", &who, &format!("sign=runs_on_host {} program={}", more, table.containers.get(&k).and_then(from).unwrap_or(From::Unknown).name()), &p)
@@ -699,7 +753,7 @@ impl Watch {
             if self.table.hooked(pid, came, &is) {
                 return self.table.hook(k, pid, is.spaces.mnt);
             }
-            let restored = self.table.restored(k, Some(maker.unwrap_or(0)), at, nanos(t));
+            let restored = self.table.restored(k, Some((maker.unwrap_or(0), maker.unwrap_or(pid))), at, nanos(t));
             if restored.is_some() {
                 self.restored(restored, at, nanos(t));
                 let Some(now) = self.table.started(pid, maker.unwrap_or(0), &is) else { return self.ran_on_host(b, &is) };
@@ -719,12 +773,10 @@ impl Watch {
             self.found.retain(|f| f.0 != k);
             self.table.begins(k, at, nanos(t), pid, is.spaces, is.bound, is.root);
             // it can end at any moment: this first
-            // (its own file system was mounted a moment ago)
-            let view = self.listed(k, pid, Duration::ZERO);
+            let view = self.listed(k, pid, JUST);
             let c = self.table.containers.get_mut(&k).unwrap();
             written = if view.as_ref().map_or(true, |v| v.part.is_some()) { given(&c.id, maker, c.owner) } else { Some(Vec::new()) };
             c.about = about(&c.id, maker, c.owner).map(Arc::new);
-            c.mounted = None;
             self.sees(k, view);
         }
         // only the overlay that is the root directory of the container has the image below it: one that was mounted later is a file system like any other
@@ -801,7 +853,7 @@ impl Watch {
         // the group of one that was started by hand: a session, a service, or the name that its maker gave it
         let group = if named { Vec::new() } else { small(&format!("/proc/{}/cgroup", p.pid)).unwrap_or_default() };
         let group = String::from_utf8_lossy(&group).lines().last().and_then(|l| l.splitn(3, ':').nth(2)).unwrap_or("").to_string();
-        let mounts = if given.is_empty() && view.as_ref().map_or(true, |v| v.part.is_some()) { "unknown" } else { "" };
+        let mounts = if q.late || given.is_empty() && view.as_ref().map_or(true, |v| v.part.is_some()) { "unknown" } else { "" };
         for (name, l) in [("group", group), ("restart", restart), ("mounts", mounts.into()), ("signs", join(&q.signs)), ("caps", join(&q.caps)), ("paths", join(q.paths.iter().take(10)))] {
             if !l.is_empty() {
                 more.push(format!("{}={}", name, text(l.as_bytes())));
@@ -987,12 +1039,12 @@ impl Watch {
         let all = places(dev, names, host);
         let all: Vec<String> = real(&all).into_iter().map(|p| p.1.clone()).collect();
         let there = |p: &String| {
-            let Some(m) = covering(host, p).filter(|m| m.dev == dev) else { return false };
+            let Some((m, at)) = on_its_disk(host, p).filter(|m| m.0.dev == dev) else { return false };
             let file = p.clone();
             let asks = move || if known { std::fs::symlink_metadata(&file).map_or(false, |m| m.ino() == ino) } else { Path::new(&file).parent().map_or(false, |d| d.is_dir()) };
             // the path and the file system say it already
             let is = if LOCAL.contains(&&m.kind[..]) { asks() } else { patient(c.spaces.mnt, PATIENCE, asks).unwrap_or(whole) };
-            is && (known || view.iter().flat_map(|v| &v.mounts).filter(|m| m.dev == dev).flat_map(|m| places(m.dev, &m.root, host)).any(|(_, d)| below(p, &d)))
+            is && (known || view.iter().flat_map(|v| &v.mounts).any(|m| m.dev == dev && below(&at, &m.root)))
         };
         // the same file at a place where the engine or the kubelet has what it gives to the container
         if all.iter().any(|p| usual(p, pod, reads) && (whole || there(p))) {
@@ -1108,8 +1160,7 @@ impl Watch {
         // one that needs a device, which the first column of /proc/filesystems does not call "nodev" (proc_filesystems(5))
         if read_text("/proc/filesystems").map_or(false, |f| f.lines().any(|l| l.trim_start() == kind && !l.starts_with("nodev"))) {
             // which device it is, its number says and not its name
-            let listed = || lines(format!("/proc/{}/mountinfo", p.pid)).filter(|l| l.contains(kind)).filter_map(|l| image::mount(&l)).filter(|m| m.kind == kind && m.from == from).last().map(|m| m.dev);
-            let dev = dev.or_else(|| if error.unwrap_or(0) == 0 { listed() } else { None });
+            let dev = dev.or_else(|| Some(p.pid).filter(|_| error.unwrap_or(0) == 0).and_then(|pid| image::mounted_from(pid, kind, from)));
             if dev.map_or(true, of_host) {
                 return self.escape(k, "disk_mounted", format!("{}{}", more, dev.map_or(String::new(), |d| format!(" device={}", text(device(d, true).as_bytes())))), p);
             }
@@ -1262,6 +1313,19 @@ mod tests {
             let then = Then { ppid, uid: self.uid, auid: u32::MAX, ses: u32::MAX, comm: name.clone(), file: (dev, 7), root: is.root, cwd: is.root, from: 4096, args: args.replace(' ', "\0").into_bytes(), cut: false, name, dir: Vec::new() };
             let b = Began { at: self.at + 10, pid, path: path.into(), then: Some(then) };
             self.does(pid, What::Ran(Box::new((b, is))))
+        }
+
+        /// A process of the host does: where the program came from, as it is told.
+        fn on_host(&mut self, path: &str, is: Is) -> String {
+            self.at += 10;
+            let (at, pid) = (self.at, P + 500 + self.at as i32 / 10);
+            let what = What::Ran(Box::new((Began { at, pid, path: path.into(), then: Some(Then { ppid: 1, uid: 0, auid: u32::MAX, ses: u32::MAX, comm: b"x".to_vec(), file: (50, 7), root: is.root, cwd: is.root, from: 4096, args: b"x".to_vec(), cut: false, name: b"x".to_vec(), dir: Vec::new() }) }, is)));
+            self.w.event(Event { at, tid: pid, what }, self.time);
+            let all = SENT.with_borrow_mut(|s| {
+                s.0.clear();
+                std::mem::take(&mut s.1)
+            });
+            all.iter().map(|l| l.split("program=").nth(1).unwrap().split(' ').next().unwrap().to_string()).collect()
         }
 
         fn container(&mut self, group: u64, c: &str, pid: i32, mnt: u32) {
@@ -2547,6 +2611,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_a_container_has_mounted_since() {
+        let list = |l: &[&str]| l.iter().map(|l| mount(l).unwrap()).collect::<Vec<_>>();
+        let (own, volume, mine) = (overlay(), "37 36 8:1 /v /data rw - ext4 /dev/a rw", ["60 36 0:60 / /o rw - overlay overlay rw", "61 36 0:61 / /f rw - fuse x rw"]);
+        let now = View::from(list(&[&own, volume, "38 36 8:2 /etc /etc rw - ext4 /dev/b rw", "39 36 0:33 / /nfs rw - nfs4 a:/x rw", mine[0], mine[1]]));
+        let host = list(&["1 0 8:2 / / rw - ext4 /dev/b rw", "2 1 0:33 / /mnt rw - nfs4 a:/x rw"]);
+        let new = |old: &[&str], host: &[Mount], root: u32| new_ones(&now, &View::from(list(old)), host, root).into_iter().map(|m| m.dev).collect::<Vec<_>>();
+        assert_eq!(new(&[&own, volume], &host, 0), [61, 60]);
+        // its root directory was not in the list of a quick first program, nor in that of the host
+        assert_eq!((new(&[volume], &host, 50), new(&[volume], &host, 0)), (vec![61, 60], vec![61, 50, 60]));
+        // another kind, with the number of one that is gone; and what nobody had
+        assert_eq!(new(&[&own, "37 36 8:1 /v /data rw - xfs /dev/a rw", mine[1]], &[], 50), [8 << 20 | 1, 8 << 20 | 2, 33, 60]);
+    }
+
     /// `mount -t tmpfs x /` in a container that may do it, and an overlay of its own there: its processes have the root directory that they had, and the kernel starts its files on the host as before.
     #[test]
     fn a_mount_on_the_root_directory() {
@@ -2575,6 +2653,38 @@ mod tests {
         }
     }
 
+    /// The first program of a container has another root directory by the time that somebody looks. What the container lies on the list of the mounts of the host says, if it is new enough: that was
+    /// mounted a moment ago. And it is asked again a second later.
+    #[test]
+    fn a_first_program_that_is_quick() {
+        let (me, second) = (std::process::id() as i32, Duration::from_secs(1));
+        let of = |pid: i32, read: Instant| {
+            let mut t = Try::new();
+            t.w.mounts = (read, Vec::new());
+            t.container(11, "a", pid, mnt_of(pid));
+            let k = t.w.table.of_space(mnt_of(pid)).unwrap();
+            let c = &t.w.table.containers[&k];
+            let part = c.view.as_ref().unwrap().part.clone();
+            (!t.w.mounts.1.is_empty(), c.mounted.is_some(), part)
+        };
+        // (one that goes on for so long that it is not over before the question)
+        let (old, new) = (Instant::now() - second + second / 10, Instant::now() + second * 60);
+        let there = image::below_root("/usr", |pid| [of(pid, old), of(pid, new)]);
+        // (that of this machine is no overlay, so nobody knows what is above "/usr")
+        let part = || Some("/usr".to_string());
+        assert!(there.as_ref().map_or(true, |t| *t == [(true, true, part()), (false, true, part())]), "{:?}", there);
+        let mut t = Try::new();
+        t.w.mounts = (old, Vec::new());
+        let k = { t.container(11, "a", me, mnt_of(me)); t.w.table.of_space(mnt_of(me)).unwrap() };
+        t.w.sees(k, View::of(me));
+        assert_eq!((t.w.table.containers[&k].mounted.is_some(), t.w.table.containers[&k].view.as_ref().unwrap().part.clone()), (false, None));
+        // a part of them, but with the overlay
+        let mut v = View::from(vec![mount(&overlay()).unwrap()]);
+        v.part = Some("/jail".into());
+        t.w.sees(k, Some(v));
+        assert!(t.w.table.containers[&k].mounted.is_none());
+    }
+
     /// The host runs a file of a container by a way that does not say how the container calls it.
     #[test]
     fn what_the_host_has_run() {
@@ -2587,15 +2697,7 @@ mod tests {
         let mut t = Try::one();
         let k = t.w.table.of_space(70).unwrap();
         t.w.table.sees(k, View::from(vec![mount(&format!("36 35 0:50 / / rw - overlay overlay rw,lowerdir={0}/l,upperdir={0}/u,workdir={0}/w", own)).unwrap()]));
-        let mut pid = P + 500;
-        let mut of = |t: &mut Try, path: &str, is: Is| {
-            pid += 1;
-            let what = What::Ran(Box::new((Began { at: t.at + 10, pid, path: path.into(), then: Some(Then { ppid: 1, uid: 0, auid: u32::MAX, ses: u32::MAX, comm: b"x".to_vec(), file: (50, 7), root: is.root, cwd: is.root, from: 4096, args: b"x".to_vec(), cut: false, name: b"x".to_vec(), dir: Vec::new() }) }, is)));
-            t.w.event(Event { at: t.at + 10, tid: pid, what }, t.time);
-            t.at += 10;
-            let all = SENT.with_borrow_mut(|s| std::mem::take(&mut s.1));
-            all.iter().map(|l| l.split("program=").nth(1).unwrap().split(' ').next().unwrap().to_string()).collect::<String>()
-        };
+        let of = Try::on_host;
         fn on_overlay(known: bool, own: u64) -> Is {
             Is { by_kernel: false, magic: OVERLAY, known, upper: own != 0, own, ..on_host() }
         }
@@ -2603,25 +2705,80 @@ mod tests {
         for (n, is, from) in [(6, on_overlay(true, 0), "image"), (7, on_overlay(true, 9), "written"), (8, on_overlay(false, 0), "unknown")] {
             assert_eq!([format!("/proc/self/fd/{}", n), format!("/mnt/{}/bin/tool", n)].map(|p| of(&mut t, &p, is)), [from; 2], "{}", n);
         }
+        // (the host has a file at this path, too: that one says nothing)
+        assert_eq!(of(&mut t, &std::env::current_exe().unwrap().to_string_lossy(), on_overlay(false, 0)), "unknown");
         // through a process of the container, but it lies on something else than its overlay: on a tmpfs, on a volume, or on another overlay
         let me = std::process::id() as i32;
         let c = t.w.table.containers.get_mut(&k).unwrap();
         (c.first, c.spaces.mnt, c.root) = (me, mnt_of(me), kernel_id("/proc/self/root").unwrap());
+        t.w.table.runs(me, k, mnt_of(me), false);
+        let dev = kernel_id("/proc/self/root").unwrap().0;
+        t.w.sees(k, Some(View::from(vec![mount(&format!("36 35 {1}:{2} / / rw - overlay overlay rw,lowerdir={0}/l,upperdir={0}/u,workdir={0}/w", own, dev >> 20, dev & 0xfffff)).unwrap()])));
         let by = |magic: u64, dev: u32| What::Ran(Box::new((Began { at: 0, pid: P + 400, path: format!("/proc/{}/root/run/x", me).into(), then: Some(Then { ppid: 1, uid: 0, auid: u32::MAX, ses: u32::MAX, comm: b"x".to_vec(), file: (dev, 7), root: (1, 2), cwd: (1, 2), from: 4096, args: b"x".to_vec(), cut: false, name: b"x".to_vec(), dir: Vec::new() }) }, Is { magic, known: true, by_kernel: false, ..on_host() })));
-        for (magic, dev, from) in [(TMPFS, 77, "memory"), (0xef53, 78, "volume"), (OVERLAY, 50, "image")] {
+        for (magic, dev, from) in [(TMPFS, 77, "memory"), (0xef53, 78, "volume"), (OVERLAY, dev, "image")] {
             t.w.told = Told::default();
             t.w.event(Event { at: t.at + 1, tid: P + 400, what: by(magic, dev) }, t.time);
             let all = SENT.with_borrow_mut(|s| std::mem::take(&mut s.1));
             assert!(all.len() == 1 && all[0].contains(&format!(" program={} ", from)), "{} {:?}", from, all);
         }
+        // Tetragon does not say what it lies on, and the list of the mounts, which can be older, has only the overlay: then the file is asked. What is gone is one of the overlay
+        let on = if image::seen_by(Eyes::of(me, me, mnt_of(me)), &format!("{}/l/bin/tool", own)).unwrap().1 == TMPFS { "memory" } else { "volume" };
+        assert_eq!(["l/bin/tool", "l/bin/none"].map(|f| of(&mut t, &format!("/proc/{}/root{}/{}", me, own, f), Is { by_kernel: false, known: false, ..on_host() })), [on, "written"]);
+        t.w.sees(k, Some(View::from(vec![mount(&format!("36 35 0:50 / / rw - overlay overlay rw,lowerdir={0}/l,upperdir={0}/u,workdir={0}/w", own)).unwrap()])));
         // by the directory of its layer: that is no overlay for the kernel
         let (tool, evil) = (format!("{}/l/bin/tool", own), format!("{}/u/bin/evil", own));
         let plain = Is { by_kernel: false, known: true, ..on_host() };
         assert_eq!([of(&mut t, &tool, plain), of(&mut t, &evil, plain)], ["image", "written"]);
+        t.w.told = Told::default();
+        assert_eq!(of(&mut t, &tool, Is { known: false, ..plain }), "image");
         // that of the container is gone, and the interpreter lies on another one that has its number now: what the kernel says of that is not meant for the script
         t.does(1, What::System { kind: "overlay".into(), from: "x".into(), error: Some(0), dev: Some(50) });
         let script = Is { called: crate::kernel::words(evil.as_bytes()), by_kernel: true, ..on_overlay(true, 0) };
         assert_eq!(of(&mut t, "/usr/bin/sh", script), "written");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The root directory of a container can be one of the host (LXC, systemd-nspawn, an engine without overlayfs): what is older than the container came with it.
+    #[test]
+    fn what_the_host_has_run_out_of_a_directory() {
+        let d = std::env::temp_dir().join(format!("amod-host-dir-{}", std::process::id()));
+        let own = d.to_str().unwrap();
+        std::fs::create_dir_all(d.join("r/bin")).unwrap();
+        std::fs::write(d.join("r/bin/old"), "").unwrap();
+        // (the time of a file can be a tick of the clock behind)
+        let clock = nanos(now_s());
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(d.join("r/bin/new"), "").unwrap();
+        let mut t = Try::one();
+        let k = t.w.table.of_space(70).unwrap();
+        t.w.table.containers.get_mut(&k).unwrap().started = Some((1, clock));
+        t.w.table.sees(k, View::from(vec![mount(&format!("36 35 8:7 {}/r / rw - ext4 /dev/sda7 rw", own)).unwrap()]));
+        t.w.mounts = (Instant::now(), vec![mount("1 0 8:7 / / rw - ext4 /dev/sda7 rw").unwrap()]);
+        let me = std::process::id() as i32;
+        let late = if image::seen_by(Eyes::of(me, me, mnt_of(me)), &format!("{}/r/bin/new", own)).unwrap().1 == TMPFS { "memory" } else { "written" };
+        // the kernel starts it, or a process of the host; and nobody says when the file was changed, or the kernel does
+        for by_kernel in [true, false] {
+            for (known, changed) in [(false, 0), (true, 0), (true, i64::MAX)] {
+                let is = Is { by_kernel, known, changed, ..on_host() };
+                t.w.told = Told::default();
+                assert_eq!(["old", "new", "none"].map(|f| t.on_host(&format!("{}/r/bin/{}", own, f), is)), ["image", late, "unknown"], "{:?}", (by_kernel, known, changed));
+            }
+            for known in [true, false] {
+                t.w.told = Told::default();
+                assert_eq!([("none", clock), ("other", clock + 1)].map(|(f, changed)| t.on_host(&format!("{}/r/bin/{}", own, f), Is { by_kernel, known, changed, ..on_host() })), ["image", "written"]);
+            }
+            // a script: what the kernel says is meant for its interpreter
+            t.w.told = Told::default();
+            let script = |f: &str, changed| Is { by_kernel, known: true, changed, called: crate::kernel::words(format!("{}/r/bin/{}", own, f).as_bytes()), ..on_host() };
+            assert_eq!([script("old", clock + 1), script("new", clock)].map(|is| t.on_host("/usr/bin/sh", is)), ["image", late]);
+        }
+        // on a file system that the container has mounted it is as old as somebody likes
+        t.does(P, What::System { kind: "fuse.x".into(), from: "x".into(), error: Some(0), dev: Some(50) });
+        t.w.told = Told::default();
+        assert_eq!(t.on_host(&format!("{}/r/bin/none", own), Is { known: true, changed: clock, ..on_host() }), "written");
+        // when the container was started is not known
+        (t.w.told, t.w.table.containers.get_mut(&k).unwrap().started) = (Told::default(), Some((1, 0)));
+        assert_eq!(t.on_host(&format!("{}/r/bin/new", own), on_host()), "unknown");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2656,6 +2813,87 @@ mod tests {
         t.runs(P + 20, P, "/usr/bin/tool", "tool", 3, Is { magic: 0xef53, known: true, changed: started + 1, ..is(11, HOST.mnt) });
         let c = t._checks.try_iter().last().unwrap();
         assert!(c.view.is_none() && c.p.exe == b"/usr/bin/tool");
+    }
+
+    /// A service with BindPaths= has a directory of the image at another place, and a container in this one an overlay of its own: that the image has another file at this path, or none, says nothing of
+    /// their scripts.
+    #[test]
+    fn a_directory_at_another_place() {
+        use auditd_modular::cmdline::Line;
+        let d = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("amod-place-{}", std::process::id()));
+        let own = d.to_str().unwrap().to_string();
+        // the layers can lie on two file systems: then stat(2) has the number of one of these for a file, and not that of the overlay
+        let other = std::path::Path::new("/dev/shm").join(d.file_name().unwrap());
+        for f in ["l/opt/app/run.sh", "l/opt/app2/run.sh", "l/opt/app3/run.sh", "in/l/x/inner.sh"] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        let two = std::fs::create_dir_all(other.join("x")).is_ok() && std::fs::metadata(&other).unwrap().dev() != std::fs::metadata(&d).unwrap().dev();
+        let now = nanos(now_s());
+        for lower in [Some(format!("{}/l", own)), Some(format!("{}:{}/l", other.display(), own)).filter(|_| two)].into_iter().flatten() {
+            let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let ask = |pid: i32, home: Id, started: i64, path: &str| {
+                let dev = home.0;
+                let v = View::from(vec![mount(&format!("36 35 {}:{} / / rw - overlay overlay rw,lowerdir={2},upperdir={3}/u,workdir={3}/w", dev >> 20, dev & 0xfffff, lower, own)).unwrap()]);
+                let p = Proc { exe: b"/usr/bin/dash".to_vec(), line: Some(Line::told(format!("/bin/sh\0{}\0", path).as_bytes(), false)), cwd: Some(b"/".to_vec()), ..auditd_modular::procs::nobody(7) };
+                // (no mount namespace has the number 1: that of the container is another one than that of this process)
+                let eyes = Eyes { mnt: 1, home, ..Eyes::told(pid, pid, [0, pid]) };
+                origin(Some(&v), started, eyes, &p, Some(&Ran::of(&Is { magic: OVERLAY, known: true, ..Is::default() }, now))).0
+            };
+            for x in ["u", "w", "m", "in/u", "in/w", "in/m"] {
+                _ = std::fs::remove_dir_all(d.join(x));
+                std::fs::create_dir_all(d.join(x)).unwrap();
+            }
+            let (at, low, dev) = (own.clone(), lower.clone(), seen.clone());
+            let there = image::apart(move || if image::overlays(&at, &low) {
+                let m = format!("{}/m", at);
+                for dir in ["opt/new", "opt/none", "tmp/evil"] {
+                    std::fs::create_dir_all(format!("{}/{}", m, dir)).unwrap();
+                }
+                std::fs::write(format!("{}/tmp/evil/run.sh", m), "evil").unwrap();
+                for (from, to) in [("app2", "app"), ("app2", "new"), ("../tmp/evil", "app3"), ("../tmp/evil", "none")] {
+                    image::puts("", &format!("{}/opt/{}", m, from), &format!("{}/opt/{}", m, to), libc::MS_BIND);
+                }
+                image::turns_to(&m);
+                dev.store(kernel_id("/").unwrap().0, std::sync::atomic::Ordering::Relaxed);
+            }, |pid| ["app", "new", "app3", "none"].map(|n| ask(pid, image::root_id(pid).unwrap(), now, &format!("/opt/{}/run.sh", n))));
+            // (not every file system can have a layer)
+            if there.is_none() || seen.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                eprintln!("not tested: needs root, and layers on this file system");
+                break;
+            }
+            assert_eq!(there, Some([From::Image, From::Image, From::Changed, From::Written]), "{}", lower);
+            // the first process of the container is gone, and its number belongs to nobody: the one that was asked for has its own root directory
+            let (at, low, dev) = (own.clone(), lower.clone(), seen.clone());
+            let there = image::apart(move || {
+                assert!(image::overlays(&at, &low));
+                dev.store(kernel_id(&format!("{}/m", at)).unwrap().0, std::sync::atomic::Ordering::Relaxed);
+                assert!(image::overlays(&format!("{}/in", at), &format!("{}/in/l", at)));
+                image::turns_to(&format!("{}/in/m", at));
+            }, |pid| [now + 60_000_000_000, now - 60_000_000_000].map(|started| ask(pid, (seen.load(std::sync::atomic::Ordering::Relaxed), 1), started, "/x/inner.sh")));
+            let late = if lower.contains(':') { From::Written } else { From::Volume };
+            assert_eq!(there, Some([From::Image, late]), "{}", lower);
+            // a file of the run before, which is older than this start of the container: it is on its own overlay, by the path where it was written
+            let (at, low) = (own.clone(), lower.clone());
+            let there = image::apart(move || {
+                assert!(image::overlays(&at, &low));
+                image::turns_to(&format!("{}/m", at));
+                std::fs::create_dir_all("/tmp/evil").unwrap();
+                std::fs::write("/tmp/evil/run.sh", "evil").unwrap();
+                image::puts("", "/tmp/evil", "/opt/app3", libc::MS_BIND);
+            }, |pid| {
+                let all = || ["/tmp/evil/run.sh", "/opt/app3/run.sh"].map(|f| ask(pid, image::root_id(pid).unwrap(), nanos(now_s()) + 60_000_000_000, f));
+                // ... also when a thread has no time any more for the mounts of its process
+                let late = std::thread::scope(|s| s.spawn(|| {
+                    image::no_time_for(mnt_of(pid));
+                    all()
+                }).join().unwrap());
+                [all(), late]
+            });
+            assert_eq!(there, Some([[From::Written, From::Changed]; 2]), "{}", lower);
+        }
+        _ = std::fs::remove_dir_all(&other);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A script, or a program that nobody but Tetragon has seen, under a mount that only its process has, or in a root directory of its own: the container has another file at this path, or none.
@@ -2733,12 +2971,11 @@ mod tests {
         let there = changed(format!("{}/etc", own), |at| image::puts("tmpfs", "x", &at, 0));
         assert!(there.as_ref().map_or(true, |t| *t == ([[From::Written, From::Image], [From::Memory, From::Image]], [new(), (From::Memory, "/etc/new.sh".into())])), "{:?}", there);
         // it has ended, and had a root directory of its own: who has made it still has that; or nobody has, and it is told that nobody knows it
-        let at = CString::new(format!("{}/jail", own)).unwrap();
-        let there = image::apart(move || assert_eq!(unsafe { libc::chroot(at.as_ptr()) }, 0), |pid| {
-            [pid, 0].map(|maker| ["/new.sh", "/bin/a.sh"].map(|f| by(Eyes::told(0, pid, [maker, me]), f.into(), "/")))
-        });
+        let (at, first) = (CString::new(format!("{}/jail", own)).unwrap(), image::Another::new());
+        let ended = |pid: i32| [pid, 0].map(|maker| ["/new.sh", "/bin/a.sh"].map(|f| by(Eyes::told(0, pid, [maker, first.0]), f.into(), "/")));
+        let there = image::apart(move || assert_eq!(unsafe { libc::chroot(at.as_ptr()) }, 0), ended);
         // (with the mounts of the container it is the same)
-        let same = image::below_root(&format!("{}/jail", own), |pid| [pid, 0].map(|maker| ["/new.sh", "/bin/a.sh"].map(|f| by(Eyes::told(0, pid, [maker, me]), f.into(), "/"))));
+        let same = image::below_root(&format!("{}/jail", own), ended);
         assert_eq!(same, there);
         let hidden = |f: &str| (From::Hidden, f.to_string());
         assert!(there.as_ref().map_or(true, |t| *t == [[(From::Written, "/jail/new.sh".to_string()), (From::Written, "/jail/bin/a.sh".to_string())], [hidden("/new.sh"), hidden("/bin/a.sh")]]), "{:?}", there);
@@ -2751,6 +2988,21 @@ mod tests {
             origin(Some(&v), now - 60_000_000_000, eyes, &p, Some(&of_image)).0
         };
         assert_eq!([(false, "/data/x.sh"), (true, "/data/x.sh"), (false, &of_the_image), (true, &of_the_image)].map(ended), [From::Written, From::Hidden, From::Image, From::Hidden]);
+
+        // It had mounts of its own, and nobody has those any more: it has ended, and then it counts what the container has by this name; or it has changed them itself, and then nobody can say that it was
+        // the file of the image. (No mount namespace has the number 1)
+        let was = |pid: i32, file: &str| by(Eyes { at: (1, image::root_id(me).unwrap()), ..Eyes::told(pid, me, [0, me]) }, format!("{}/{}", own, file), "/").0;
+        let files = ["jail/data/x.sh", "jail/data/none.sh", "etc/new.sh", "etc/none.sh", "etc/b.sh"];
+        assert_eq!(files.map(|f| was(0, f)), [volume, From::Volume, From::Written, From::Written, From::Image]);
+        assert_eq!(files.map(|f| was(me, f)), [volume, From::Volume, From::Written, From::Written, From::Hidden]);
+        // the first program of the container is a script of the image, which has gone on in another root directory
+        let there = image::below_root(&format!("{}/jail", own), |pid| [pid, 0].map(|p| by(Eyes::alone(p, me), format!("{}/etc/b.sh", own), "/").0));
+        assert!(there.as_ref().map_or(true, |t| *t == [From::Image; 2]), "{:?}", there);
+        // (which mounts the container has is not known; and a class can always come from somewhere else)
+        let eyes = Eyes { at: (1, image::root_id(me).unwrap()), ..Eyes::told(me, me, [0, me]) };
+        assert_eq!(by(Eyes { mnt: 0, ..eyes }, format!("{}/jail/data/x.sh", own), "/").0, From::Hidden);
+        let class = Proc { exe: b"/usr/bin/java".to_vec(), line: Some(Line::told(format!("java\0-cp\0{}/etc\0Main\0", own).as_bytes(), false)), cwd: Some(b"/".to_vec()), ..auditd_modular::procs::nobody(7) };
+        assert_eq!(origin(Some(&v), now - 60_000_000_000, eyes, &class, Some(&of_image)).0, From::Unknown);
 
         // This program stands for one that is mounted over that of the image. The kernel has not said what it is: while it runs its file is asked
         let exe = std::fs::read_link("/proc/self/exe").unwrap().to_str().unwrap().to_string();
@@ -2854,7 +3106,7 @@ mod tests {
         for (exe, args, file) in [
             (python, "python3 @/~/py", "py/__main__.py"), (python, "python3 @/~/py/", "py/__main__.py"), (python, "python3 py", "py/__main__.py"),
             (node, "node @/~/dist/main", "dist/main.js"), (node, "node dist/main", "dist/main.js"), (node, "node dist/data", "dist/data.json"), (node, "node one", "one/index.js"), (node, "node .", "~"),
-            (node, "node two", "two/lib/start.js"), (node, "node two/", "two/lib/start.js"), (node, "node @/~/three", "three/index.json"), (node, "node four", "four/index.js"),
+            (node, "node two", "two/lib/start.js"), (node, "node two/", "two/lib/start.js"), (node, "node @/~/three", "three/index.json"),
             (java, "java -cp @/~/classes:@/~/lib/* org.x.Main", "classes/org/x/Main.class"), (java, "java -cp classes:lib org.x.Main", "classes/org/x/Main.class"), (java, "java a.B", "a/B.class"), (java, "java -jar @/~/app.jar", "app.jar"),
         ] {
             for (at, from) in [("app", From::Image), ("evil", From::Written)] {
@@ -2863,10 +3115,27 @@ mod tests {
                 assert_eq!(of(exe, &args.replace('~', at), &format!("@/{}", at)), is, "{} {}", args, at);
             }
         }
-        // one that was put into a directory of the image; and nobody can say what package.json has named
+        // one that was put into a directory of the image
         put(false, "app/a/__main__.py", "x");
         assert_eq!(of(python, "python3 a", "@/app"), (From::Written, "/app/a/__main__.py".into()));
-        put(false, "app/two/package.json", "{");
+        // What package.json names is there no more: it has run, or an older Node.js has taken index.js
+        assert_eq!(of(node, "node four", "@/app"), (From::Hidden, "/app/four/gone".into()));
+        // ... by its whole name, and where ".." leads for Node.js: that is not where the link does. Of a list nothing is taken, and an empty text is none
+        std::os::unix::fs::symlink(d.join("evil/two/lib"), d.join("app/link")).unwrap();
+        let start = format!("{}/evil/two/lib/start.js", own);
+        for (text, file) in [(format!(r#"{{"main": "{}"}}"#, start), (From::Written, "/evil/two/lib/start.js")), (r#"{"main": "../link/../dist/main"}"#.into(), (From::Image, "/app/dist/main.js")),
+                             (r#"{"main": ["lib/start"], "x": {"main": 5}}"#.into(), (From::Image, "/app/two/index.js")), (r#"{"main": ""}"#.into(), (From::Image, "/app/two/index.js"))] {
+            put(false, "app/two/package.json", &text);
+            assert_eq!(of(node, "node two", "@/app"), (file.0, file.1.to_string()), "{}", text);
+        }
+        assert_eq!(of(node, "node link/../dist/main.js", "@/app"), (From::Image, "/app/dist/main.js".into()));
+        // nobody can say what it has named: it is no JSON, one version of Node.js reads it so and the next one does not, it is too long, or came through a pipe
+        for text in ["{", r#"{"main": "lib/start", "main": "gone"}"#, r#"{"ma\u0069n": "lib/start"}"#, &format!(r#"{{"main": "lib/start", "x": "{}"}}"#, "x".repeat(PACKAGE))] {
+            put(false, "app/two/package.json", text);
+            assert_eq!(of(node, "node two", "@/app"), (From::Hidden, "/app/two/package.json".into()), "{:.60}", text);
+        }
+        std::fs::remove_file(d.join("app/two/package.json")).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(CString::new(d.join("app/two/package.json").to_str().unwrap()).unwrap().as_ptr(), 0o600) }, 0);
         assert_eq!(of(node, "node two", "@/app"), (From::Hidden, "/app/two/package.json".into()));
         // a class that is not in the first place can be in another one
         assert_eq!((of(java, "java -cp @/app/lib:@/app/classes org.x.Main", "/").0, of(java, "java org.x.Gone", "@/app").0), (From::Unknown, From::Unknown));
