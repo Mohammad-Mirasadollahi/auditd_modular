@@ -509,7 +509,8 @@ fn quiet(link: &str, mounts: &str) -> Option<(Id, Option<u64>, i64)> {
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(link).ok()?;
     let mut x: libc::statx = unsafe { std::mem::zeroed() };
     if unsafe { libc::statx(f.as_raw_fd(), c"".as_ptr(), libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC, libc::STATX_BASIC_STATS, &mut x) } != 0 {
-        return None;
+        // a FUSE that somebody has mounted for himself says nothing to others: that is like one that does not answer
+        return Some(((0, 0), Some(0), i64::MAX));
     }
     let info = small(&format!("/proc/self/fdinfo/{}", f.as_raw_fd()))?;
     let id = status(std::str::from_utf8(&info).ok()?, "mnt_id").to_string();
