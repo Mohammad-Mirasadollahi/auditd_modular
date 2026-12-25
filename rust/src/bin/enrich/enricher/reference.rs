@@ -2,6 +2,7 @@
 
 use auditd_modular::now_s;
 use serde_json::{Map, Value};
+use crate::container;
 use crate::file_drop::{dropped_executable, file_object, FILE_DROP_DET};
 use crate::history::{file_event, FILE_DET};
 use crate::host_tamper::{clock_event, helper_event, proc_write, HELPER_DET};
@@ -15,7 +16,7 @@ use crate::sockcall::{sockcall_verdict, Verdict};
 use crate::tamper::tamper_event;
 use crate::tty::{terminal_event, tty_set, TAMPER_DET, TTY_DET};
 use crate::web_exec::{web_exec, WEB_EXEC_DET};
-use super::{Enricher, Lazy};
+use super::{put_event, Enricher, Lazy};
 
 impl Enricher {
     /// Reference path on a parsed event; changes it, returns true when it changed.
@@ -143,12 +144,12 @@ impl Enricher {
             if let (Some(x), Some(o)) = (terminal, evo.as_object_mut()) {
                 o.insert("Terminal".into(), Value::Object(x));
             }
-            let rest: Vec<(String, Value)> = std::mem::take(ev).into_iter().filter(|(k, _)| k != "ID").collect();
-            ev.insert("ID".into(), Value::from(eid.clone()));
-            ev.insert("EVENT".into(), evo);
-            for (k, v) in rest {
-                ev.insert(k, v);
+            // the process of a system call, or the one that a record without one is about: a login, a service; a crash or what was typed, which Laurel writes as lists
+            let of = ev.get("SYSCALL").or_else(|| ev.values().map(|r| r.get(0).unwrap_or(r)).find(|r| r.get("PID").is_some()));
+            if let (Some(c), Some(o)) = (of.and_then(|r| container::of(r.as_object()?)), evo.as_object_mut()) {
+                o.insert("Container".into(), Value::Object(self.containers.object(&c, !self.learning)));
             }
+            put_event(ev, evo);
         }
         if !ev.get("SYSCALL").map_or(false, |s| s.is_object()) {
             return true;

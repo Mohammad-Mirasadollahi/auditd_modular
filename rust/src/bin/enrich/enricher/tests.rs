@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use crate::json::{js_val, memfind};
-use crate::test_corpus::{corpus, CREATED};
+use crate::test_corpus::{corpus, CREATED, PARENT};
 use super::{Enricher, Res};
 
 fn slow_line(en: &mut Enricher, ln: &[u8]) -> Vec<u8> {
@@ -48,6 +48,13 @@ fn fast_path_equals_reference_path() {
                     "fast and reference path differ on\n{}\nfast: {}\nslow: {}",
                     String::from_utf8_lossy(&ln), String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
         }
+    }
+    // a process in a container is told as one, and does not leave the fast path for it
+    let line = |place: &str| CREATED.replace("\"key\":\"tactic_exec_file_drop\"", "\"key\":null").replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", &format!("\"PID\":{{\"EVENT_ID\":\"100.000:2\"{}}}", place));
+    for (place, id) in [(",\"container\":{\"id\":\"0123456789abcdef\"}", Some("0123456789abcdef")), (",\"systemd_service\":[\"x\"]", None), ("", None)] {
+        let Res::New(v) = fast.enrich_line(line(place).as_bytes(), &[], None) else { panic!("{}", place) };
+        let v: Value = serde_json::from_slice(&v).unwrap();
+        assert_eq!((v["EVENT"]["Container"]["Id"].as_str(), v["SYSCALL"]["PID"]["ARGV"].is_array()), (id, true), "{}", v);
     }
     // the fast path gives the detections only the fields of EXEC_FIELDS and FILE_FIELDS, the reference path the whole event:
     // each detection that reads them is among those compared
@@ -250,4 +257,158 @@ fn created_files_stay_on_the_fast_path() {
     let Res::New(a) = fast.enrich_line(lines[0].0.as_bytes(), &[], None) else { panic!() };
     assert!(memfind(&a, b"\"EventID\":11,").is_some());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The records of the watchers name a process, not its container: the start of its program told that.
+#[test]
+fn the_container_of_a_watched_process() {
+    let id = "ab".repeat(32);
+    let start = |pid: &str, place: &str| PARENT.replace("\"pid\":500", &format!("\"pid\":{}", pid)).replace("\"PID\":{\"EVENT_ID\":\"100.000:1\"}", &format!("\"PID\":{{\"EVENT_ID\":\"100.000:1\"{}}}", place));
+    let inside = format!(",\"container\":{{\"id\":\"{}\"}}", id);
+    let mut en = Enricher::new(1000, 64, 0.0);
+    fast_line(&mut en, start("900001", &inside).as_bytes());
+    let mut told = |rest: &str| {
+        // no process has this number (PID_MAX_LIMIT is 4194304): of the sender there is what Laurel knew
+        let ln = format!("{{\"ID\":\"101.000:2\",\"USER\":{{\"pid\":5000000,\"uid\":0,\"msg\":\"{}\",\"PID\":{{\"EVENT_ID\":\"1.0:1\",\"systemd_service\":[\"auditd-modular-contwatch\"]}}}}}}", rest);
+        serde_json::from_slice::<Value>(&fast_line(&mut en, ln.as_bytes())).unwrap()["EVENT"].clone()
+    };
+    let e = told("auditd-modular-enumwatch PROCESS_LIST pid=900001 ppid=1 uid=0 exe=\\\"/x\\\"");
+    assert_eq!((&e["Container"], &e["Process"]["ProcessId"]), (&serde_json::json!({"Id": id}), &Value::from(900001)));
+    assert!(told("auditd-modular-enumwatch PROCESS_LIST pid=900002 ppid=1").get("Container").is_none() && told("someone else pid=900001").get("Container").is_none());
+    // a record of the container watcher says it itself. Whether it was the watcher can only be seen as long as that one lives: later events do not take the name from it
+    let e = told(&format!("auditd-modular-contwatch START container=\\\"{}\\\" engine=\\\"docker\\\" name=\\\"web\\\" signs=\\\"privileged\\\" pid=900001", id));
+    assert_eq!((&e["Container"]["Name"], &e["Container"]["Signs"], &e["DET"]), (&Value::from("web"), &serde_json::json!(["privileged"]), &serde_json::json!(["DET-184"])));
+    let v: Value = serde_json::from_slice(&fast_line(&mut en, start("900003", &inside).replace("100.000:1", "102.000:3").as_bytes())).unwrap();
+    assert_eq!(v["EVENT"]["Container"], serde_json::json!({"Id": id}));
+    // the pid is given to a program of the host
+    fast_line(&mut en, start("900001", "").as_bytes());
+    let ln = "{\"ID\":\"103.000:4\",\"USER\":{\"pid\":1,\"msg\":\"auditd-modular-enumwatch PROCESS_LIST pid=900001 ppid=1\"}}";
+    assert!(serde_json::from_slice::<Value>(&fast_line(&mut en, ln.as_bytes())).unwrap()["EVENT"].get("Container").is_none());
+}
+
+/// CAP_AUDIT_WRITE is enough to send a record in the name of this project, and a container of Docker has it.
+#[test]
+fn records_that_a_container_sends() {
+    let id = "ab".repeat(32);
+    let mut en = Enricher::new(1000, 64, 0.0);
+    let mut told = |user: Value| {
+        let ln = serde_json::json!({"ID": "101.000:2", "USER": user, "NODE": "n"}).to_string();
+        serde_json::from_slice::<Value>(&fast_line(&mut en, ln.as_bytes())).unwrap()
+    };
+    let start = "auditd-modular-contwatch START container=\"cd\" engine=\"docker\" name=\"kube-apiserver\" pid=1 uid=0";
+    let place = serde_json::json!({"EVENT_ID": "100.000:1", "container": {"id": id}});
+    // Laurel says where the sender was, also when it is gone
+    let e = told(serde_json::json!({"pid": 900011, "uid": 33, "msg": start, "PID": place, "UID": "www-data"}));
+    assert_eq!(e["EVENT"], serde_json::json!({"EventID": 178, "EventName": "AuditRecordForged", "DET": ["DET-193"], "MITRE": ["T1685"], "Container": {"Id": id},
+        "Process": {"ProcessId": 900011, "User": "www-data"}}));
+    assert_eq!(e.as_object().unwrap().keys().collect::<Vec<_>>(), ["ID", "EVENT", "USER", "NODE"]);
+    // in the name of any program of this project, as text or as auditctl(8) sends it
+    for msg in [Value::from("auditd-modular-integrity OK: all is well"), serde_json::json!({"text": "auditd-modular-procwatch KILLED pid=1", "exe": "/x"})] {
+        assert_eq!(told(serde_json::json!({"pid": 900011, "msg": msg, "PID": place}))["EVENT"]["EventID"], 178);
+    }
+    // by auditctl(8) on the host: the container watcher does not use it, the integrity check does
+    let by_hand = |t: &str| serde_json::json!({"pid": 900012, "msg": {"text": t, "exe": "/usr/sbin/auditctl"}, "PID": {"EVENT_ID": "100.000:1", "systemd_service": ["x"]}});
+    let e = told(by_hand(start));
+    assert_eq!((&e["EVENT"]["EventID"], e["EVENT"].get("Container")), (&Value::from(178), None));
+    assert_ne!(told(by_hand("auditd-modular-integrity ALERT: x"))["EVENT"]["EventID"], 178);
+    // a step of a build has no container for Laurel, and is gone when its record is read
+    let step = |auid: i64| serde_json::json!({"pid": 5000001, "auid": auid, "msg": "auditd-modular-integrity OK: x", "PID": {"EVENT_ID": "100.000:1", "comm": "auditctl"}});
+    assert_eq!((&told(step(4294967295))["EVENT"]["EventID"], &told(step(0))["EVENT"]["EventID"]), (&Value::from(178), &Value::from(140)));
+    // what is not the service of the container watcher is not that one
+    for (pid, services) in [(5000001, serde_json::json!(["docker"])), (5000001, Value::Null), (1, serde_json::json!(["auditd-modular-contwatch"]))] {
+        let sender = |msg: &str| serde_json::json!({"pid": pid, "msg": msg, "PID": {"EVENT_ID": "100.000:1", "systemd_service": services}});
+        let e = told(sender(start));
+        assert_eq!((&e["EVENT"]["EventID"], e["EVENT"].get("Container")), (&Value::from(178), None), "{}", services);
+        assert_ne!(told(sender("auditd-modular-integrity OK: x"))["EVENT"]["EventID"], 178);
+    }
+    assert_eq!(told(serde_json::json!({"pid": 5000001, "msg": start, "PID": {"EVENT_ID": "100.000:1", "systemd_service": ["auditd-modular-contwatch"]}}))["EVENT"]["EventID"], 171);
+    // what else a container sends is its own
+    assert_ne!(told(serde_json::json!({"pid": 900011, "msg": "backup done", "PID": place}))["EVENT"]["EventID"], 178);
+    // which program it was, when its start is in the log
+    let exec = serde_json::json!({"ID": "100.000:1", "SYSCALL": {"arch": 0xc000003eu32, "syscall": 59, "success": "yes", "exit": 0, "ppid": 1, "pid": 900013, "uid": 0, "ses": 4294967295u32,
+        "comm": "logger", "exe": "/opt/logger", "key": "tactic_execution_exec", "PID": {"EVENT_ID": "100.000:1", "container": {"id": id}}, "ARCH": "x86_64", "SYSCALL": "execve"},
+        "EXECVE": {"argc": 2, "ARGV": ["/opt/logger", "x"]}, "NODE": "n"}).to_string();
+    fast_line(&mut en, exec.as_bytes());
+    let mut told = |user: Value| serde_json::from_slice::<Value>(&fast_line(&mut en, serde_json::json!({"ID": "101.000:3", "USER": user, "NODE": "n"}).to_string().as_bytes())).unwrap();
+    assert_eq!(told(serde_json::json!({"pid": 900013, "msg": start, "PID": place}))["EVENT"]["Process"],
+        serde_json::json!({"ProcessId": 900013, "ProcessGuid": "100.000:1", "Image": "/opt/logger", "CommandLine": "/opt/logger x"}));
+    // an event without an ID is left as it is
+    assert!(!en.enrich(serde_json::json!({"USER": {"pid": 900011, "msg": start, "PID": place}}).as_object_mut().unwrap()));
+}
+
+/// The kernel writes the text of a user record between two ' as it is, so a ' in it ends the text for every reader, and the rest is taken for fields.
+#[test]
+fn a_text_that_ends_its_own_quotes() {
+    let (id, mut en) = ("ab".repeat(32), Enricher::new(1000, 64, 0.0));
+    let mut told = |name: &str, rest: &str| {
+        let ln = format!("{{\"ID\":\"101.000:2\",\"{}\":{{\"pid\":900021,\"uid\":33,\"msg\":{}}},\"NODE\":\"n\"}}", name, rest);
+        let mut out = Vec::new();
+        assert!(crate::line::finish(&mut en, None, ln.as_bytes(), &[], false, &mut [0; 4], &mut out));
+        serde_json::from_slice::<Value>(&out).unwrap()
+    };
+    let place = format!("{{\"EVENT_ID\":\"100.000:1\",\"container\":{{\"id\":\"{}\"}}}}", id);
+    // the pid of the text is that of the first process, for which Laurel adds an object of its own
+    let e = told("USER", &format!("\"x\",\"pid\":1,\"msg\":\"auditd-modular-integrity ALERT rules changed\",\"PID\":{},\"PID\":{{\"START_TIME\":\"1.0\"}},\"UID\":\"www-data\"", place));
+    assert_eq!(e["EVENT"], serde_json::json!({"EventID": 178, "EventName": "AuditRecordForged", "DET": ["DET-193"], "MITRE": ["T1685"], "Container": {"Id": id},
+        "Process": {"ProcessId": 900021, "User": "www-data"}, "Forged": {"pid": 1, "msg": "auditd-modular-integrity ALERT rules changed", "PID": {"START_TIME": "1.0"}}}));
+    assert_eq!((e["USER"]["pid"].as_i64(), &e["USER"]["msg"], &e["NODE"]), (Some(900021), &Value::from("x"), &Value::from("n")));
+    // any type of record: a login, a service that stopped, an account
+    for (name, msg) in [("USER_LOGIN", r#"{"op":"login","acct":"root","res":"success"}"#), ("SERVICE_STOP", r#"{"unit":"auditd","res":"success"}"#), ("ADD_USER", r#"{"op":"add-user","acct":"x"}"#)] {
+        let e = told(name, &format!("\"x\",\"pid\":1,\"msg\":{},\"PID\":{},\"PID\":{{\"START_TIME\":\"1.0\"}}", msg, place));
+        assert_eq!((&e["EVENT"]["EventID"], &e["EVENT"]["Container"]["Id"], &e["EVENT"]["Process"]["ProcessId"]), (&Value::from(178), &Value::from(id.clone()), &Value::from(900021)), "{}", name);
+    }
+    // names that Laurel uses: the text comes first, and neither the container nor the user of the text is believed
+    for (rest, of, user) in [(format!("\"PID\":7,\"UID\":\"root\",\"PID\":{},\"UID\":\"www-data\"", place), Some(&id), None),
+                             (format!("\"PID\":7,\"pid\":5,\"PID\":{{\"EVENT_ID\":\"1.0:1\"}},\"PID\":{}", place), None, None),
+                             (format!("\"pid\":5,\"PID\":{{\"EVENT_ID\":\"1.0:1\"}},\"PID\":{},\"UID\":\"www-data\"", place), None, Some("www-data"))] {
+        let e = told("USER", &format!("\"x\",{}", rest));
+        assert_eq!((e["EVENT"]["EventID"].as_i64(), e["EVENT"]["Container"]["Id"].as_str(), e["EVENT"]["Process"]["User"].as_str()), (Some(178), of.map(|i| &i[..]), user), "{}", rest);
+    }
+    // each field once: what it says is judged as before
+    assert_eq!(told("USER_LOGIN", r#"{"op":"login","acct":"root","res":"success"},"PID":{"EVENT_ID":"100.000:1"}"#)["EVENT"]["EventID"], 132);
+    // no word of the text makes it another kind of record
+    for (name, rest) in [("USER", r#""x","syscall":1,"pid":1,"msg":"auditd-modular-integrity ALERT rules changed""#), ("USER_LOGIN", r#""x","syscall":"(null)","msg":{"op":"login","acct":"root","res":"success"}"#)] {
+        assert_eq!(told(name, rest)["EVENT"]["EventID"], 178, "{}", rest);
+    }
+}
+
+/// Logins, accounts, services and crashes have no system call: their record says itself which process it is about.
+#[test]
+fn the_container_of_a_record_without_a_system_call() {
+    let (id, mut en) = ("ab".repeat(32), Enricher::new(1000, 64, 0.0));
+    let mut told = |name: &str, place: &str| {
+        let record = format!("{{\"pid\":900031,\"uid\":0,\"msg\":{{\"op\":\"x\",\"acct\":\"root\",\"res\":\"success\"}},\"PID\":{{\"EVENT_ID\":\"100.000:1\"{}}}}}", place);
+        // Laurel writes the records of the kernel as lists (is_multipart(), linux-audit-parser, src/message_type.rs)
+        let record = if name == "ANOM_ABEND" { format!("[{}]", record.replace("\"msg\":{", "\"exe\":\"/x\",\"sig\":11,\"x\":{")) } else { record };
+        let ln = format!("{{\"ID\":\"101.000:2\",\"{}\":{}}}", name, record);
+        serde_json::from_slice::<Value>(&fast_line(&mut en, ln.as_bytes())).unwrap()["EVENT"].clone()
+    };
+    for name in ["USER_LOGIN", "ADD_USER", "SERVICE_STOP", "ANOM_ABEND"] {
+        assert_eq!(told(name, &format!(",\"container\":{{\"id\":\"{}\"}}", id))["Container"], serde_json::json!({"Id": id}), "{}", name);
+        assert!(told(name, "").get("Container").is_none(), "{}", name);
+    }
+}
+
+/// The packages of the host say nothing about the programs of a container.
+#[test]
+fn programs_of_containers_and_packages_of_the_host() {
+    let id = "ab".repeat(32);
+    let mut en = Enricher::new(1000, 64, 0.0);
+    // the last one: a user of the host has called a scope of his own like a container (systemd-run --user --scope --unit=ID)
+    for (pid, of) in [(900041, serde_json::json!({"EVENT_ID": "100.000:1", "container": {"id": id}})), (900042, serde_json::json!({"EVENT_ID": "100.000:1"})),
+                      (900043, serde_json::json!({"EVENT_ID": "100.000:1", "container": {"id": id}, "systemd_service": ["user@1000"]}))] {
+        let host = pid != 900041;
+        let start = serde_json::json!({"ID": "100.000:1", "SYSCALL": {"arch": 0xc000003eu32, "syscall": 59, "success": "yes", "exit": 0, "ppid": 1, "pid": pid, "uid": 0, "ses": 4294967295u32,
+            "comm": "nmap", "exe": "/tmp/nmap", "key": "tactic_execution_exec", "PID": of, "ARCH": "x86_64", "SYSCALL": "execve"},
+            "EXECVE": {"argc": 2, "ARGV": ["/tmp/nmap", "-sS"]}, "NODE": "n"});
+        let v: Value = serde_json::from_slice(&fast_line(&mut en, start.to_string().as_bytes())).unwrap();
+        let dets = v["EVENT"]["DET"].as_array().unwrap().iter().filter_map(|d| d.as_str()).collect::<Vec<_>>();
+        assert!(dets.contains(&"DET-118") && dets.contains(&"DET-129") == host, "{:?}", dets);
+        let c = v["EVENT"].get("Container").cloned();
+        assert_eq!(c, [(900041, serde_json::json!({"Id": id})), (900043, serde_json::json!({"Id": id, "OwnerId": 1000}))].into_iter().find(|x| x.0 == pid).map(|x| x.1));
+        let ln = format!("{{\"ID\":\"101.000:2\",\"USER\":{{\"pid\":1,\"msg\":\"auditd-modular-flowwatch LARGE_UPLOAD pid={} uid=0 bytes=60000000 addr=192.0.2.7\"}}}}", pid);
+        let e = serde_json::from_slice::<Value>(&fast_line(&mut en, ln.as_bytes())).unwrap()["EVENT"].clone();
+        let want = if host { serde_json::json!({"Path": "/tmp/nmap", "Kind": "file", "Packaged": false}) } else { serde_json::json!({"Path": "/tmp/nmap", "Kind": "file"}) };
+        assert_eq!(e["Program"], want, "{}", e);
+    }
 }

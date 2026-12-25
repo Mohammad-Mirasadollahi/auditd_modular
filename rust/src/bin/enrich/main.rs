@@ -13,6 +13,7 @@
 //!   EVENT {EventID, EventName, DET, MITRE}  Sysmon-style event type, right after ID on every event
 //!                                        (docs/event-ids.md is the specification; rust/tables.json follows it)
 //!   EVENT.Process, EVENT.Network         for EventIDs 3 and 125 only (docs/event-ids.md)
+//!   EVENT.Container                      of a process in a container: its ID, and its name, image and pod as the engine has them (container.rs)
 //!
 //! How an event ID is resolved:
 //!   1. Laurel sets PID/PPID/SPAWNED_BY.EVENT_ID to the event in which that process was last exec'd (lab-observed,
@@ -39,7 +40,7 @@
 //!         test mode, marked with EVENT.ConfigTest) after enrichment; SIGHUP reloads the file.
 //!
 //! Modules: cli (options), follower (input), wait (for new input), line (what becomes of a line), enricher (fast and reference path), tables (EventID classification),
-//!          argv_cache, procfs, file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), tty (EventID 134, DET-094..096), json (writing and checking JSON),
+//!          argv_cache, procfs, container (EVENT.Container), file_drop (EventID 29), tamper (25), inject (8), web_exec (DET-091), tty (EventID 134, DET-094..096), json (writing and checking JSON),
 //!          filter (config file at run time), modes (one-shot modes), output (rotated log, alerts), state (state files),
 //!          fastmap (hasher).
 //!
@@ -49,6 +50,7 @@
 
 mod argv_cache;
 mod cli;
+mod container;
 mod enricher;
 mod fastmap;
 mod file_drop;

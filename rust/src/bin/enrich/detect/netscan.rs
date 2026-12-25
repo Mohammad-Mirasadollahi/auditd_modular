@@ -1,5 +1,6 @@
-//! Scans (DET-119) and the services of a directory or of file shares (DET-120), from the outbound connections that module 50
-//! records for every program (EventID 3): what a tool of any name must do to scan is connect.
+//! Scans (DET-119), the services of a directory or of file shares (DET-120), and the interfaces through which containers are
+//! controlled (DET-216), from the outbound connections that module 50 records for every program (EventID 3): what a tool of any
+//! name must do to scan, or to ask, is connect.
 //!
 //! Counted per process, and per parent process and program name (a shell loop starts one `nc` or `ping` for each target):
 //! - PortScan: 15 different ports below 32768 of one address within 60 s. The ports above are those of data connections (FTP,
@@ -11,7 +12,10 @@
 //! https://attack.mitre.org/techniques/T1087/002/, T1135 https://attack.mitre.org/techniques/T1135/, connect(2)
 //! https://man7.org/linux/man-pages/man2/connect.2.html, private addresses RFC 1918 https://www.rfc-editor.org/rfc/rfc1918, RFC
 //! 6598 https://www.rfc-editor.org/rfc/rfc6598, cloud metadata T1552.005 https://attack.mitre.org/techniques/T1552/005/, RFC 4193 https://www.rfc-editor.org/rfc/rfc4193; ports:
-//! https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml.
+//! https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml, of Kubernetes
+//! https://kubernetes.io/docs/reference/networking/ports-and-protocols/; what a kubelet and etcd give to whom can reach them
+//! https://kubernetes.io/docs/concepts/security/api-server-bypass-risks/; T1609 https://attack.mitre.org/techniques/T1609/, T1610
+//! https://attack.mitre.org/techniques/T1610/, T1613 https://attack.mitre.org/techniques/T1613/, T1552.007 https://attack.mitre.org/techniques/T1552/007/.
 
 use std::net::IpAddr;
 use serde_json::{Map, Value};
@@ -21,12 +25,15 @@ use super::{burst, Finding};
 
 pub(crate) const SCAN_DET: &str = "DET-119";
 pub(crate) const DIRECTORY_DET: &str = "DET-120";
+const API_DET: &str = "DET-216";
 const WINDOW: f64 = 60.0;
 const PORTS: usize = 15;
 const HOSTS: usize = 15;
 const MAX_PORT: i64 = 32767;
 /// The same program, user and target are reported again after this long
 const QUIET: f64 = 3600.0;
+/// ... and to a kubelet, etcd or an engine, whichever server it was: those whose work it is do so all day long
+const DAY: f64 = 86400.0;
 /// 169.254.169.254, and 169.254.170.2 for the containers of AWS
 const METADATA: &[&str] = &["169.254.169.254", "169.254.170.2"];
 /// Programs whose work is to talk to these services, at their packaged paths
@@ -61,23 +68,40 @@ fn service(port: i64) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
+/// What a container engine or a cluster is controlled through past the API server, whose own log is read by auditd-modular-contwatch.
+fn interface(port: i64) -> Option<(&'static str, &'static [&'static str])> {
+    match port {
+        // 10255: the one that only answers questions, off by default
+        10250 => Some(("Kubelet", &["T1609", "T1613"])),
+        10255 => Some(("Kubelet", &["T1613"])),
+        2379 => Some(("Etcd", &["T1552.007", "T1613"])),
+        2375 | 2376 => Some(("Docker", &["T1610", "T1613"])),
+        _ => None,
+    }
+}
+
 pub(crate) struct NetScan {
     ports: Window,
     hosts: Window,
     told: Recent<String, ()>,
+    asked: Recent<String, ()>,
+}
+
+fn first(told: &mut Recent<String, ()>, k: String, t: f64) -> bool {
+    let new = told.get(&k, t).is_none();
+    if new {
+        told.put(k, t, ());
+    }
+    new
 }
 
 impl NetScan {
     pub(crate) fn new() -> NetScan {
-        NetScan { ports: Window::new(WINDOW, 4096, 64), hosts: Window::new(WINDOW, 4096, 64), told: Recent::new(4096, QUIET) }
+        NetScan { ports: Window::new(WINDOW, 4096, 64), hosts: Window::new(WINDOW, 4096, 64), told: Recent::new(4096, QUIET), asked: Recent::new(4096, DAY) }
     }
 
     fn first(&mut self, k: String, t: f64) -> bool {
-        if self.told.get(&k, t).is_some() {
-            return false;
-        }
-        self.told.put(k, t, ());
-        true
+        first(&mut self.told, k, t)
     }
 
     pub(crate) fn event(&mut self, ev: &Map<String, Value>, t: f64) -> Vec<Finding> {
@@ -138,12 +162,22 @@ impl NetScan {
         // the metadata service of a cloud machine (its link-local address is the same at AWS, Azure, Google)
         let metadata = METADATA.contains(&addr.as_str()) && port == 80;
         if let Some((name, mitre)) = if metadata { Some(("CloudMetadata", &["T1580", "T1552.005"][..])) } else { service(port) } {
-            let usual = DIRECTORY_CLIENTS.iter().any(|c| if c.ends_with('/') || c.ends_with('.') { exe.starts_with(c) } else { exe == *c });
+            // in a container the same path is another file, which whoever runs there has chosen
+            let usual = crate::container::of(sc).is_none() && DIRECTORY_CLIENTS.iter().any(|c| if c.ends_with('/') || c.ends_with('.') { exe.starts_with(c) } else { exe == *c });
             if !usual && self.first(format!("D{}:{}:{}:{}", exe, uid, addr, name), t) {
                 let mut m = Map::new();
                 m.insert("Service".into(), Value::from(name));
                 m.insert("Target".into(), Value::from(addr));
                 out.push(Finding::new(DIRECTORY_DET).mitre(mitre).with("Directory", m));
+            }
+        }
+        if let Some((name, mitre)) = interface(port) {
+            if first(&mut self.asked, format!("{}:{}:{}:{}", name, uid, crate::container::of(sc).map_or(String::new(), |c| c.id), exe), t) {
+                let mut m = Map::new();
+                m.insert("Service".into(), Value::from(name));
+                m.insert("Target".into(), Value::from(ip.to_string()));
+                m.insert("Port".into(), Value::from(port));
+                out.push(Finding::new(API_DET).mitre(mitre).with("ContainerApi", m));
             }
         }
         Some(out)
@@ -190,6 +224,31 @@ mod tests {
         assert!((0..60).all(|i| conn(&mut n, 1.0, 200 + i, 1, &format!("10.0.1.{}", i), 80).is_empty())); // services
         assert!((0..60).all(|_| conn(&mut n, 1.0, 8, 4, "10.0.0.1", 80).is_empty()));
         assert!(conn(&mut n, 1.0, 8, 4, "127.0.0.1", 389).is_empty() && conn(&mut n, 1.0, 8, 4, "bad", 389).is_empty());
+    }
+
+    #[test]
+    fn a_name_in_a_container_is_no_directory_client() {
+        let ev = |more: Value| {
+            let mut e = json!({"SYSCALL": {"pid": 5, "ppid": 4, "uid": 0, "exe": "/usr/sbin/sssd", "comm": "sssd"},
+                               "EVENT": {"EventID": 3, "Network": {"Direction": "outbound", "DestinationIp": "192.0.2.1", "DestinationPort": 389}}});
+            e["SYSCALL"]["PID"] = more;
+            NetScan::new().event(&picked(&e, CONNECT_FIELDS), 1.0).len()
+        };
+        assert_eq!((ev(json!({"EVENT_ID": "1.0:1"})), ev(json!({"EVENT_ID": "1.0:1", "container": {"id": "ab"}}))), (0, 1));
+    }
+
+    #[test]
+    fn interfaces_of_containers() {
+        let mut n = NetScan::new();
+        let mut ev = |id: &str, port: i64, t: f64| {
+            let e = json!({"SYSCALL": {"pid": 5, "ppid": 4, "uid": 0, "exe": "/x", "comm": "x", "PID": {"container": {"id": id}}},
+                           "EVENT": {"EventID": 3, "Network": {"Direction": "outbound", "DestinationIp": "10.0.0.7", "DestinationPort": port}}});
+            n.event(&picked(&e, CONNECT_FIELDS), t)
+        };
+        let f = ev("ab", 10250, 1.0);
+        assert_eq!((f[0].det, f[0].techniques.clone(), Value::Object(f[0].objects[0].1.clone())), ("DET-216", Some(vec!["T1609", "T1613"]), json!({"Service": "Kubelet", "Target": "10.0.0.7", "Port": 10250})));
+        // the same one once a day; another container, another service
+        assert_eq!([("ab", 10250, 9000.0), ("cd", 10250, 9000.0), ("ab", 2379, 9000.0), ("ab", 2376, 9000.0), ("ab", 443, 9000.0), ("ab", 10250, 90000.0)].map(|(id, p, t)| ev(id, p, t).len()), [0, 1, 1, 1, 0, 1]);
     }
 
     #[test]

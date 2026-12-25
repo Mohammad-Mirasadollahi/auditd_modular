@@ -7,7 +7,9 @@
 
 mod agent;
 mod auth;
+mod cluster;
 mod collect;
+mod container;
 mod discovery;
 mod dns;
 mod exec;
@@ -25,8 +27,10 @@ use auditd_modular::package::Packages;
 use auditd_modular::program::{ran, Ran};
 use auditd_modular::{laurel_encode, laurel_text};
 use crate::argv_cache::MARK;
+use crate::container::Of;
 use crate::json::{js_val, py_int};
 use crate::procfs::event_time;
+pub(crate) use container::TAG as CONTAINERS;
 
 pub(crate) const MINING_DET: &str = "DET-098";
 /// Ports of the stratum protocol that mining pools publish (roadmap; DET-098)
@@ -44,6 +48,10 @@ pub(crate) struct Finding {
 impl Finding {
     pub(crate) fn new(det: &'static str) -> Finding {
         Finding { det, objects: Vec::new(), techniques: None }
+    }
+    /// Only the objects: a fact, no detection.
+    fn fact() -> Finding {
+        Finding::new("")
     }
     pub(crate) fn mitre(mut self, m: &'static [&'static str]) -> Finding {
         self.techniques = Some(m.to_vec());
@@ -82,13 +90,15 @@ const HISTORY_SECONDS: f64 = 10.0;
 /// renamed (EventIDs 11, 29 and 100): the fast path decodes no others, so a detection that needs one more adds it here.
 pub(crate) const EXEC_FIELDS: &[&str] = &[
     "ID", "SYSCALL.success", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.auid", "SYSCALL.ses", "SYSCALL.exe", "SYSCALL.LABELS",
-    "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "EXECVE.argc", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
+    "SYSCALL.SPAWNED_BY.pid", "SYSCALL.SPAWNED_BY.exe", "SYSCALL.PID.container", "SYSCALL.PID.systemd_service", "EXECVE.argc", "EXECVE.ARGV", "EXECVE.ENV.SSH_AUTH_SOCK", "CWD.cwd",
     // what comes to an interpreter beside its script (environ.rs)
     "EXECVE.ENV", "PATH.name",
 ];
-pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "PATH.nametype", "PATH.name", "CWD.cwd"];
+pub(crate) const FILE_FIELDS: &[&str] = &["ID", "SYSCALL.success", "SYSCALL.key", "SYSCALL.exe", "SYSCALL.pid", "SYSCALL.ses", "SYSCALL.PID.container",
+                                              "SYSCALL.PID.systemd_service", "PATH.nametype", "PATH.name", "CWD.cwd"];
 /// The same for a connection (EventID 3): of one that a rule drops no others are decoded (connection.rs).
-pub(crate) const CONNECT_FIELDS: &[&str] = &["ID", "EVENT.Network", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.comm", "SYSCALL.exe", "SYSCALL.PID.ARGV"];
+pub(crate) const CONNECT_FIELDS: &[&str] = &["ID", "EVENT.Network", "SYSCALL.pid", "SYSCALL.ppid", "SYSCALL.uid", "SYSCALL.comm", "SYSCALL.exe", "SYSCALL.PID.ARGV", "SYSCALL.PID.container",
+                                                 "SYSCALL.PID.systemd_service"];
 
 /// The rule keys of the files that discovery reads and of decoys (modules 32, 33, 41)
 pub(crate) const DISCOVERY_KEYS: &str = "tactic_discovery_";
@@ -130,7 +140,7 @@ fn program_object(r: &Ran, packages: &mut Packages) -> Option<Map<String, Value>
     Some(o)
 }
 
-fn user_text(ev: &Map<String, Value>) -> Option<&str> {
+pub(crate) fn user_text(ev: &Map<String, Value>) -> Option<&str> {
     let m = ev.get("USER")?.get("msg")?;
     m.as_str().or_else(|| m.get("text").and_then(|t| t.as_str()))
 }
@@ -197,7 +207,7 @@ impl Detector {
             153 | 154 => self.recorded(user_text(ev)?, t)?,
             _ => return None,
         };
-        if self.packages.ran(&r)? {
+        if self.in_container(ev, t) || self.packages.ran(&r)? {
             return None;
         }
         Some(Finding::new(UNPACKAGED_DET).with("Program", program_object(&r, &mut self.packages)?))
@@ -228,7 +238,15 @@ impl Detector {
     }
 
     fn process(&self, m: &str, t: f64) -> Option<Map<String, Value>> {
-        let pid: i64 = record_field(m, "pid")?.parse().ok()?;
+        self.exec_of(record_field(m, "pid")?.parse().ok()?, t)
+    }
+
+    /// EVENT.Process of who sent a record, whatever the record says of itself: the process that the kernel names (the caller has it from there).
+    pub(crate) fn sender(&self, pid: i64, id: &str) -> Map<String, Value> {
+        self.exec_of(pid, event_time(id)).unwrap_or_else(|| Map::from_iter([("ProcessId".into(), Value::from(pid))]))
+    }
+
+    fn exec_of(&self, pid: i64, t: f64) -> Option<Map<String, Value>> {
         let r = self.execs.ran(pid, t)?;
         let mut o = Map::new();
         o.insert("ProcessId".into(), Value::from(pid));
@@ -245,10 +263,8 @@ impl Detector {
         if let Some(p) = self.process(m, t).or_else(|| flow::process(m)) {
             f = f.with("Process", p);
         }
-        if let Some(r) = self.recorded(m, t) {
-            if let Some(o) = program_object(&r, &mut self.packages) {
-                f = f.with("Program", o);
-            }
+        if let Some(o) = self.program(ev, m, t) {
+            f = f.with("Program", o);
         }
         Some(f)
     }
@@ -265,10 +281,45 @@ impl Detector {
         out
     }
 
+    /// DET-183 to DET-202: what happens in containers, and what their engines were asked for. No package of the host has the programs of containers: whether
+    /// one came with the image is in the record.
+    fn contained(&self, m: &str, t: f64) -> Vec<Finding> {
+        let mut out = container::findings(m);
+        if let (Some(f), Some(p)) = (out.first_mut(), self.process(m, t).or_else(|| flow::process(m))) {
+            f.objects.push(("Process", p));
+        }
+        out
+    }
+
+    /// The container of the process that a watcher's record names.
+    pub(crate) fn container(&self, ev: &Map<String, Value>, id: &str) -> Option<Of> {
+        let m = user_text(ev).filter(|m| m.starts_with("auditd-modular-"))?;
+        self.inside(record_field(m, "pid")?.parse().ok()?, id)
+    }
+
+    /// The container of a process at the time of an event: from its exec event, else as long as it lives. A step that makes an image has an ID that Laurel does
+    /// not take for one.
+    pub(crate) fn inside(&self, pid: i64, id: &str) -> Option<Of> {
+        self.inside_at(pid, event_time(id))
+    }
+
+    fn inside_at(&self, pid: i64, t: f64) -> Option<Of> {
+        self.execs.inside(pid, t).ok().flatten().cloned().or_else(|| crate::container::of_process(pid))
+    }
+
+    /// Did a process in a container do it? The packages of this host say nothing about the programs there. In his own part of the tree a user of the host can call
+    /// any group like a container, and would be without DET-129 and DET-181: nothing there counts as one, so his real containers are judged as the host is.
+    fn in_container(&self, ev: &Map<String, Value>, t: f64) -> bool {
+        match ev.get("SYSCALL").and_then(|s| s.as_object()) {
+            Some(s) => crate::container::of(s),
+            None => user_text(ev).and_then(|m| record_field(m, "pid")?.parse().ok()).and_then(|p| self.inside_at(p, t)),
+        }.map_or(false, |of| of.owner.is_none())
+    }
+
     /// DET-181: a program of no package that asks to be traced.
     fn traced(&mut self, ev: &Map<String, Value>, t: f64) -> Option<Finding> {
         let r = if stealth::traces_itself(ev) { self.runs(ev, t)? } else { return None };
-        if self.packages.ran(&r)? {
+        if self.in_container(ev, t) || self.packages.ran(&r)? {
             return None;
         }
         Some(Finding::new(stealth::TRACED_DET).with("Program", program_object(&r, &mut self.packages)?))
@@ -282,13 +333,20 @@ impl Detector {
             f = f.with("Process", p);
         }
         if eid == flow::UPLOAD_ID {
-            if let Some(r) = self.recorded(m, t) {
-                if let Some(o) = program_object(&r, &mut self.packages) {
-                    f = f.with("Program", o);
-                }
+            if let Some(o) = self.program(ev, m, t) {
+                f = f.with("Program", o);
             }
         }
         Some(f)
+    }
+
+    /// EVENT.Program of the process that a watcher's record names: of one in a container only what it runs.
+    fn program(&mut self, ev: &Map<String, Value>, m: &str, t: f64) -> Option<Map<String, Value>> {
+        let r = self.recorded(m, t)?;
+        if self.in_container(ev, t) {
+            return Some(Map::from_iter([("Path".into(), Value::from(laurel_encode(r.path.as_bytes()))), ("Kind".into(), Value::from(r.kind))]));
+        }
+        program_object(&r, &mut self.packages)
     }
 
     /// What the process named in a watcher's record runs: from its exec event, else from the record.
@@ -341,6 +399,10 @@ impl Detector {
     }
 
     fn look(&mut self, eid: i64, ev: &Map<String, Value>, id: &str, t: f64) -> Vec<Finding> {
+        if let Some(m) = user_text(ev).filter(|m| m.starts_with(container::TAG)) {
+            let asked = cluster::findings(m);
+            return if asked.is_empty() { self.contained(m, t) } else { asked };
+        }
         let sc = |k: &str| ev.get("SYSCALL").and_then(|s| s.get(k));
         let ses = sc("ses").and_then(py_int).and_then(session);
         match eid {
@@ -378,8 +440,8 @@ impl Detector {
                     self.execs.file_created(ev, id, t);
                 }
                 let exe = sc("exe").and_then(|e| e.as_str()).map(laurel_text).unwrap_or_default();
-                let packages = &mut self.packages;
-                if files::created(ev).map_or(false, |p| files::hidden(&p, &exe, |e| packages.has(e) == Some(true))) {
+                let (inside, packages) = (self.in_container(ev, t), &mut self.packages);
+                if files::created(ev).map_or(false, |p| files::hidden(&p, &exe, |e| !inside && packages.has(e) == Some(true))) {
                     out.push(Finding::new(files::HIDDEN_DET));
                 }
                 out
@@ -442,7 +504,7 @@ pub(crate) fn add(ev: &mut Map<String, Value>, found: Vec<Finding>, mitre_of: im
     };
     let (mut dets, mut mitre) = (list(evo, "DET"), list(evo, "MITRE"));
     for f in &found {
-        if !dets.iter().any(|d| d == f.det) {
+        if !f.det.is_empty() && !dets.iter().any(|d| d == f.det) {
             dets.push(f.det.to_string());
         }
         for m in f.techniques.as_ref().map_or_else(|| mitre_of(f.det), |m| m.iter().map(|x| x.to_string()).collect()) {
@@ -453,7 +515,9 @@ pub(crate) fn add(ev: &mut Map<String, Value>, found: Vec<Finding>, mitre_of: im
     }
     let all = mitre.clone();
     mitre.retain(|m| !all.iter().any(|x| x.strip_prefix(m.as_str()).map_or(false, |r| r.starts_with('.'))));
-    evo.insert("DET".into(), Value::from(dets));
+    if !dets.is_empty() {
+        evo.insert("DET".into(), Value::from(dets));
+    }
     if !mitre.is_empty() {
         evo.insert("MITRE".into(), Value::from(mitre));
     }

@@ -27,6 +27,7 @@ use auditd_modular::interpreter::{interpreter, is_interpreter, is_shell};
 use auditd_modular::java::is_jvm;
 use auditd_modular::program::{applet, base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN};
 use crate::argv_cache::MARK;
+use crate::container::Of;
 use crate::json::py_int;
 use super::agent::AgentOwner;
 use super::discovery::{self, installed_script};
@@ -313,6 +314,8 @@ pub(crate) struct Execs {
     agent: AgentOwner,
     /// pid -> what it runs, for events that name a process only (EventIDs 3, 106, 153)
     ran: Recent<i64, Ran>,
+    /// pid -> the container in which it was started
+    inside: Recent<i64, Of>,
 }
 
 /// Commands of one pipeline start within this many seconds
@@ -326,11 +329,16 @@ impl Execs {
     pub(crate) fn new() -> Execs {
         Execs { pipe_get: Recent::new(1024, PIPE_SECONDS), pipe_run: Recent::new(1024, 3600.0),
                 files: Recent::new(1024, 3600.0), net: Recent::new(4096, 3600.0), identity: Identity::new(), sudo: Recent::new(4096, 86400.0), seen: Window::new(DISCOVERY_WINDOW, 1024, 256),
-                agent: AgentOwner::new(), ran: Recent::new(8192, 86400.0) }
+                agent: AgentOwner::new(), ran: Recent::new(8192, 86400.0), inside: Recent::new(8192, 86400.0) }
     }
 
     pub(crate) fn ran(&self, pid: i64, t: f64) -> Option<&Ran> {
         self.ran.get(&pid, t).map(|(_, r)| r)
+    }
+
+    /// The container of a process, as Laurel had it when the program started. Err: the start of the program is not known.
+    pub(crate) fn inside(&self, pid: i64, t: f64) -> Result<Option<&Of>, ()> {
+        self.ran(pid, t).map(|_| self.inside.get(&pid, t).map(|(_, of)| of)).ok_or(())
     }
 
     /// A file created in a temporary directory (EventID 11 or 29, module 36): remembered when the process that made it has
@@ -384,6 +392,10 @@ impl Execs {
         let Some(mut x) = Exec::new(ev) else { return out };
         let line = x.argv.join(" ");
         self.net.take(&x.pid, t); // another program: its connections are its own
+        match ev.get("SYSCALL").and_then(|s| crate::container::of(s.as_object()?)) {
+            Some(of) => self.inside.put(x.pid, t, of),
+            None => drop(self.inside.take(&x.pid, t)),
+        }
         let cwd = ev.get("CWD").and_then(|c| c.get("cwd")).and_then(|c| c.as_str()).map(laurel_decode);
         self.ran.put(x.pid, t, x.ran(ev, cwd.as_deref(), id));
         // `busybox sh`: the labels are for sh

@@ -1,6 +1,7 @@
 //! JSON as Python's json.dumps writes it, Python value semantics, and a quick JSON validity check.
 
-use serde_json::Value;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value};
 
 /// A JSON string as Python's json.dumps(s, ensure_ascii=False) writes it.
 pub(crate) fn js_str(out: &mut Vec<u8>, s: &str) {
@@ -74,6 +75,46 @@ pub(crate) fn truthy(v: Option<&Value>) -> bool {
 
 pub(crate) fn not_none(v: Option<&Value>) -> bool {
     !matches!(v, None | Some(Value::Null))
+}
+
+/// An object in which names come twice: the first values, and the later ones apart.
+#[derive(Default)]
+struct Twice(Map<String, Value>, Map<String, Value>);
+
+impl<'de> serde_core::Deserialize<'de> for Twice {
+    fn deserialize<D: serde_core::Deserializer<'de>>(d: D) -> Result<Twice, D::Error> {
+        struct V;
+        impl<'de> serde_core::de::Visitor<'de> for V {
+            type Value = Twice;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde_core::de::MapAccess<'de>>(self, mut m: A) -> Result<Twice, A::Error> {
+                let mut o = Twice::default();
+                while let Some(k) = m.next_key::<String>()? {
+                    let v = m.next_value()?;
+                    if o.0.contains_key(&k) { &mut o.1 } else { &mut o.0 }.insert(k, v);
+                }
+                Ok(o)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// A user record in which a field comes twice. The kernel writes who sent the record, then msg='TEXT' with the text as it is (audit_receive_msg(),
+/// https://github.com/torvalds/linux/blob/master/kernel/audit.c), so whatever follows a ' in the text is read as fields of the record, and of two with the
+/// same name the later one counts for most readers of JSON. `ev` gets the ones that the kernel wrote. Returned are the name of the record and the later ones.
+/// Only its name tells a user record from others: every word in it can come from the text.
+pub(crate) fn broken_out(ln: &[u8], ev: &mut Map<String, Value>) -> Option<(String, Map<String, Value>)> {
+    let name = ev.iter().find(|(k, r)| *k != "SYSCALL" && r.get("msg").is_some())?.0.clone();
+    let all: std::collections::HashMap<String, &RawValue> = serde_json::from_slice(ln).ok()?;
+    let Twice(first, later) = serde_json::from_str(all.get(&name)?.get()).ok()?;
+    if later.is_empty() {
+        return None;
+    }
+    ev.insert(name.clone(), Value::Object(first));
+    Some((name, later))
 }
 
 /// Python's == for two JSON values (1 == 1.0).

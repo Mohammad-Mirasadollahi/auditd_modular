@@ -1,11 +1,13 @@
 //! Fast path: cached JSON fragments spliced into Laurel's line. Of program starts and of created and renamed files only the
 //! fields that are needed are decoded (pick.rs).
 
+use auditd_modular::container::owner_of;
 use auditd_modular::now_s;
 use auditd_modular::pick::{fields, pick, text_end};
 use memchr::{memchr, memchr2, memchr3, memmem::Finder};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
+use crate::container::Of;
 use crate::file_drop::{dropped_executable, file_object, DROP_KEY, FILE_DROP_DET};
 use crate::history::HISTORY_KEY;
 use crate::inject::INJECT_KEY;
@@ -94,7 +96,7 @@ struct Process<'h> {
     end: usize,
 }
 
-/// `b`: what follows `"EVENT_ID":"`, at `at` in the line.
+/// PPID or, with `more`, SPAWNED_BY. `b`: what follows `"EVENT_ID":"`, at `at` in the line.
 fn process(b: &[u8], at: usize, more: bool) -> Option<Process<'_>> {
     let id = plain(b).filter(|id| !id.is_empty())?;
     let rest = &b[id.len() + 1..];
@@ -109,6 +111,44 @@ fn process(b: &[u8], at: usize, more: bool) -> Option<Process<'_>> {
         }
     }
     Some(Process { id, more: &rest[..n], end: at + id.len() + 1 + n })
+}
+
+/// What Laurel writes of PID behind EVENT_ID: the container and the systemd services that the process is in, when it is in one
+/// (`container` and `systemd` in laurel/config.toml): the ID of the container, and the place behind both.
+fn place(b: &[u8]) -> (Option<&[u8]>, usize) {
+    const CONTAINER: &[u8] = b",\"container\":{\"id\":\"";
+    const SERVICES: &[u8] = b",\"systemd_service\":[";
+    let container = b.strip_prefix(CONTAINER).and_then(plain).filter(|id| !id.is_empty() && b[CONTAINER.len() + id.len()..].starts_with(b"\"}"));
+    let n = container.map_or(0, |id| CONTAINER.len() + id.len() + 2);
+    // a list of texts, one at least
+    let services = || {
+        let mut at = n + b[n..].strip_prefix(SERVICES).map(|_| SERVICES.len())?;
+        loop {
+            at = b.get(at).filter(|c| **c == b'"').and_then(|_| text_end(b, at))?;
+            match b.get(at)? {
+                b',' => at += 1,
+                b']' => return Some(at + 1),
+                _ => return None,
+            }
+        }
+    };
+    (container, services().unwrap_or(n))
+}
+
+/// The first of the services there: whether a user of the host has named the container (container::Of).
+fn first_service(b: &[u8]) -> Option<&str> {
+    const SERVICES: &[u8] = b",\"systemd_service\":[\"";
+    // the ID of a container has no quote in it, so what is found first is the field itself
+    let at = memfind(b, SERVICES)? + SERVICES.len();
+    std::str::from_utf8(plain(&b[at..])?).ok()
+}
+
+/// PID, `b` and `at` as for process().
+fn own(b: &[u8], at: usize) -> Option<Process<'_>> {
+    let id = plain(b).filter(|id| !id.is_empty())?;
+    let rest = &b[id.len() + 1..];
+    let n = place(rest).1;
+    (rest.get(n) == Some(&b'}')).then(|| Process { id, more: &rest[..n], end: at + id.len() + 1 + n })
 }
 
 const HIT: [&str; 3] = ["hit_PPID", "hit_SPAWNED_BY", "hit_PID"];
@@ -245,14 +285,15 @@ impl Enricher {
             ev = Some(fields(ln, &self.created)?);
         }
         let id = String::from_utf8_lossy(id).into_owned();
-        let object = |name: &Finder, more: bool, key: &[u8]| {
-            let p = find(name, ln, i, |b, at| process(b, at, more));
+        type Take = for<'h> fn(&'h [u8], usize) -> Option<Process<'h>>;
+        let object = |name: &Finder, take: Take, key: &[u8]| {
+            let p = find(name, ln, i, take);
             // such an object in another form: the reference path
             if p.is_none() && memfind(&ln[i..], key).is_some() { None } else { Some(p) }
         };
-        let pp = object(&search.ppid, false, b"\"PPID\":{")?;
-        let sb = object(&search.spawned, true, b"\"SPAWNED_BY\":{")?;
-        let pd = object(&search.pid, false, b"\"PID\":{")?;
+        let pp = object(&search.ppid, |b, at| process(b, at, false), b"\"PPID\":{")?;
+        let sb = object(&search.spawned, |b, at| process(b, at, true), b"\"SPAWNED_BY\":{")?;
+        let pd = object(&search.pid, own, b"\"PID\":{")?;
         // from here on the line stays on this path
         if is_exec {
             if let Some(argv) = ev.as_ref().and_then(Self::own_argv) {
@@ -263,6 +304,12 @@ impl Enricher {
             let mut o = self.t.event_object(29, &[FILE_DROP_DET.to_string()], &[]);
             o["File"] = Value::Object(file_object(f));
             (eid, ev_frag) = (29, std::rc::Rc::new(event_fragment(&o)));
+        }
+        if let Some((c, p)) = pd.as_ref().and_then(|p| Some((place(p.more).0?, p))) {
+            // EVENT.Container, the last field of EVENT
+            let of = Of { id: String::from_utf8_lossy(c).into_owned(), owner: first_service(p.more).and_then(owner_of) };
+            let text = self.containers.text(&of, !self.learning);
+            ev_frag = std::rc::Rc::new([&ev_frag[..ev_frag.len() - 1], &text[..], b"}"].concat());
         }
         let sb_obj = || -> Map<String, Value> {
             // decoded only when the cache misses; a bad shape gives {} (no /proc guard -> no /proc read)
@@ -342,7 +389,7 @@ mod tests {
         let key = r(r#""key":(null|"(?:[^"\\]|\\.)*"),"ARGV":\[([^\]]*)\],"ARCH":"[^"\\]*","SYSCALL":"([^"\\]*)""#);
         let spawned = r(r#""SPAWNED_BY":\{"EVENT_ID":"([^"\\]+)"((?:[^{}"]|"(?:[^"\\]|\\.)*")*)\}"#);
         let ppid = r(r#""PPID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
-        let pid = r(r#""PID":\{"EVENT_ID":"([^"\\]+)"()\}"#);
+        let pid = r(r#""PID":\{"EVENT_ID":"([^"\\]+)"((?:,"container":\{"id":"[^"\\]+"\})?(?:,"systemd_service":\["(?:[^"\\]|\\.)*"(?:,"(?:[^"\\]|\\.)*")*\])?)\}"#);
         let (ppidnum, pidnum) = (r(r#""ppid":(\d+)"#), r(r#""pid":(\d+)"#));
         let comm = r(r#""comm":("(?:[^"\\]|\\.)*")"#);
         let s = Search::new();
@@ -359,7 +406,7 @@ mod tests {
                     find(&s.key, ln, from, |b, _| call(b)) == c(&key).map(|c| (c.get(1).unwrap().as_bytes(), c.get(2).unwrap().as_bytes(), c.get(3).unwrap().as_bytes())),
                     find(&s.spawned, ln, from, |b, at| process(b, at, true)) == object(&spawned),
                     find(&s.ppid, ln, from, |b, at| process(b, at, false)) == object(&ppid),
-                    find(&s.pid, ln, from, |b, at| process(b, at, false)) == object(&pid),
+                    find(&s.pid, ln, from, own) == object(&pid),
                     named("\"ppid\":", digits) == group(&ppidnum),
                     named("\"pid\":", digits) == group(&pidnum),
                     named("\"comm\":", quoted) == group(&comm),
@@ -372,11 +419,18 @@ mod tests {
         };
         let short = r#"{"ID":"1.0:1","SYSCALL":{"ppid":5,"pid":6,"comm":"a\"b","key":"k\\","ARGV":["0x1","a"],"ARCH":"x","SYSCALL":"dup","PID":{"EVENT_ID":"1.0:1"},"PPID":{"EVENT_ID":"1.0:0"},"SPAWNED_BY":{"EVENT_ID":"1.0:0","pid":5}}}"#;
         let null = short.replace(r#""k\\""#, "null");
+        let places = [r#","container":{"id":"ab"}"#, r#","systemd_service":["a","b\\\"]"]"#, r#","container":{"id":"ab"},"systemd_service":["c"]"#].map(|x| short.replace(r#""PID":{"EVENT_ID":"1.0:1""#, &format!(r#""PID":{{"EVENT_ID":"1.0:1"{}"#, x)));
+        // the container of each, and none of a line without one
+        let ids: Vec<_> = places.iter().map(|l| own(&l.as_bytes()[l.find(r#""PID":{"EVENT_ID":""#).unwrap() + 19..], 0).map(|p| place(p.more).0 == Some(b"ab"))).collect();
+        assert_eq!(ids, [Some(true), Some(false), Some(true)]);
+        let first = |s: &str| first_service(s.as_bytes()).map(String::from);
+        assert_eq!((first(r#","container":{"id":"ab"},"systemd_service":["user@1000","x"]"#), first(r#","container":{"id":"ab"}"#), first("")), (Some("user@1000".into()), None, None));
+        let places = places.map(Vec::from);
         let mut lines = corpus();
         lines.retain(|l| l.len() < 5000);
         lines.iter().for_each(|l| same(l));
         // a line has no line end inside
-        for l in mutations(&lines, 4000).chain(mutations(&[short.into(), null.into()], 40000)).filter(|l| !l.contains(&b'\n')) {
+        for l in mutations(&lines, 4000).chain(mutations(&[short.into(), null.into()], 40000)).chain(mutations(&places, 60000)).filter(|l| !l.contains(&b'\n')) {
             same(&l);
         }
         assert!(found.iter().all(|n| *n > 1000), "{:?}", found);

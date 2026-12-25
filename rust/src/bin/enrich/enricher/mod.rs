@@ -12,10 +12,11 @@ use serde_json::{Map, Value};
 use auditd_modular::config::Config;
 use auditd_modular::pick::Pick;
 use crate::argv_cache::{ArgvCache, MARK};
+use crate::container::{self, Containers};
 use crate::detect::{self, Detector};
 use crate::fastmap::FastMap;
 use crate::file_drop::{DropReader, TARGET_FIELDS};
-use crate::json::memfind;
+use crate::json::{memfind, py_int};
 use crate::procfs::{CommCheck, read_proc};
 use crate::tables::{load_tables, Tables};
 use fast::{Fast, Search};
@@ -37,6 +38,8 @@ pub(crate) struct Enricher {
     proc_max_age: f64,
     pub(crate) stats: BTreeMap<String, u64>,
     drop: DropReader,
+    /// EVENT.Container of each container
+    containers: Containers,
     /// What the fast path reads of a program start, and of a created or renamed file
     start: Pick,
     created: Pick,
@@ -62,6 +65,20 @@ fn delete_of(v: &[u8]) -> Option<(&str, i64, Option<i64>)> {
     };
     // "ses" comes after "tty", which the kernel writes, and before "comm"
     Some((id, num(b"\"pid\":")?, num(b"\"ses\":").and_then(detect::session)))
+}
+
+/// How the records of this project begin
+const PROJECT: &str = "auditd-modular";
+/// AuditRecordForged
+const FORGED_ID: i64 = 178;
+const FORGED_DET: &str = "DET-193";
+
+/// EVENT stands behind ID, before all records.
+fn put_event(ev: &mut Map<String, Value>, event: Value) {
+    let all = std::mem::take(ev);
+    ev.insert("ID".into(), all["ID"].clone());
+    ev.insert("EVENT".into(), event);
+    ev.extend(all.into_iter().filter(|(k, _)| k != "ID"));
 }
 
 /// The start of the keys of detect::DISCOVERY_KEYS, as Laurel writes them.
@@ -93,6 +110,7 @@ impl Enricher {
             proc_max_age,
             stats: BTreeMap::new(),
             drop: DropReader::new(),
+            containers: Containers::default(),
             start: Pick::new(&[detect::EXEC_FIELDS, &["PROCTITLE.ARGV"]].concat()),
             created: Pick::new(&[TARGET_FIELDS, detect::FILE_FIELDS, &["SYSCALL.SYSCALL", "SYSCALL.ARGV"]].concat()),
             connection: connection::wanted(),
@@ -145,6 +163,9 @@ impl Enricher {
     /// Reference path on a parsed event (reference.rs), then the detections over several events; changes the event,
     /// returns true when it changed.
     pub(crate) fn enrich(&mut self, ev: &mut Map<String, Value>) -> bool {
+        if self.forged(ev) {
+            return true;
+        }
         let had_event = ev.contains_key("EVENT");
         let changed = self.reference(ev);
         if !changed || had_event || self.learning || self.drop_line {
@@ -153,10 +174,85 @@ impl Enricher {
         let Some(eid) = ev.get("EVENT").and_then(|e| e.get("EventID")).and_then(|n| n.as_i64()) else { return changed };
         let id = ev.get("ID").and_then(|i| i.as_str()).unwrap_or("").to_string();
         let found = self.det.event(eid, ev, &id);
+        let told: Vec<_> = found.iter().flat_map(|f| &f.objects).filter(|o| o.0 == "Container").collect();
+        if !told.is_empty() && container::from_the_watcher(ev) {
+            told.iter().for_each(|o| self.containers.learn(&o.1));
+        }
         if !found.is_empty() {
             detect::add(ev, found, |d| self.t.det_mitre.get(d).cloned().unwrap_or_default());
         }
+        // a watcher's record has no SYSCALL.PID: where is the process that it names?
+        let of = if ev.contains_key("USER") { self.det.container(ev, &id) } else { None };
+        if let (Some(c), Some(evo)) = (of, ev.get_mut("EVENT").and_then(|e| e.as_object_mut())) {
+            if !evo.contains_key("Container") {
+                evo.insert("Container".into(), Value::Object(self.containers.object(&c, true)));
+            }
+        }
         changed
+    }
+
+    /// A user record whose text has a ' in it and goes on with fields of its own: another sender, another text (json::broken_out). No program of a package
+    /// writes one. `name`: its type; `later`: those fields.
+    pub(crate) fn broken(&mut self, ev: &mut Map<String, Value>, name: &str, later: Map<String, Value>) -> bool {
+        if self.learning || ev.contains_key("EVENT") {
+            return false;
+        }
+        let Some(id) = ev.get("ID").and_then(|i| i.as_str()).map(String::from) else { return false };
+        let Some(mut user) = ev.get(name).and_then(|u| u.as_object()).cloned() else { return false };
+        // What Laurel adds comes after the text: PID and UID for the pid and the uid of the kernel, then for those of the text. A field of the text can have
+        // the name of one of these too, and then stands before it
+        let of = user.get("pid").and_then(py_int).and_then(|p| self.det.inside(p, &id)).or_else(|| {
+            container::of(&user).or_else(|| container::of(&later).filter(|_| !user["PID"].is_object() && !later.contains_key("pid")))
+        });
+        if later.contains_key("UID") {
+            match user.get("uid").and_then(py_int) {
+                Some(0) => user.insert("UID".into(), "root".into()),
+                _ => user.remove("UID"),
+            };
+        }
+        let mut evo = self.not_genuine(&user, &id, of);
+        if let Some(o) = evo.as_object_mut() {
+            o.insert("Forged".into(), Value::Object(later));
+        }
+        put_event(ev, evo);
+        true
+    }
+
+    /// A record in the name of this project that a process in a container or a step of a build has sent: none of its programs runs there. Or one in the name of
+    /// the container watcher that somebody else has sent, or that came by way of auditctl(8), which the watcher does not use. It is told as what it is, and
+    /// nothing in it is believed (DET-193).
+    fn forged(&mut self, ev: &mut Map<String, Value>) -> bool {
+        let Some(user) = ev.get("USER").and_then(|u| u.as_object()).filter(|_| !self.learning && !ev.contains_key("EVENT")) else { return false };
+        let Some(text) = detect::user_text(ev).filter(|t| t.starts_with(PROJECT)) else { return false };
+        let Some(id) = ev.get("ID").and_then(|i| i.as_str()) else { return false };
+        let pid = user.get("pid").and_then(py_int);
+        // Laurel knows it also when the process is gone
+        let of = container::of(user).or_else(|| self.det.inside(pid?, id));
+        let genuine = || if text.starts_with(detect::CONTAINERS) { user["msg"].is_string() && container::may_be_the_watcher(user) } else { container::may_be_of_the_host(user) };
+        if of.is_none() && genuine() {
+            return false;
+        }
+        let (user, id) = (user.clone(), id.to_string());
+        let evo = self.not_genuine(&user, &id, of);
+        put_event(ev, evo);
+        true
+    }
+
+    /// EVENT of a forged record, with the process that sent it, whatever its text says. `of`: the container of that one.
+    fn not_genuine(&mut self, user: &Map<String, Value>, id: &str, of: Option<container::Of>) -> Value {
+        let mut evo = self.t.event_object(FORGED_ID, &[FORGED_DET.into()], &self.t.det_mitre.get(FORGED_DET).cloned().unwrap_or_default());
+        if let Some(o) = evo.as_object_mut() {
+            if let Some(c) = of {
+                o.insert("Container".into(), Value::Object(self.containers.object(&c, true)));
+            }
+            if let Some(mut p) = user.get("pid").and_then(py_int).map(|p| self.det.sender(p, id)) {
+                if let Some(name) = user.get("UID").cloned() {
+                    p.insert("User".into(), name);
+                }
+                o.insert("Process".into(), Value::Object(p));
+            }
+        }
+        evo
     }
 
     fn stat(&mut self, k: &str) {

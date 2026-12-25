@@ -6,7 +6,7 @@ use auditd_modular::pick::fields;
 use serde_json::Value;
 use crate::enricher::{Enricher, Res};
 use crate::filter::line_eventid;
-use crate::json::js_val;
+use crate::json::{broken_out, js_val};
 
 /// Puts the finished line into `out`; false: the line is dropped. `next`: the lines that were read together with this one;
 /// `slow`: the reference path for every line; `counts`: lines of the fast path parsed for the config file, lines dropped,
@@ -42,7 +42,10 @@ pub(crate) fn finish(en: &mut Enricher, config: Option<&mut Config>, ln: &[u8], 
             *en.stats.entry("slow".into()).or_insert(0) += 1;
             match serde_json::from_slice::<Value>(ln) {
                 Ok(Value::Object(mut ev)) => {
-                    let changed = en.enrich(&mut ev);
+                    let changed = match broken_out(ln, &mut ev) {
+                        Some((name, later)) => en.broken(&mut ev, &name, later),
+                        None => en.enrich(&mut ev),
+                    };
                     // a line the enricher drops itself (sockcall.rs) is not one the config file decides on (nor counts)
                     if std::mem::take(&mut en.drop_line) {
                         return false;

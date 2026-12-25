@@ -115,12 +115,12 @@ pub(super) fn traces_itself(ev: &Map<String, Value>) -> bool {
     sc.get("SYSCALL").and_then(|s| s.as_str()) == Some("ptrace") && sc.get("ARGV").and_then(|a| a.get(0)).and_then(|a| a.as_str()) == Some("0x0")
 }
 
-/// DET-182: the kernel's record of a crash (ANOM_ABEND) of a program that looks for attacks.
+/// DET-182: the kernel's record of a crash (ANOM_ABEND) of a program that looks for attacks on this host. One of the same name in a container is none of them.
 pub(super) fn crashed(ev: &Map<String, Value>) -> Option<Finding> {
     let r = ev.get("ANOM_ABEND")?;
     let r = r.as_array().map_or(Some(r), |a| a.first())?;
     let exe = r.get("exe")?.as_str()?;
-    if !listed(&String::from_utf8_lossy(&laurel_decode(exe)), &[SECURITY], &[]) {
+    if r.as_object().and_then(crate::container::of).is_some() || !listed(&String::from_utf8_lossy(&laurel_decode(exe)), &[SECURITY], &[]) {
         return None;
     }
     let mut o = Map::new();
@@ -154,6 +154,8 @@ mod tests {
     fn events() {
         let c = |e: &str| crashed(json!({"ANOM_ABEND": [{"exe": e, "sig": 11}]}).as_object().unwrap()).is_some();
         assert!(c("/usr/sbin/auditd") && c("/usr/local/sbin/auditd-modular-enrich") && !c("/tmp/auditd") && !c("/usr/bin/vim"));
+        // in a container it is another program
+        assert!(crashed(json!({"ANOM_ABEND": [{"exe": "/usr/sbin/auditd", "PID": {"container": {"id": "ab"}}}]}).as_object().unwrap()).is_none());
         let t = |a: &str| traces_itself(json!({"SYSCALL": {"SYSCALL": "ptrace", "ARGV": [a, "0x0"]}}).as_object().unwrap());
         assert!(t("0x0") && !t("0x10"));
     }

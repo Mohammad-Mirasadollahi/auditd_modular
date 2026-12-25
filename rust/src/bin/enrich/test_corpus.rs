@@ -152,6 +152,15 @@ pub(crate) fn corpus() -> Vec<Vec<u8>> {
         CREATED.replace("\"PID\":", "\"ARGV\":[\"0x0\",\"0x0\",\"0x0\"],\"PID\":"),
         CREATED.replace("\"CWD\":{", "\"CWD\": {"),
         CREATED.replace("tactic_exec_file_drop", "tactic_discovery_policy"),
+        // in a container, in a service, in both, in a container with an odd name (LXC); a program that starts there, a created file
+        open.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"0123456789abcdef\"}}"),
+        open.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"systemd_service\":[\"user@1000\",\"a\\\\x2d]}b\"]}"),
+        open.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"0123456789abcdef\"},\"systemd_service\":[\"x\"]}"),
+        open.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"a%2f/..\"}}"),
+        open.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"\"},\"systemd_service\":[]}"),
+        child.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"0123456789abcdef\"}}"),
+        CREATED.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"0123456789abcdef\"}}"),
+        CONNECT.replace("\"PID\":{\"EVENT_ID\":\"100.000:2\"}", "\"PID\":{\"EVENT_ID\":\"100.000:2\",\"container\":{\"id\":\"0123456789abcdef\"}}"),
         // DET-091: a web user, a labelled process, a labelled server's own start, and a web user's open (not EventID 1)
         child.replace("\"UID\":\"root\"", "\"UID\":\"www-data\""),
         child.replace("\"AUID\":\"u\"", "\"AUID\":\"www-data\""),
