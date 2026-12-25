@@ -22,6 +22,7 @@ if [ "$APPLY" -eq 1 ]; then
   auditctl -s
   if [ "$LOADFAIL" -eq 1 ]; then
     echo "ERROR: the rules did not load as written (above): no integrity baseline written; fix and run deploy again" >&2
+    echo "       (after an engine or Kubernetes was removed, for the files that are gone: sh scripts/deploy.sh --rules none --host-rules --apply)" >&2
     echo "Backup: $BACKUP"
     exit 1
   fi

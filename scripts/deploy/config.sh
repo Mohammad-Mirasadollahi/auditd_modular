@@ -27,6 +27,10 @@ config_step() {
     elif [ "$CFGMODE" -eq 1 ]; then
       cfg_new=$(sed -n 's/^name = "\(builtin-[^"]*\)"$/\1/p' "$REPO/auditd/config.example.toml" | while read -r n; do grep -q "\"$n\"" "$CFGF" || echo "$n"; done | tr '\n' ' ')
       [ -z "$cfg_new" ] || echo "NOTE: rules of $REPO/auditd/config.example.toml that $CFGF does not have (copy those that you want): $cfg_new"
+      if [ "$DO_CONT" = 1 ] && ! grep -q 'auditd-modular-contwatch' "$CFGF"; then
+        echo "NOTE: the container watcher asks Docker and Podman what they do. Add /usr/local/sbin/auditd-modular-contwatch to the programs of the rule"
+        echo "      builtin-runtime-socket in $CFGF: without it, each start of the watcher is told as DET-102"
+      fi
     fi
   else
     echo "install: $CFGF (shipped filters as builtin-* rules; examples as comments)"

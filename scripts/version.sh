@@ -58,10 +58,13 @@ elif r=$(val repo) && [ -n "$r" ] && v=$(copy_of "$r"); then
   [ "$v" = "$d" ] && n="" || n=" (differs from what is deployed: run deploy.sh to install it)"
   row "copy it came from" "$v, $r$n"
 fi
-for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch stealthwatch capacity; do
+for b in enrich procwatch dnswatch shellwatch enumwatch flowwatch collectwatch stealthwatch contwatch capacity; do
   f=$SBIN/auditd-modular-$b
   if [ -f "$f" ]; then row "auditd-modular-$b" "$(binver "$f")$(state "auditd-modular-$b")"; else row "auditd-modular-$b" "not installed"; fi
 done
+if [ -f "$SBIN/auditd-modular-tetragon" ]; then   # deploy.sh --tetragon: somebody else's program under a name of ours
+  row "auditd-modular-tetragon" "Tetragon $(sed 's/ .*//' /usr/local/lib/auditd-modular-tetragon/version 2>/dev/null)$(state auditd-modular-tetragon)"
+fi
 if [ -f "$SBIN/auditd-modular-integrity" ]; then
   t=""; command -v systemctl >/dev/null && t=", timer $(systemctl is-active auditd-modular-integrity.timer 2>/dev/null)"
   row "auditd-modular-integrity" "installed$t"

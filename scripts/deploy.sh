@@ -7,7 +7,7 @@
 #   sh scripts/deploy.sh [--apply] [--rules 00,10,20] [--laurel] [--auditd-conf] [--host-rules] [--integrity] [--enrich]
 #                        [--backlog N] [--raw-log yes|no] [--laurel-log ram|disk] [--no-enrich] [--capacity] [--ceiling N]
 #                        [--procwatch] [--dnswatch] [--enumwatch] [--flowwatch] [--collectwatch] [--stealthwatch] [--history] [--net-filter] [--config] [--ima]
-#                        [--tty-audit USERS|off] [--decoy PATHS|off]
+#                        [--tty-audit USERS|off] [--decoy PATHS|off] [--containers] [--no-containers] [--tetragon FILE|off] [--kube-audit]
 #   sh scripts/deploy.sh --config [--apply]                after editing /etc/auditd-modular/config.toml: only that
 #     --all            = --laurel --auditd-conf --host-rules --integrity --enrich --capacity --procwatch --dnswatch --enumwatch --flowwatch --collectwatch --stealthwatch --history --net-filter
 #                      --config --ima --laurel-log ram, with all rule modules: one copy of each event on disk, the enricher's log
@@ -84,6 +84,19 @@
 #                    watcher of --history stays, without typed lines). Not part of --all: it records every key typed
 #                    (secrets on a command line too; password prompts with echo off are not recorded). Debian/Ubuntu
 #                    (pam-auth-update); elsewhere it prints the PAM line to add.
+#   --containers     install the container watcher (auditd-modular-contwatch, service of the same name): USER records for containers of Docker,
+#                    containerd, CRI-O, Podman, LXC and systemd-nspawn and for the pods of Kubernetes: one that starts (EventID 171) and what
+#                    it may do to the host, a program that enters one (173), a program that is not of its image (174), a way out to the host
+#                    (175), secrets, accounts, logs and mounts, what the engines do with images (176): DET-183 to DET-193, DET-196 to
+#                    DET-202 (DET-194 and DET-195, the files of engines and clusters on the host, come with --host-rules). Settings:
+#                    /etc/auditd-modular/contwatch.conf (docs/operations.md, "Containers"). Needs Linux 6.6 with BTF, or --tetragon. Not part
+#                    of --all, for only some hosts have an engine; where it is installed, --all updates it.
+#   --no-containers  stop and remove what --containers, --tetragon and --kube-audit installed (moved to the backup)
+#   --tetragon FILE  on a kernel older than 6.6: install Tetragon (https://tetragon.io) from its release archive as the sensor of the
+#                    container watcher, with our policies; the archive is checked, never downloaded here. "off" removes it
+#   --kube-audit     on each server of a Kubernetes cluster: the audit policy of its API server, so that the container watcher can tell what
+#                    is asked of the cluster (EventID 177). k3s and RKE2: installed; kubeadm, k0s and MicroK8s: what to write where is
+#                    printed. The cluster is not restarted: the command is printed
 #   --decoy PATHS    files that no program has a reason to open, comma-separated absolute paths: any open is EventID 106 or 11
 #                    with DET-127 (33-decoy.rules). A file that does not exist is made, with made-up credentials in it
 #                    (mode 0600, the owner and group of its directory); one that exists is watched as it is, never changed. "off" removes the rules
@@ -101,11 +114,11 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEPLOY_ARGS="$*"
 DO_CFG=0; OTHER=0; DO_IMA=0; TTY_USERS=""
-APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DO_FLOW=0; DO_COLLECT=0; DO_STEALTH=0; DO_HIST=0; DECOYS=""
+APPLY=0; ALL=0; RULES=""; DO_LAUREL=0; DO_CONF=0; DO_HOST=0; DO_INTEG=0; DO_ENRICH=0; BACKLOG=""; RAWLOG=""; LAURELLOG=""; NO_ENRICH=0; DO_CAP=0; CEILING=""; DO_PW=0; DO_DNS=0; DO_NET=0; DO_ENUM=0; DO_FLOW=0; DO_COLLECT=0; DO_STEALTH=0; DO_HIST=0; DECOYS=""; DO_CONT=0; NO_CONT=0; DO_KUBE=0; TETRAGON=""; TG_FAILED=0
 while [ $# -gt 0 ]; do
   case "$1" in --apply|--config) ;; *) OTHER=1 ;; esac
   # options with a value: the value must be there and must not be another option (--rules --apply took "--apply")
-  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling|--tty-audit|--decoy)
+  case "$1" in --rules|--backlog|--raw-log|--laurel-log|--ceiling|--tty-audit|--decoy|--tetragon)
     case "${2:-}" in ''|--*) echo "$1 needs a value (sh $0 --help)" >&2; exit 2 ;; esac ;;
   esac
   case "$1" in
@@ -139,6 +152,10 @@ while [ $# -gt 0 ]; do
       case "$DECOYS" in off) ;; *[!A-Za-z0-9/._@+,-]*|*..*|*/|*/,*|*,|*,,*) DECOYS="" ;; esac
       for p in $(printf %s "$DECOYS" | tr ',' ' '); do case "$p" in off|/*) ;; *) DECOYS="" ;; esac; done
       [ -n "$DECOYS" ] || { echo "--decoy needs absolute paths of files separated by commas (letters, digits and / . _ @ + -), or off" >&2; exit 2; } ;;
+    --containers) DO_CONT=1 ;;
+    --no-containers) NO_CONT=1 ;;
+    --kube-audit) DO_KUBE=1 ;;
+    --tetragon) shift; TETRAGON="$1" ;;
     --net-filter) DO_NET=1 ;;
     --ima) DO_IMA=1 ;;
     --tty-audit) shift; TTY_USERS="$1"
@@ -151,6 +168,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+if [ "$NO_CONT" -eq 1 ]; then
+  case "$DO_CONT/$DO_KUBE/$TETRAGON" in 0/0/|0/0/off) ;; *)
+    echo "--no-containers takes off what --containers, --kube-audit and --tetragon FILE install; it cannot be combined with them" >&2; exit 2 ;;
+  esac
+  DO_CONT=off; DO_KUBE=off; TETRAGON=off
+  # the rules for the files of an engine that is gone are refused by the kernel: they are made anew
+  if [ -f /etc/audit/rules.d/32-persistence-host.rules ]; then DO_HOST=1; fi
+fi
 if [ "$ALL" -eq 1 ]; then
   [ "$NO_ENRICH" -eq 1 ] && { echo "--all installs the enricher; it cannot be combined with --no-enrich" >&2; exit 2; }
   DO_LAUREL=1; DO_CONF=1; DO_HOST=1; DO_INTEG=1; DO_ENRICH=1; DO_CAP=1; DO_PW=1; DO_DNS=1; DO_ENUM=1; DO_FLOW=1; DO_COLLECT=1; DO_STEALTH=1; DO_HIST=1; DO_NET=1; DO_CFG=1; DO_IMA=1
@@ -162,6 +187,7 @@ if [ "$NO_ENRICH" -eq 1 ] && { [ "$LAURELLOG" = ram ] || { [ -z "$LAURELLOG" ] &
   echo "--no-enrich makes Laurel's log the final log: add --laurel-log disk (it is in RAM now)" >&2; exit 2
 fi
 
+. "$REPO/scripts/deploy/checks.sh"
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; }
 
@@ -175,6 +201,9 @@ command -v auditctl >/dev/null || { echo "auditd is not installed" >&2; exit 1; 
 . "$REPO/scripts/deploy/record.sh"
 record_deploy
 . "$REPO/scripts/deploy/services.sh"
+. "$REPO/scripts/deploy/tetragon.sh"
+. "$REPO/scripts/deploy/kube.sh"
+. "$REPO/scripts/deploy/containers.sh"
 . "$REPO/scripts/deploy/kernel.sh"
 . "$REPO/scripts/deploy/laurel_log.sh"
 . "$REPO/scripts/deploy/network.sh"
@@ -182,3 +211,4 @@ record_deploy
 . "$REPO/scripts/deploy/tty.sh"
 . "$REPO/scripts/deploy/decoy.sh"
 . "$REPO/scripts/deploy/load.sh"
+if [ "$TG_FAILED" -eq 1 ]; then echo "ERROR: all the rest is installed, but Tetragon is not running (above)" >&2; exit 1; fi

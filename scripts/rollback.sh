@@ -110,6 +110,40 @@ if [ -f /etc/systemd/system/auditd-modular-stealthwatch.service ]; then
   systemctl daemon-reload
   echo "stealth watcher removed"
 fi
+if [ -f /etc/systemd/system/auditd-modular-contwatch.service ] || [ -f /usr/local/sbin/auditd-modular-contwatch ] ||
+   [ -f /etc/auditd-modular/contwatch.conf ] || [ -d /var/lib/auditd-modular-contwatch ]; then
+  # its probes and trace buffers are removed when it stops
+  systemctl disable --now auditd-modular-contwatch.service 2>/dev/null || true
+  for f in /etc/systemd/system/auditd-modular-contwatch.service /usr/local/sbin/auditd-modular-contwatch; do [ ! -f "$f" ] || mv "$f" "$BACKUP/"; done
+  [ -f /etc/auditd-modular/contwatch.conf ] && mv /etc/auditd-modular/contwatch.conf "$BACKUP/"
+  # where it stopped to read the audit log of Kubernetes
+  [ -d /var/lib/auditd-modular-contwatch ] && mv /var/lib/auditd-modular-contwatch "$BACKUP/contwatch-state"
+  systemctl daemon-reload
+  echo "container watcher removed"
+fi
+if [ -f /etc/systemd/system/auditd-modular-tetragon.service ] || [ -f /usr/local/sbin/auditd-modular-tetragon ] || [ -d /usr/local/lib/auditd-modular-tetragon ]; then
+  # deploy --tetragon: ours only; its programs leave the kernel when it stops, or with this directory when it was killed
+  systemctl disable --now auditd-modular-tetragon.service 2>/dev/null || true
+  rm -rf /sys/fs/bpf/auditd-modular-tetragon /sys/fs/bpf/auditd-modular-tetragon_old
+  mkdir -p "$BACKUP/tetragon"
+  for f in /etc/systemd/system/auditd-modular-tetragon.service /usr/local/sbin/auditd-modular-tetragon /usr/local/sbin/auditd-modular-tetra; do [ ! -f "$f" ] || mv "$f" "$BACKUP/tetragon/"; done
+  [ -d /usr/local/lib/auditd-modular-tetragon ] && mv /usr/local/lib/auditd-modular-tetragon "$BACKUP/tetragon/lib"
+  systemctl daemon-reload
+  echo "Tetragon removed (its log /var/log/tetragon is kept)"
+elif command -v tetra >/dev/null && [ -S /run/tetragon/tetragon.sock ]; then
+  # TETRAGON_POLICIES=yes: a Tetragon of somebody else has our policies
+  for p in $(tetra --server-address unix:///run/tetragon/tetragon.sock tracingpolicy list 2>/dev/null | grep -oE 'auditd-modular-[a-z0-9-]+' | sort -u); do
+    echo "NOTE: a Tetragon that is not ours still has our policy $p: tetra tracingpolicy delete $p"
+  done
+fi
+for k in k3s rke2; do
+  # deploy --kube-audit: the policy stays, for an API server that is told to read it does not start without it
+  f=/etc/rancher/$k/config.yaml.d/zz-auditd-modular.yaml
+  [ -f "$f" ] || continue
+  mv "$f" "$BACKUP/$k-zz-auditd-modular.yaml"
+  if [ "$k" = k3s ]; then u=k3s; else u=rke2-server; fi   # (k3s can have another name: INSTALL_K3S_NAME)
+  echo "audit log of the API server ($k): off after \"systemctl restart $u\"; only then delete /etc/rancher/$k/auditd-modular-audit-policy.yaml"
+done
 if [ -f /etc/auditd-modular/decoys ]; then
   # deploy --decoy: only the files that deploy itself made, listed there
   while IFS= read -r f; do [ -f "$f" ] && mv "$f" "$BACKUP/decoy-$(basename "$f")" && echo "decoy removed: $f"; done < /etc/auditd-modular/decoys
@@ -138,6 +172,9 @@ if [ -f /etc/systemd/system/auditd-modular-enrich.service ]; then
   systemctl daemon-reload
   echo "command-line enricher removed (its log /var/log/auditd-modular is kept)"
 fi
+
+# the directories that systemd makes for the rules on the sockets of engines (gen-host-rules.sh); those of this start of the host stay until the next
+[ ! -f /etc/tmpfiles.d/auditd-modular-sockets.conf ] || mv /etc/tmpfiles.d/auditd-modular-sockets.conf "$BACKUP/"
 
 for m in $MODULES; do
   f=/etc/audit/rules.d/$m.rules

@@ -72,6 +72,10 @@ state() {
       *) [ -d "$d" ] && echo "isdir $d" ;;
     esac
   done
+  # The kernel goes through such a link once, when the rule is loaded. snapd turns it to a directory of the new version at each update
+  for d in /var/snap/microk8s/current /var/snap/docker/current; do
+    if [ -L "$d" ] && grep -qs -- "[ =]$d/" "$@"; then echo "watchdir $d $(readlink "$d")"; fi
+  done
   for f in /etc/audit/auditd.conf /etc/audit/plugins.d/laurel.conf /etc/laurel/config.toml \
            /usr/local/sbin/auditd-modular-enrich /etc/systemd/system/auditd-modular-enrich.service \
            /usr/local/sbin/auditd-modular-capacity /etc/systemd/system/auditd-modular-capacity.service \
@@ -82,6 +86,11 @@ state() {
            /usr/local/sbin/auditd-modular-flowwatch /etc/systemd/system/auditd-modular-flowwatch.service \
            /usr/local/sbin/auditd-modular-collectwatch /etc/systemd/system/auditd-modular-collectwatch.service /etc/auditd-modular/collectwatch.conf \
            /usr/local/sbin/auditd-modular-stealthwatch /etc/systemd/system/auditd-modular-stealthwatch.service /etc/auditd-modular/stealthwatch.conf \
+           /usr/local/sbin/auditd-modular-contwatch /etc/systemd/system/auditd-modular-contwatch.service /etc/auditd-modular/contwatch.conf \
+           /usr/local/sbin/auditd-modular-tetragon /usr/local/sbin/auditd-modular-tetra /etc/systemd/system/auditd-modular-tetragon.service \
+           /usr/local/lib/auditd-modular-tetragon/conf.d/* /usr/local/lib/auditd-modular-tetragon/policies/* /usr/local/lib/auditd-modular-tetragon/bpf/* \
+           /etc/tmpfiles.d/auditd-modular-sockets.conf /etc/rancher/k3s/auditd-modular-audit-policy.yaml /etc/rancher/k3s/config.yaml.d/zz-auditd-modular.yaml \
+           /etc/rancher/rke2/auditd-modular-audit-policy.yaml /etc/rancher/rke2/config.yaml.d/zz-auditd-modular.yaml \
            /etc/auditd-modular/flowwatch.conf /etc/auditd-modular/enumwatch.conf /etc/auditd-modular/shellwatch.conf /usr/share/pam-configs/auditd-modular-tty \
            /etc/systemd/system/var-log-laurel.mount /etc/systemd/system/auditd.service.d/auditd-modular-laurel-ram.conf \
            $SKIPBIN /etc/auditd-modular/config.toml /etc/ima/ima-policy \
@@ -173,7 +182,7 @@ mounted() { while read -r _ _ _ _ m _; do [ "$m" = "$1" ] && return 0; done < /p
 set --
 for u in var-log-laurel.mount auditd-modular-enrich.service auditd-modular-capacity.service auditd-modular-procwatch.service auditd-modular-dnswatch.service \
          auditd-modular-shellwatch.service auditd-modular-enumwatch.service auditd-modular-flowwatch.service auditd-modular-collectwatch.service \
-         auditd-modular-stealthwatch.service; do [ -f "/etc/systemd/system/$u" ] && set -- "$@" "$u"; done
+         auditd-modular-stealthwatch.service auditd-modular-contwatch.service auditd-modular-tetragon.service; do [ -f "/etc/systemd/system/$u" ] && set -- "$@" "$u"; done
 if [ $# -gt 0 ]; then
   u='' is='' on=''
   while IFS='=' read -r k v; do
