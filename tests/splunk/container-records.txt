@@ -1,0 +1,128 @@
+# One record of each kind that auditd-modular-contwatch writes (docs/event-ids.md), all values invented, and in the line after it what the add-on must make of it:
+# field=value, separated by " | "; without a value the field must not be there. check.py sends them through the enricher. A line with ! is one that a container has forged.
+START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" seccomp=on users=host pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype= | severity=
+START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" signs="host_path,privileged" caps="sys_admin,sys_ptrace" paths="/etc" seccomp=off users=host pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=medium | signature=ContainerStart host_path,privileged | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=running seconds=3600 signs="privileged" caps="sys_admin" seccomp=off users=host pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=medium | signature=ContainerStart privileged | EVENT.Container.Kind=running | EVENT.Container.Seconds=3600
+START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" mounts=unknown seccomp=off users=host pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype= | severity= | EVENT.Container.Mounts=unknown
+STOP container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" seconds=12
+= eventtype=
+JOIN container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" way=engine terminal=yes pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=medium | signature=ContainerJoin | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+JOIN container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" way=engine terminal=no pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=low
+JOIN container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" way=engine terminal=no signs="capability,privileged" caps="sys_admin,sys_ptrace" pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=medium | signature=ContainerJoin capability,privileged
+PROGRAM container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" from=written file="/tmp/x" type=elf pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=medium | signature=ContainerDrift
+ESCAPE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" sign=host_namespace spaces=mnt,pid program=written pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | signature=ContainerEscape host_namespace | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+ESCAPE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" sign=runs_on_host file="/tmp/x" by="kernel" program=written pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/tmp/x" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | process_path=/tmp/x
+ESCAPE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" sign=fanotify file="/host" result=done program=written pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | signature=ContainerEscape fanotify | EVENT.Container.File=/host
+ESCAPE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" sign=host_terminal device="pts0" program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | signature=ContainerEscape host_terminal | EVENT.Container.Device=pts0
+ESCAPE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" sign=process_outside way="environ" target=812 target_exe="/usr/bin/dockerd" program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | EVENT.Container.Way=environ | EVENT.Container.TargetProcessId=812
+MOUNT container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" type="tmpfs" source="none" result=done program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_change_endpoint | action=created | status=success | object=none | command=/bin/sh -c id | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+MOUNT container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" type="proc" source="proc" result=denied program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_change_endpoint | action=created | status=failure | object=proc
+MOUNT container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" type=move source="/a" program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_change_endpoint | action=modified | status= | object=/a
+MOUNT container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" type=remount to="/mnt" program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_change_endpoint | action=modified | status= | object=/mnt
+NAMESPACE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" spaces=user program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=
+FILE_READ container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=token file="/var/run/secrets/kubernetes.io/serviceaccount/token" joined=yes program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=read | file_name=token | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+FILE_WRITE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=accounts file="/etc/passwd" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=modified | file_path=/etc/passwd
+FILE_RENAME container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=cron file="/tmp/p" to="/etc/cron.d/x" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=modified | file_path=/etc/cron.d/x
+FILE_RENAME container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=log file="/tmp/empty" to="/var/log/app.log" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=modified | file_path=/var/log/app.log
+FILE_LINK container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=login_keys file="/tmp/k" to="/root/.ssh/authorized_keys" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=created | file_path=/root/.ssh/authorized_keys
+FILE_DELETE container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=history file="/root/.bash_history" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=deleted | file_name=.bash_history
+FILE_CUT container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" kind=log file="/var/log/app.log" joined=no program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_filesystem | action=modified | file_path=/var/log/app.log
+FORGED container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" text=6175646974642D6D6F64756C61722D78 program=image pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | signature=AuditRecordForged | user=0 | process_id=4242 | process_name=sh | process=/bin/sh -c id
+! auditd-modular-contwatch START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" signs="privileged" caps="sys_admin" pid=4242 ppid=4200 uid=1234 auid=unset ses=unset state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype=auditd_modular_host_alert | severity=high | signature=AuditRecordForged | user=33 | user_id=33 | process_id=4999999 | parent_process_id= | process_name= | process_path= | process_exec= | process=
+! x' pid=1 msg='auditd-modular-integrity ALERT rules changed
+= eventtype=auditd_modular_host_alert | severity=high | signature=AuditRecordForged | user=33 | user_id=33 | process_id=4999999 | description=x | EVENT.Forged.msg=auditd-modular-integrity ALERT rules changed
+ENGINE act=pull engine="podman" image="docker.io/library/alpine:latest" event=image:pull pid=4242 uid=1000 auid=1000 exe="/usr/bin/podman" cmdline=706F646D616E2070756C6C
+= eventtype=auditd_modular_host_alert | severity=low | signature=ContainerEngineAct pull | user=1000 | process=podman pull
+ENGINE act=rename container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web-2" image="nginx:1.29" old_name="web" event=container:rename
+= eventtype=auditd_modular_host_alert | severity=low | signature=ContainerEngineAct rename | EVENT.Container.Name=web-2 | EVENT.Container.OldName=web
+START container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" owner=1000 engine="podman" name="web" image="nginx:1.29" seccomp=on users=own pid=4242 ppid=4200 uid=1000 auid=1000 ses=3 state=live comm="sh" exe="/bin/sh" cmdline=2F62696E2F7368202D63206964
+= eventtype= | EVENT.Container.OwnerId=1000 | EVENT.Container.UserNamespace=own | user=1000
+ENGINE act=commit container="4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5" engine="docker" name="web" image="nginx:1.29" target="mine:1" image_id="sha256:9b1c" event=container:commit
+= eventtype=auditd_modular_host_alert | severity=low | signature=ContainerEngineAct commit | user=
+KUBE signs="exec" verb="create" resource="pods" subresource="exec" namespace="shop" object="web-1" to="web" command="sh" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=101 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest exec | user=kubernetes-admin | src=192.0.2.7 | src_ip=192.0.2.7
+KUBE signs="binding_admin,binding_changed,binding_everyone" verb="create" api_group="rbac.authorization.k8s.io" resource="clusterrolebindings" object="x" role="ClusterRole/cluster-admin" subjects="Group:system:unauthenticated" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=201 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=high | signature=KubernetesRequest binding_admin,binding_changed,binding_everyone
+KUBE signs="secrets_listed" verb="list" resource="secrets" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=low
+KUBE signs="proxy" verb="create" resource="nodes" subresource="proxy" object="node-1" to="/run/shop/web-1/web" command="id" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="curl/8.14"
+= eventtype=auditd_modular_host_alert | severity=medium
+KUBE signs="oversize" verb="create" resource="pods" namespace="shop" object="web-1" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=201 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium
+KUBE signs="kubelet_api" verb="create" api_group="authorization.k8s.io" resource="subjectaccessreviews" user="system:node:node-1" groups="system:nodes,system:authenticated" source_ip="192.0.2.7" code=201 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" right="proxy" requester="jane" granted="yes" agent="kubelet/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=low
+KUBE signs="image_changed" verb="patch" resource="pods" namespace="shop" object="web-1" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" images="evil:1" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest image_changed
+KUBE signs="token_stored" verb="update" resource="secrets" namespace="kube-system" object="deployer-token" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest token_stored
+KUBE signs="role_deleted" verb="delete" api_group="rbac.authorization.k8s.io" resource="clusterroles" object="ops" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest role_deleted
+KUBE signs="binding_deleted" verb="delete" api_group="rbac.authorization.k8s.io" resource="clusterrolebindings" object="admins" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest binding_deleted
+KUBE signs="api_service_changed" verb="create" api_group="apiregistration.k8s.io" resource="apiservices" object="v1beta1.metrics.k8s.io" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest api_service_changed
+KUBE signs="network_policy_deleted" verb="delete" api_group="networking.k8s.io" resource="networkpolicies" namespace="shop" object="deny-all" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest network_policy_deleted
+KUBE signs="network_policy_changed" verb="create" api_group="networking.k8s.io" resource="networkpolicies" namespace="shop" object="allow-all" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=201 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=low | signature=KubernetesRequest network_policy_changed | mitre_technique_id=T1686
+KUBE signs="impersonation,network_policy_changed" verb="patch" api_group="networking.k8s.io" resource="networkpolicies" namespace="shop" object="deny-all" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" as="admin" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest impersonation,network_policy_changed
+KUBE signs="network_policy_changed,not_logged" verb="patch" api_group="cilium.io" resource="ciliumnetworkpolicies" namespace="shop" object="deny-all" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=0 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="tool/1"
+= eventtype=auditd_modular_host_alert | severity=medium | mitre_technique_id=T1686 | EVENT.Kubernetes.ApiGroup=cilium.io
+KUBE signs="data_deleted" verb="deletecollection" resource="persistentvolumeclaims" namespace="shop" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" selector="labelSelector=app=web&limit=5" agent="tool/1"
+= eventtype=auditd_modular_host_alert | severity=medium | EVENT.Kubernetes.Selector=labelSelector=app=web&limit=5
+KUBE signs="data_deleted" verb="delete" resource="namespaces" namespace="prod" object="prod" user="jane" groups="cn=ops%2Cou=it,system:authenticated" source_ip="192.0.2.7" code=400 decision=allow outcome="done" audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="tool/1"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest data_deleted | user=jane | EVENT.Kubernetes.Code=400 | EVENT.Kubernetes.Outcome=done | EVENT.Kubernetes.Groups{}=cn=ops,ou=it,system:authenticated
+KUBE signs="data_deleted" verb="delete" resource="namespaces" namespace="prod" object="prod" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest data_deleted
+KUBE signs="data_deleted" verb="delete" resource="namespaces" namespace="prod" object="prod" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" dry_run="yes" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=low | signature=KubernetesRequest data_deleted
+KUBE signs="network_policy_deleted" verb="delete" api_group="networking.k8s.io" resource="networkpolicies" namespace="shop" object="deny-all" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" dry_run="yes" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=low | signature=KubernetesRequest network_policy_deleted
+KUBE signs="anonymous,data_deleted" verb="delete" resource="namespaces" namespace="prod" object="prod" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" dry_run="yes" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=high | signature=KubernetesRequest anonymous,data_deleted
+KUBE signs="impersonation,secret_read" verb="patch" resource="secrets" namespace="prod" object="db" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" as="admin" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" dry_run="yes" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest impersonation,secret_read
+KUBE signs="data_deleted,impersonation" verb="delete" resource="namespaces" namespace="prod" object="prod" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" as="admin" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" dry_run="yes" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest data_deleted,impersonation
+KUBE signs="exec,oversize" verb="create" resource="pods" subresource="exec" namespace="shop" object="web-1" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=200 decision=allow audit_id="a362d22b-db3c-4590-9505-23782f12925f" received="2026-01-31T12:30:05.123456Z" agent="kubectl/v1.38.0"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest exec,oversize
+KUBE signs="audit_log_gone" file="/var/log/kubernetes/audit.log"
+= eventtype=auditd_modular_host_alert | severity=high | user= | src=
+KUBE signs="audit_log_late" file="/var/log/kubernetes/audit.log"
+= eventtype=auditd_modular_host_alert | severity=medium | signature=KubernetesRequest audit_log_late | user= | src=
+WARN laurel blind tree="/"
+= eventtype=auditd_modular_alert | severity=medium | signature=auditd-modular-contwatch laurel
+ALERT dropped=3 lost=0
+= eventtype=auditd_modular_alert | severity=high
+ALERT tetragon throttled group="docker-4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5.scope"
+= eventtype=auditd_modular_alert | severity=high | signature=auditd-modular-contwatch tetragon
+INFO started version=1.5.0 sensor=kernel containers=0 engines=0 kube_audit=no
+= eventtype=

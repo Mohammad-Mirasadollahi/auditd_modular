@@ -8,9 +8,11 @@ with a null predicate, an escape other than \\\\ or \\" in a string, or a boolea
 and the tags. It checks that auditd_event_id equals EVENT.EventID, that every watcher record is parsed, and that
 action, status, severity, type and message_type are values the CIM 6.4 data models list; it prints the share of
 events of each event type that have each CIM field. It also fails when an EventID of rust/tables.json is neither
-selected by an event type nor listed in the add-on's README as not in any data model.
+selected by an event type nor listed in the add-on's README as not in any data model. Few hosts have the records of the
+container watcher in their log: one of each kind (container-records.txt) goes through the enricher (PATH, else the one that
+was built here, else the installed one), and what the add-on makes of it is compared with what is written there.
 
-Usage: python3 -I tests/splunk/check.py [LOG ...]     (default: /var/log/auditd-modular/audit.log*)
+Usage: python3 -I tests/splunk/check.py [--bin PATH] [LOG ...]     (default: /var/log/auditd-modular/audit.log*)
 Exit status 1 when a check fails.
 """
 
@@ -329,7 +331,7 @@ ALLOWED = {  # CIM 6.4 prescribed values
     'auditd_modular_service': {'status': {'critical', 'started', 'stopped', 'warning'}},
     'auditd_modular_alert': {'severity': {'critical', 'high', 'medium', 'low', 'informational', 'unknown'},
                              'type': {'alarm', 'alert', 'event', 'task', 'warning', 'unknown'}},
-    'auditd_modular_host_alert': {'severity': {'high', 'medium'}, 'type': {'alert'}},
+    'auditd_modular_host_alert': {'severity': {'high', 'medium', 'low'}, 'type': {'alert'}},
     'auditd_modular_authentication': {'action': {'success', 'failure', 'pending', 'error'}},
     'auditd_modular_change_audit': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
     'auditd_modular_change_account': {'action': CHANGE_ACTIONS, 'status': {'success', 'failure'}},
@@ -348,7 +350,9 @@ WATCHERS = (('auditd-modular-dnswatch QUERY', 'amod_dns_type'), ('auditd-modular
             *(('auditd-modular-collectwatch ' + r, 'amod_collect_program') for r in ('DEVICE_OPEN', 'SERVER_CONNECT', 'PASSWORD_PROMPT', 'LIBRARY_HOOK', 'BULK_READ',
                                                                                   'MOUNT_READ', 'ARCHIVE_WRITTEN', 'FILES_COPIED', 'ARP_CLAIM', 'DHCP_SERVER', 'DATABASE_CONNECT')),
             *(('auditd-modular-stealthwatch ' + r, 'amod_stealth_program') for r in ('PROGRAM', 'PROCESS signs', 'VIRTUAL_MACHINE', 'DISK_WRITE', 'FIRMWARE_OPEN', 'PACKET_LISTENER')),
-            *(('auditd-modular-stealthwatch ' + r, 'amod_stealth_record') for r in ('HIDDEN_MODULE', 'KERNEL_HOOK', 'PROCESS_COVERED', 'FILE_DISK', 'ACCOUNT', 'SERVICE', 'KNOCK')))
+            *(('auditd-modular-stealthwatch ' + r, 'amod_stealth_record') for r in ('HIDDEN_MODULE', 'KERNEL_HOOK', 'PROCESS_COVERED', 'FILE_DISK', 'ACCOUNT', 'SERVICE', 'KNOCK')),
+            *(('auditd-modular-contwatch ' + r, 'amod_pid') for r in ('START', 'JOIN', 'PROGRAM', 'ESCAPE', 'MOUNT', 'NAMESPACE', 'FILE_', 'FORGED')),
+            *(('auditd-modular-contwatch ' + r, 'amod_cont_record') for r in ('STOP', 'ENGINE', 'KUBE')))
 
 def eventid_coverage(repo, app):
     """Every EventID of the project (rust/tables.json) is either selected by an event type or listed in the add-on's
@@ -375,10 +379,52 @@ def eventid_coverage(repo, app):
         fails.append(f'EventID {i} is both in an event type and listed as unmapped')
     return len(ids), fails
 
+def container_records(repo, app, binary, given):
+    """The records of container-records.txt, as the enricher writes them: few hosts have them in their log. The sender is the
+    watcher's service, by a process that has ended (the kernel gives no number as high as this one)."""
+    import json, os, subprocess, tempfile
+    text = [l.rstrip('\n') for l in open(repo + '/tests/splunk/container-records.txt') if not l.startswith('#')]
+    records = list(zip(text[::2], text[1::2]))
+    with tempfile.TemporaryDirectory(prefix='amod-splunk.') as d:
+        with open(d + '/in', 'w') as f:
+            for i, (r, _) in enumerate(records):
+                user = {'pid': 4999999, 'uid': 0, 'auid': 4294967295, 'ses': 4294967295, 'subj': 'unconfined', 'msg': 'auditd-modular-contwatch ' + r, 'UID': 'root', 'AUID': 'unset',
+                        'PID': {'EVENT_ID': '1798136399.000:3999', 'systemd_service': ['auditd-modular-contwatch']}}
+                if r.startswith('! '):  # sent from a container, by a user that has no name on the host
+                    user.update(msg=r[2:], uid=33, PID={'EVENT_ID': '1798136399.000:4000', 'container': {'id': '4f0c1d2e3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5'}})
+                    del user['UID']
+                line = json.dumps({'ID': f'1798136400.{i:03}:{5000 + i}', 'USER': user}, separators=(',', ':'))
+                if "' pid=1 msg='" in r:  # the text ends its own quotes: what follows is read as more fields
+                    line = line.replace("' pid=1 msg='", '","pid":1,"msg":"')
+                f.write(line + '\n')
+        subprocess.run([binary, '--input', d + '/in', '--output', d + '/out', '--state', d + '/state', '--once', '--proc-max-age', '0', '--config', 'none'],
+                       check=True, stderr=subprocess.DEVNULL)
+        lines = open(d + '/out').read().splitlines()
+    if not lines or '"EventID":171' not in lines[0]:
+        # the installed one can be older, and so can a build that is not repeated yet
+        old = binary.startswith('/usr/local/') or not given and os.path.getmtime(binary) < os.path.getmtime(repo + '/rust/tables.json')
+        text = f'{binary} does not know the container watcher'
+        return ('not checked: ' + text, []) if old else (text, [text + ': build it anew'])
+    fails = []
+    for (r, want), raw in zip(records, lines):
+        f = app.fields(raw)
+        for w in want[2:].split(' | '):
+            k, _, v = w.partition('=')
+            is_ = ','.join(f.get(k) or [])
+            if is_ != v: fails.append(f'{r[:60]}: {k} is {is_!r}, not {v!r}')
+        for et in f['eventtype']:
+            for k, ok in ALLOWED.get(et, {}).items():
+                fails += [f'{r[:60]}: {k}={v} is not a CIM value' for v in f.get(k, []) if v not in ok]
+    if len(lines) != len(records): fails.append(f'{len(records)} container records, {len(lines)} events')
+    return f'{len(records)} records of the container watcher', fails
+
 def main():
     repo = __import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__))))
     app = App(repo + '/splunk/TA-auditd-modular')
-    logs = sys.argv[1:] or sorted(glob.glob('/var/log/auditd-modular/audit.log*'))
+    args = sys.argv[1:]
+    binary = next((b for b in (repo + '/rust/target/release/auditd-modular-enrich', '/usr/local/sbin/auditd-modular-enrich') if __import__('os').path.exists(b)), '')
+    if args[:1] == ['--bin']: binary, args = args[1], args[2:]
+    logs = args or sorted(glob.glob('/var/log/auditd-modular/audit.log*'))
     n = 0; fails = collections.Counter(); cnt = collections.Counter(); cover = collections.defaultdict(collections.Counter)
     for p in logs:
         for raw in open(p, errors='replace'):
@@ -402,6 +448,10 @@ def main():
                     for v in f.get(k, []):
                         if v not in ok: fails[f'{et}: {k}={v} is not a CIM value'] += 1
     print(f'{n} lines, {len(app.evals)} calculated fields, {len(app.extracts)} extractions, {len(app.et)} event types')
+    if binary:
+        said, bad = container_records(repo, app, binary, sys.argv[1:2] == ['--bin'])
+        print(said)
+        for b in bad: fails[b] += 1
     nids, cov = eventid_coverage(repo, app)
     if not cov: print(f'{nids} EventIDs in rust/tables.json: each in an event type or listed as unmapped')
     for c in cov: fails[c] += 1

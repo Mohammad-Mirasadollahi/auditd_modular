@@ -48,7 +48,7 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | EventID | EventName | Data model (dataset) | Tags | Selected by |
 | ---: | :--- | :--- | :--- | :--- |
 | 1 | ProcessCreate | Endpoint (Processes) | `process` `report` | `SYSCALL.success=yes` |
-| 2, 9, 11, 17, 26, 29, 100-108, 127 | file events | Endpoint (Filesystem) | `endpoint` `filesystem` | `SYSCALL.success=yes`, a file name in the event |
+| 2, 9, 11, 17, 26, 29, 100-108, 127 | file events | Endpoint (Filesystem) | `endpoint` `filesystem` | `SYSCALL.success=yes` or a record of the container watcher, a file name in the event |
 | 3 | NetworkConnect | Network_Traffic (All_Traffic) | `network` `communicate` | all |
 | 158 | NetworkFlow | Network_Traffic (All_Traffic) | `network` `communicate` | all |
 | 125 | NetworkBind | Endpoint (Ports) | `listening` `port` | `SYSCALL.success=yes` |
@@ -60,6 +60,7 @@ there (up to 10 x 50 MB); add `ignoreOlderThan = 1d` to the input to skip old on
 | 6, 115, 120, 121 | DriverLoad, MountChange, KernelModuleUnload, KernelImageLoad | Change (Endpoint_Changes) | `change` `endpoint` | all |
 | 132 | UserAuthentication | Authentication | `authentication` | every `USER_AUTH`, `USER_LOGIN` with `res=success` |
 | 150-157, 159-170 | SocketShell, HiddenProcess, KernelHelperChange, ProcessListRead, HostInfoRead, ShellHistoryChange, SustainedCpuUse, SnapshotDelete, DataUpload, CaptureDeviceOpen, InputCapture, BulkFileRead, DataStaged, NetworkSpoof, DatabaseConnect, SuspiciousProgram, ProcessConcealed, HostConcealment, FalseIdentity, TrafficSignal | Alerts | `alert` | all |
+| 171, 173-178 | ContainerStart, ContainerJoin, ContainerDrift, ContainerEscape, ContainerEngineAct, KubernetesRequest, AuditRecordForged | Alerts | `alert` | `severity=*`: 171 has one only with `EVENT.Container.Signs` |
 | 140-143 | IntegrityCheck, CapacityWarning, ProcessWatchStatus, EnricherStatus | Alerts | `alert` | level `ALERT` or `WARN` |
 
 Not in any data model, searchable as they are (by `auditd_event_id`, `EVENT.*` and the JSON fields; the common
@@ -67,12 +68,13 @@ process and user fields below are still set): 0 Other, 5 ProcessTerminate, 8 Pro
 PipeConnected, 25 ProcessTampering, 110 ProcessFork, 111 PrivilegeChange, 112 ProcessSignal, 113 ProcessNameChange,
 109
 LocalSocketConnect, 114 NamespaceChange, 116 ExploitPrimitive, 122 BpfProgram, 123 SocketFilterAttach, 124 IoUringSetup, 126
-RawSocketCreate, 129 SystemTimeChange, 131 ProcessCrash, 134 TerminalInput, 136 InterfacePromiscuous, and the `INFO` messages of 140-143. Why:
+RawSocketCreate, 129 SystemTimeChange, 131 ProcessCrash, 134 TerminalInput, 136 InterfacePromiscuous, 172 ContainerStop, and the `INFO` messages of 140-143. Why:
 - 5, 110: the CIM says the Processes dataset is for the launch of processes, not for a running one or its end, and a
   fork runs no new program (the program is the parent's). 8, 10, 25, 111-114, 116: one process acting on another or
   on itself; no dataset describes it (Sysmon's 8, 10 and 25 are not in a data model either).
 - 18: a FIFO opened by a reader or a writer, no change to the file system.
 - 122-124, 126, 131, 134: no data model for eBPF, io_uring, raw sockets, crashes or terminal input.
+- 172, and 171 of a container without power over its host: no dataset describes the life of a container (`Instance_Changes` of the Change model is for machines of a cloud).
 - 109: a Unix socket has no network address. 129, 136: no dataset names the clock or an interface's mode.
 - Failed calls (`SYSCALL.success=no`) of 1, the file events and 125: nothing was created, changed or bound, and a
   failed `execve` still has the caller's program in `SYSCALL.exe`. They stay searchable as their EventID.
@@ -87,7 +89,8 @@ Common to every event (when the event has the data):
 | `vendor_product` | `auditd-modular` |
 | `mitre_technique_id` | `EVENT.MITRE{}` |
 | `user` | `EVENT.Process.User`, `SYSCALL.UID` (Laurel's name of the real uid), `EVENT.Terminal.User`, or the uid of a watcher record; for 130 the account or group that was changed (`msg.acct`, else its uid or gid) |
-| `user_id` | `SYSCALL.uid`, or the watcher's `uid` |
+| `user_id` | `SYSCALL.uid`, the watcher's `uid`, or of 176 `EVENT.Container.UserId` |
+| `src`, `src_ip`, `user` of 177 | `EVENT.Kubernetes.SourceIp`, `EVENT.Kubernetes.User`: who asked the API server, and from where |
 | `process_id`, `process_guid` | `EVENT.Process.ProcessId`/`SYSCALL.pid`; `EVENT.Process.ProcessGuid`/`SYSCALL.PID.EVENT_ID` (the `ID` of the process's exec event) |
 | `process_path`, `process_name`, `process_exec` | `EVENT.Process.Image`/`SYSCALL.exe` and its file name (watchers: `exe`, else `comm`) |
 | `process` | the command line: `EVENT.Process.CommandLine`, `EXECVE.ARGV_STR` (EventID 1: the new program), `SYSCALL.PID.ARGV_STR`, the watcher's `cmdline`, `PROCTITLE` |
@@ -108,6 +111,9 @@ name; a relative name joined with `CWD.cwd`), for 29 `EVENT.File.Path`. `action`
 | 103, 104 | `acl_modified` (mode, owner) |
 | 105 | `acl_modified` for the `*xattr` calls, `modified` for `ioctl` (inode flags) |
 | 9, 106, 127 | `read` |
+
+The container watcher's records of 11, 26, 100, 101, 102 and 106 (`EVENT.Container.Kind`) have no `PATH`: `file_path` is `EVENT.Container.File`, or `To`
+(the new name). It is a path inside the container named by `EVENT.Container.Id`, `Name`, `Image`, `Pod`, not one of `dest`.
 
 Endpoint (Processes): `action` = `allowed`, and the process fields above (`process` is the new command line).
 
@@ -138,7 +144,7 @@ Endpoint (Services, 4 and 135): `service`, `service_name` = the systemd unit (`S
 `msg.unit`), or `auditd` for its own `DAEMON_START`/`DAEMON_END`; `status` = `started`, `stopped`, or `critical` when
 `res` is `failed` (a unit that failed or was killed) or for `DAEMON_ABORT`. `start_mode` is not in the event.
 
-Change (all): `status` `success`/`failure` (`res` of the record, or `SYSCALL.success`), `user` = who made it (130: the
+Change (all): `status` `success`/`failure` (`res` of the record, or `SYSCALL.success`; of a mount in a container `EVENT.Container.Result`: none where the watcher does not know it), `user` = who made it (130: the
 account changed, `src_user` = the login user who changed it), `command` = the command line:
 
 | EventID | `change_type` | `object_category` | `object` | `action` |
@@ -149,7 +155,7 @@ account changed, `src_user` = the login user who changed it), `command` = the co
 | 133 | `firewall` | `firewall` | `NETFILTER_CFG` `table` | `created` (`*_register_*`), `deleted` (`*_unregister_*`), else `modified`; `object_attrs` = op |
 | 6, 120 | `kernel` | `kernel_module` | the module name (`EVENT.Module.Name`, `KERN_MODULE.name`); `object_path` = `EVENT.Module.Path` | `created` (load), `deleted` (unload) |
 | 121 | `kernel` | `kernel` | `kernel` | `modified` |
-| 115 | `filesystem` | `mount` | the mount point (`PATH`) | `created` (mount), `deleted` (umount), `modified` (move_mount) |
+| 115 | `filesystem` | `mount` | the mount point (`PATH`); in a container what was mounted (`EVENT.Container.Source`), or where, when only its rights were changed (`EVENT.Container.To`) | `created` (mount), `deleted` (umount), `modified` (move_mount) |
 
 Authentication (132): `action` = `success` or `failure` (`msg.res`), `app` = the program (`sshd`, `su`, ...), `user` =
 the account tried, `src` = the peer address, or the host for a local attempt (then `src_user` = the login user who
@@ -159,6 +165,15 @@ with a key may give the second only. Field names and values: Splunk's
 
 Alerts (150-157, 159-170): `severity=high` (`medium` for 153 to 157 and 159 to 170), `type=alert`, `signature` = the EventName, `description` = the watcher's text, or the
 command line of the process for an audit event.
+
+Alerts (171, 173-178, container watcher): `signature` = the EventName and what was found (`ContainerEscape host_file`, `KubernetesRequest binding_admin,binding_changed`,
+`ContainerEngineAct pull`). `severity`: `high` for a way out (175), a forged record (178) and the requests `anonymous`, `binding_everyone`, `escalation_refused`,
+`token_elsewhere`, `audit_log_cut`, `audit_log_gone`; `low` for what is mostly work: 173 without a terminal and without `Signs`, 176, a deletion that was only tried (`EVENT.Kubernetes.DryRun` = `yes`) and shows nothing else,
+and requests with nothing but `access_review`, `account_created`, `cronjob`, `daemonset`, `enumeration`, `job`, `kubelet_api`, `network_policy_changed`, `secret_read`, `secrets_listed`, `token_request`, `token_review`, or a `proxy`
+that shows something of a node or leads to a pod or service; `medium` for the rest (also `token_stored`, `image_changed`, `role_deleted`, `binding_deleted`, `api_service_changed`, `network_policy_deleted` and `audit_log_late`), and for each command in a pod (DET-203) and each workload or namespace that could not be looked at (DET-204, DET-212), whatever way was taken. The detections and techniques are in `EVENT.DET` and `mitre_technique_id`, as everywhere.
+A record that a container has forged in the name of this project comes as 178 too. Its text says what the forger likes: `process*`, `user` and `user_id` are those of the
+process that sent it (`EVENT.Process`, `USER.uid`), and only `description` has the text. A text that ends its own quotes, to write over the fields of the kernel, comes as 178 as well:
+what it wanted to be is in `EVENT.Forged`. Of one whose type is not `USER` (a forged `USER_LOGIN` or `SERVICE_STOP`) `user_id` and `description` are empty: read its record, and `EVENT.Forged`.
 
 The discovery watcher also writes events of 10, 109, 114 and 125 (what no audit rule can see); they have the process fields and
 `amod_target_pid`, `amod_agent`, `amod_namespaces` or `amod_listen_port`. They have no `SYSCALL`, so a 125 of this kind is not in
@@ -224,8 +239,9 @@ whether one of these changed, and update the add-on in the same change:
 | Change in the project | Update in the add-on |
 | :--- | :--- |
 | An EventID added, removed or renumbered (`rust/tables.json`, [docs/event-ids.md](../../docs/event-ids.md)) | An event type in `default/eventtypes.conf` (and its tags), or the list of unmapped EventIDs under [Mapping](#mapping), with its reason |
-| A field of `EVENT` (`Process`, `Network`, `Burst`, `Discovery`, `Program`, `Stealth`, `Login`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
-| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `CPU_NETWORK`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`, `NAMESPACE_CLONE`, `MEMORY_ACCESS`, `AGENT_CONNECT`, `LISTEN_UNBOUND`, `flowwatch FLOW`, `LARGE_UPLOAD`, `NEW_SENDER`, `collectwatch DEVICE_OPEN` and its other records, `stealthwatch PROGRAM` and its other records) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| A field of `EVENT` (`Process`, `Network`, `Burst`, `Discovery`, `Program`, `Stealth`, `Container`, `Kubernetes`, `Login`, `File`, `Module`, ...) or a Laurel record renamed or moved | The `EVAL-` lines of `default/props.conf` that read it, and the [Fields](#fields) table |
+| The text of a watcher record (`auditd-modular-dnswatch QUERY`, `connwatch ACCEPT`, `procwatch KILLED`, `hostwatch SOCKET_SHELL`, `CPU_NETWORK`, `enumwatch PROCESS_LIST`, `HOST_INFO`, `HOST_SURVEY`, `NAMESPACE_CLONE`, `MEMORY_ACCESS`, `AGENT_CONNECT`, `LISTEN_UNBOUND`, `flowwatch FLOW`, `LARGE_UPLOAD`, `NEW_SENDER`, `collectwatch DEVICE_OPEN` and its other records, `stealthwatch PROGRAM` and its other records, `contwatch START` and its other records) or of an integrity, capacity or enricher message | The `EXTRACT-` lines of `default/props.conf`, and the alert fields |
+| A sign of `KUBE` added or renamed (`rust/src/bin/enrich/detect/cluster.rs`) | The three lists of signs in `EVAL-severity`: `high`, deletions that were only tried, `low` (a sign in none of them is `medium`, and so is each one of DET-203, DET-204 and DET-212 that the condition for these does not leave out), and a line in `tests/splunk/container-records.txt` |
 | The log's path, rotation or first keys (`ID`, then `EVENT`) | `default/inputs.conf`, the index-time settings of `default/props.conf`, `default/transforms.conf` |
 
 Then run `python3 -I tests/splunk/check.py`: it fails when an EventID of `rust/tables.json` is neither in an event
