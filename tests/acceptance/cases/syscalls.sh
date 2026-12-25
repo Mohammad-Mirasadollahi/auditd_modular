@@ -38,7 +38,8 @@ t18() { pysys "$TAG-t18" "libc.mount(b'none', b'/nonexistent-acc', b'tmpfs', 0, 
 # The enricher's log is written after Laurel's: a fixed sleep before reading it failed under load. First an exec with
 # a marker of its own (no $TAG: no checker matches it), then up to 20 s until the marker is in the file; the events
 # of the test came before it. The watchers' own records (procwatch, dnswatch) keep the test's sleep for their delay.
-flush_wait() { # flush_wait <file>
+flush_wait() { # flush_wait <file>; FLUSHED=1: nobody writes to it any more
+  [ -z "${FLUSHED:-}" ] || return 0
   m="flush-$$-$(date +%s%N)"; sh -c ": $m"
   i=0; until tail -c 4000000 "$1" 2>/dev/null | grep -qF "$m" || [ $i -ge 40 ]; do sleep 0.5; i=$((i + 1)); done
 }

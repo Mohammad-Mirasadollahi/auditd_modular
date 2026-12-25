@@ -80,5 +80,4 @@ res(bool(fe) and all(x["EVENT"]["EventID"] == 105 and "DET-052" in x["EVENT"].ge
     "xattr through /sys/fs/cgroup/../.. (another file): kept, EventID 105, DET-052")
 sys.exit(fail)
 PY
-        n=7; [ "$thr" = yes ] && n=8
-        tally 69 "$n"; rm -rf "$d"; }
+        tally 69 8; rm -rf "$d"; }

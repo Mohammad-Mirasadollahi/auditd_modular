@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BIN = os.path.join(ROOT, "rust", "target", "release", "auditd-modular-enrich")
@@ -213,6 +214,20 @@ cases = [
 ]
 for name, got, want in cases:
     check(f"case: {name}", want, got)
+
+# auditd-modular-enrich --config-check knows each object of EVENT that the document or the code names, and the fields of the flow watcher's
+SCALAR = {"EventID", "EventName", "DET", "MITRE"}
+CODE = "".join(open(os.path.join(d, f), encoding="utf-8").read() for d, _, fs in os.walk(os.path.join(ROOT, "rust", "src", "bin", "enrich")) for f in fs if f.endswith(".rs"))
+objects = {n for n in re.findall(r"`EVENT\.([A-Z]\w+)", DOC) + re.findall(r'\.with\("([A-Z]\w+)"', CODE)}
+fields = {"Network." + n for r in table("| Field of `EVENT.Network` | From |") for n in re.findall(r"`([A-Z]\w+)`", r[0])}
+paths = sorted("EVENT." + n + ("" if n in SCALAR or "." in n else ".Id" if n not in ("Process", "Network") else {"Process": ".Image", "Network": ".LocalIp"}[n]) for n in objects | fields)
+rules = "version = 1\n" + "".join(f'[[exclude]]\nname = "r{i}"\neventid = [1]\n[exclude.match]\n"{p}" = {{ is = "x" }}\n"SYSCALL.exe" = {{ is = "/x" }}\n' for i, p in enumerate(paths))
+with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+    f.write(rules)
+    f.flush()
+    r = subprocess.run([BIN, "--config-check", f.name], capture_output=True, text=True, timeout=20)
+check("objects and fields that --config-check does not know", [], sorted(set(re.findall(r"has no field '\w+'", r.stdout + r.stderr))))
+check("--config-check on a rule for each object", (0, True), (r.returncode, len(objects) > 30 and len(fields) > 8))
 
 if FAIL:
     print("\n".join(FAIL))
