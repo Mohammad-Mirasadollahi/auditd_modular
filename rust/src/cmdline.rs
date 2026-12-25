@@ -310,7 +310,7 @@ impl Line {
 
     /// The bytes that it takes in the memory, about.
     pub fn weight(&self) -> usize {
-        self.args.capacity() + self.long.as_ref().map_or(0, |l| std::mem::size_of::<Long>() + l.runs.path.capacity() + l.runs.beside.iter().map(|b| b.capacity()).sum::<usize>())
+        self.args.capacity() + self.long.as_ref().map_or(0, |l| std::mem::size_of::<Long>() + l.runs.path.capacity() + l.runs.class.capacity() + l.runs.beside.iter().map(|b| b.capacity()).sum::<usize>())
     }
 }
 

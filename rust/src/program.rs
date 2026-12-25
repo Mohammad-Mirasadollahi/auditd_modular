@@ -1,6 +1,9 @@
 //! What a process runs: its program file, or the script, inline code or standard input that an interpreter runs. Used by the
 //! enricher (argument lists of exec events) and by the process list watcher (/proc/PID/cmdline).
 
+use std::fmt;
+use serde_core::de::{DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
 use crate::environ::Found;
 use crate::identity::{in_system, LOADER};
 use crate::interpreter::{self, behind_loader, interpreter, looks_beside_its_name, text_is_everywhere, OTHER};
@@ -37,6 +40,10 @@ pub struct Ran {
     pub by: &'static str,
     /// its options in front of the script
     pub options: Seen,
+    /// The name of the script begins in the directory that the process worked in, as `path` has it
+    pub relative: bool,
+    /// The class that Java looks for in `path`
+    pub class: String,
     pub cmd: String,
     /// ID of its exec event ("" when not known)
     pub id: String,
@@ -51,11 +58,13 @@ pub struct Runs {
     pub beside: Vec<String>,
     pub by: &'static str,
     pub options: Seen,
+    pub relative: bool,
+    pub class: String,
 }
 
 impl Runs {
     pub fn into_ran(self, exe: &str, cmd: String, id: &str) -> Ran {
-        Ran { exe: exe.to_string(), path: self.path, kind: self.kind, preload: self.preload, beside: self.beside, by: self.by, options: self.options, cmd, id: id.to_string() }
+        Ran { exe: exe.to_string(), path: self.path, kind: self.kind, preload: self.preload, beside: self.beside, by: self.by, options: self.options, relative: self.relative, class: self.class, cmd, id: id.to_string() }
     }
 }
 
@@ -68,6 +77,8 @@ pub struct Seen(u128);
 pub(crate) const BY_NAME: u8 = b'1';
 /// a bash called sh, ruby --disable=rubyopt
 pub(crate) const BY_NAME_TOO: u8 = b'2';
+/// php -S without a script
+const SERVES: u8 = b'4';
 
 impl Seen {
     pub(crate) fn set(&mut self, letter: u8, on: bool) {
@@ -111,7 +122,7 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
     let Some(by) = interpreter(if many(exe) { name } else { base(exe) }) else { return Runs { path: exe.into(), kind: "file", ..Runs::default() } };
     if by == LOADER {
         let Some((program, more)) = behind_loader(argv) else { return Runs { path: exe.into(), kind: "file", by, ..Runs::default() } };
-        let path = String::from_utf8_lossy(&absolute(program.as_ref(), cwd)).into_owned();
+        let (path, relative) = (String::from_utf8_lossy(&absolute(program.as_ref(), cwd)).into_owned(), !program.as_ref().starts_with(b"/"));
         // (it is looked for where libraries are; or a loader starts a loader that starts ...)
         if !program.as_ref().contains(&b'/') || deep > 4 {
             return Runs { path: format!(".../{}", String::from_utf8_lossy(program.as_ref())), kind: "script", by, preload: more, ..Runs::default() };
@@ -119,7 +130,7 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
         let mut r = run(&path, &mut std::iter::once(program).chain(argv), cwd, deep + 1);
         r.preload |= more;
         match r.kind {
-            "file" => r.kind = "script",
+            "file" => (r.kind, r.relative) = ("script", relative),
             // the interpreter has to be of a package as well as its script
             _ => r.beside.push(path),
         }
@@ -148,6 +159,12 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
         let f = &f[..f.len().min(libc::PATH_MAX as usize)];
         (String::from_utf8_lossy(&absolute(f, cwd)).into_owned(), "script", preload)
     };
+    let (relative, class) = match &program {
+        Program::File(f) | Program::Preload(f) => (!f.as_ref().starts_with(b"/"), String::new()),
+        // (a longer one is none)
+        Program::Class(f) => (false, String::from_utf8_lossy(&f.as_ref()[..f.as_ref().len().min(libc::PATH_MAX as usize)]).into_owned()),
+        _ => Default::default(),
+    };
     let (path, kind, preload) = match program {
         Program::File(f) => script(f.as_ref(), cwd, false),
         Program::Preload(f) => script(f.as_ref(), cwd, true),
@@ -166,7 +183,106 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
     };
     std::mem::take(&mut found.modules).into_iter().for_each(|p| found.put(p));
     beside.append(&mut found.beside);
-    Runs { path, kind, preload: preload || found.code, beside, by, options }
+    Runs { path, kind, preload: preload || found.code, beside, by, options, relative, class }
+}
+
+impl Ran {
+    /// When there is no file at `path`, or a directory: with each of these behind it, it can be the one that runs, and the first one that is there does. Node.js takes a name without its end, it and
+    /// Python a directory, and Java looks for a class there.
+    /// https://docs.python.org/3/using/cmdline.html#cmdoption-arg-script, https://nodejs.org/api/modules.html#all-together (LOAD_AS_FILE, LOAD_AS_DIRECTORY),
+    /// https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html
+    pub fn ends(&self) -> Vec<String> {
+        let class = |n: &str| format!("/{}.class", n.replace('.', "/"));
+        match self.by {
+            // MODULE/CLASS, or a class that is written with "/"
+            _ if self.is_place() => std::iter::once(&self.class[..]).chain(self.class.split_once('/').map(|c| c.1)).map(class).collect(),
+            "python" => vec!["/__main__.py".into()],
+            "node" => [".js", ".json", ".node", "/index.js", "/index.json", "/index.node"].map(String::from).into(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Is it a web server (`php -S ADDRESS`) that runs the files that it is asked for? Then `path` is no file.
+    pub fn serves(&self) -> bool {
+        self.by == "php" && self.options.any(b"S") && self.options.any(&[SERVES])
+    }
+
+    /// Is `path` the first one of the places where Java looks for a class?
+    pub fn is_place(&self) -> bool {
+        self.options.any(&[java::CLASSES])
+    }
+}
+
+/// The file that Node.js runs for a directory: what `main` says in its package.json, when that is a text and not empty. Read as a stream: whoever has written it chooses how much is in there, and a tree of
+/// all values takes up to 150 times as much memory (measured). Err: it is no JSON; or it says `main` twice, or in another spelling ("ma\u0069n"), which one version of Node.js reads and the next one does not
+/// (https://github.com/nodejs/node/blob/v22.12.0/src/node_modules.cc, BindingData::GetPackageJSON(); https://nodejs.org/api/modules.html#folders-as-modules).
+pub fn main_of(package: &[u8]) -> Result<Option<String>, ()> {
+    // (Node.js leaves out the mark that some editors put before a text)
+    let mut d = serde_json::Deserializer::from_slice(package.strip_prefix(b"\xef\xbb\xbf").unwrap_or(package));
+    d.deserialize_map(Package).and_then(|main| d.end().map(|_| main)).map_err(|_| ())
+}
+
+struct Package;
+
+impl<'de> Visitor<'de> for Package {
+    type Value = Option<String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Option<String>, A::Error> {
+        let mut main = None;
+        while let Some(is_main) = a.next_key_seed(IsMain)? {
+            if !is_main {
+                a.next_value::<IgnoredAny>()?;
+            } else if main.replace(a.next_value::<&RawValue>()?.get()).is_some() {
+                return Err(A::Error::custom("twice"));
+            }
+        }
+        Ok(main.filter(|v| v.starts_with('"')).and_then(|v| serde_json::from_str(v).ok()).filter(|v: &String| !v.is_empty()))
+    }
+}
+
+/// Is it the name `main`?
+struct IsMain;
+
+impl<'de> DeserializeSeed<'de> for IsMain {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for IsMain {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a name")
+    }
+
+    fn visit_borrowed_str<E>(self, s: &'de str) -> Result<bool, E> {
+        Ok(s == "main")
+    }
+
+    /// One that has a `\` in it.
+    fn visit_str<E: serde_core::de::Error>(self, s: &str) -> Result<bool, E> {
+        if s == "main" { Err(E::custom("another spelling")) } else { Ok(false) }
+    }
+}
+
+/// A name in this directory as path.resolve() of Node.js has it (https://nodejs.org/api/path.html#pathresolvepaths): ".." takes off the name before it, wherever that one leads.
+pub fn resolved(dir: &str, name: &str) -> String {
+    let mut out = Vec::new();
+    for p in Some(dir).filter(|_| !name.starts_with('/')).into_iter().chain([name]).flat_map(|p| p.split('/')) {
+        match p {
+            "" | "." => {}
+            ".." => _ = out.pop(),
+            p => out.push(p),
+        }
+    }
+    format!("/{}", out.join("/"))
 }
 
 /// The path of a file by its name in the directory `cwd` (when that is known). Behind a name ".." says nothing before someone has looked where that
@@ -576,7 +692,10 @@ fn by_letters<A: Word>(name: &str, o: &Options, args: &mut dyn Iterator<Item = A
         _ if talks => None,
         s if !php => file.or(s),
         // a web server: its script, or what it serves, and for that stands the address
-        s if address.is_some() => s.or(address),
+        s if address.is_some() => {
+            seen.set(SERVES, s.is_none());
+            s.or(address)
+        }
         // code can follow a file, and it is the code that runs then: `php -f FILE -r CODE`
         Some(s) if file.is_some() && s.as_ref() == NOT_KNOWN => Some(s),
         // behind "--" are the arguments of a program from standard input
@@ -827,6 +946,31 @@ pub fn normalize_path(p: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// A container chooses what is in it, and the watcher has 64 MB.
+    #[test]
+    fn what_a_package_names() {
+        let of = |t: &str| main_of(t.as_bytes());
+        let is = |t: &str| Ok(Some(t.to_string()));
+        assert_eq!((of(r#"{"name": "x", "main": "./lib/a.js", "y": [{"main": "b"}]}"#), of(r#" {"main":"a\u0062/\"\n"} "#), of("\u{feff}{\"m\\u0061\": 1, \"main\": \"a\"}")), (is("./lib/a.js"), is("ab/\"\n"), is("a")));
+        assert_eq!(["{}", r#"{"main": 5}"#, r#"{"main": ["a"]}"#, r#"{"main": {"main": "a"}}"#, r#"{"main": null}"#, r#"{"main": ""}"#].map(of), [const { Ok(None) }; 6]);
+        assert_eq!(["", "{", "[]", "5", r#""main""#, r#"{"main": "a"} x"#, r#"{"main": "a", "main": "b"}"#, r#"{"main": 5, "main": "b"}"#, r#"{"ma\u0069n": "a"}"#, r#"{"main": "a", "x": tru}"#].map(of), [const { Err(()) }; 10]);
+        // much of it is none of the memory's business: deep lists, many names, many names that are none
+        let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        for x in [vec![&deep[..]; 5000].join(","), vec!["{}"; 300_000].join(","), vec!["0"; 500_000].join(",")] {
+            let began = std::time::Instant::now();
+            assert_eq!(of(&format!(r#"{{"x": [{}], "main": "a"}}"#, x)), is("a"));
+            assert!(began.elapsed().as_millis() < 500, "{:?}", began.elapsed());
+        }
+        assert_eq!(of(&format!("{{{}}}", vec![r#""":0"#; 200_000].join(","))), Ok(None));
+    }
+
+    #[test]
+    fn a_name_as_node_has_it() {
+        let of = |d: &str, n: &str| resolved(d, n);
+        assert_eq!([of("/app", "lib/a"), of("/app/", "./lib//a/"), of("/app", "../x"), of("/app", "../../../x"), of("/app/b", "."), of("/app", "/x/../y"), of("/", "/a/b/../../c/."), of("/a", "")],
+                   ["/app/lib/a", "/app/lib/a", "/x", "/x", "/app/b", "/y", "/c", "/a"].map(String::from));
+    }
+
     /// `lines`: words, "~" is a blank in one, and behind "=>" what runs. The same for text and for bytes.
     fn runs_as(name: &str, lines: &[&str]) {
         fn say<A: Word>(p: Program<A>) -> String {
@@ -1036,6 +1180,31 @@ mod tests {
             assert_eq!(of(name), path);
         }
         assert_eq!(absolute(b"x/../y", None), b"x/../y");
+    }
+
+    /// What stands on the command line can be no path from the root directory on, no file by itself, or no file at all.
+    #[test]
+    fn what_a_name_can_stand_for() {
+        let of = |exe: &str, line: &str| ran(exe, &line.split(' ').map(String::from).collect::<Vec<_>>(), Some(b"/srv"), "");
+        let (sh, python, node, java, php) = ("/usr/bin/dash", "/usr/bin/python3.14", "/usr/local/bin/node", "/usr/lib/jvm/x/bin/java", "/usr/bin/php8.5");
+        const LD: &str = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2";
+        const NODE_ENDS: &str = ".js .json .node /index.js /index.json /index.node";
+        for (exe, line, path, relative, class, ends) in [
+            (sh, "sh /a/x.sh", "/a/x.sh", false, "", ""), (sh, "sh x.sh", "/srv/x.sh", true, "", ""), (sh, "sh ../x.sh", "/x.sh", true, "", ""), (sh, "sh -c x.sh", "/usr/bin/dash", false, "", ""),
+            (python, "python3 app", "/srv/app", true, "", "/__main__.py"), (python, "python3 /app", "/app", false, "", "/__main__.py"),
+            (node, "node dist/main", "/srv/dist/main", true, "", NODE_ENDS), (node, "node -r ./a.js /app", "/app", false, "", NODE_ENDS),
+            (java, "java -cp /a:/b org.x.Main", "/a", false, "org.x.Main", "/org/x/Main.class"), (java, "java -cp /a org/x/Main", "/a", false, "org/x/Main", "/org/x/Main.class /x/Main.class"),
+            (java, "java Main", "/srv", false, "Main", "/Main.class"), (java, "java -jar /a.jar x", "/a.jar", false, "", ""), (java, "java -jar a.jar", "/srv/a.jar", true, "", ""),
+            (LD, "ld.so bin/x", "/srv/bin/x", true, "", ""), (LD, "ld.so /bin/x", "/bin/x", false, "", ""), (LD, "ld.so /usr/bin/python3 x.py", "/srv/x.py", true, "", "/__main__.py"),
+            (php, "php -S 0:80", "/srv/0:80", true, "", ""), (php, "php -S 0:80 x.php", "/srv/x.php", true, "", ""),
+        ] {
+            let r = of(exe, line);
+            assert_eq!((&r.path[..], r.relative, &r.class[..], r.ends().join(" ")), (path, relative, class, ends.to_string()), "{}", line);
+            assert_eq!((r.is_place(), r.serves()), (!class.is_empty(), line == "php -S 0:80"), "{}", line);
+        }
+        assert!(of(php, "php -S 0:80 -t /srv").serves() && !of(php, "php -4 x.php").serves());
+        // a longer one than any path is not kept
+        assert_eq!(of(java, &format!("java {}", "x.".repeat(5000))).class.len(), libc::PATH_MAX as usize);
     }
 
     /// What the environment would load can be switched off.
