@@ -113,6 +113,15 @@ pub fn path_of(path: &[u8], cwd: Option<&[u8]>, id: Id) -> Option<File> {
     is(std::fs::read_link(&at).ok()?, &at)
 }
 
+/// The path of the directory of a process, when the kernel calls it `id`.
+fn cwd_of(pid: i32, id: Id) -> Option<Vec<u8>> {
+    // the number and the name of the same one: the process can go to another directory in between. O_PATH opens nothing
+    let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(format!("/proc/{}/cwd", pid)).ok()?;
+    let p = format!("/proc/thread-self/fd/{}", dir.as_raw_fd());
+    is_file(&p, id)?;
+    Some(std::fs::read_link(p).ok()?.as_os_str().as_bytes().to_vec())
+}
+
 impl Run {
     fn weight(&self) -> usize {
         self.now.weight() + self.then.as_ref().map_or(0, |p| p.weight()) + self.before.as_ref().map_or(0, |b| b.weight())
@@ -144,11 +153,7 @@ impl Began {
         if t.cwd == t.root {
             return Some(b"/".to_vec());
         }
-        [self.pid, t.ppid].into_iter().find_map(|pid| {
-            let p = format!("/proc/{}/cwd", pid);
-            is_file(&p, t.cwd)?;
-            Some(std::fs::read_link(p).ok()?.as_os_str().as_bytes().to_vec())
-        })
+        [self.pid, t.ppid].into_iter().find_map(|pid| cwd_of(pid, t.cwd))
     }
 
     /// The process as it was then, for one that is gone. `same`: another path by which this file was run.
@@ -1216,5 +1221,24 @@ mod tests {
         p.did(born(100, 5_000_036, 5_000_031, false));
         assert!(p.started(5_000_036).is_none());
         assert_eq!(exe(&mut p, 5_000_036), "/tmp/b");
+    }
+
+    #[test]
+    fn a_directory_never_gets_the_name_of_the_next_one() {
+        // a thread that has a directory of its own, and goes to and fro
+        let (id, tid) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let goer = std::thread::spawn(move || {
+            assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
+            id.send(unsafe { libc::gettid() }).unwrap();
+            while ended.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                ["/usr", "/etc"].iter().for_each(|d| std::env::set_current_dir(d).unwrap());
+            }
+        });
+        let (tid, ids) = (tid.recv().unwrap(), ["/usr", "/etc"].map(|d| (d, process::kernel_id(d).unwrap())));
+        let names: Vec<_> = (0..6000).filter_map(|n| cwd_of(tid, ids[n % 2].1).map(|name| (ids[n % 2].0, name))).collect();
+        drop(end);
+        goer.join().unwrap();
+        assert!(names.len() > 100 && names.iter().all(|(d, name)| d.as_bytes() == &name[..]), "{} {:?}", names.len(), names.iter().find(|(d, name)| d.as_bytes() != &name[..]));
     }
 }
