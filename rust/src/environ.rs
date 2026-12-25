@@ -129,8 +129,8 @@ static ALL: &[Variable] = &[
     v(&["expect"], "DOTDIR", b"n", Place),
     v(&["jimsh"], "JIMLIB", b"", Places(Empty::Nothing)),
     // https://www.gnu.org/software/guile/manual/html_node/Environment-Variables.html
-    v(GUILE, "GUILE_LOAD_PATH", b"", Places(Empty::HereAlone)),
-    v(GUILE, "GUILE_LOAD_COMPILED_PATH", b"", Places(Empty::Here)),
+    v(GUILE, "GUILE_LOAD_PATH", b"", Other(|v, f| guile_path(v, true, f))),
+    v(GUILE, "GUILE_LOAD_COMPILED_PATH", b"", Other(|v, f| guile_path(v, false, f))),
     v(GUILE, "GUILE_EXTENSIONS_PATH", b"", Places(Empty::Here)),
     v(GUILE, "GUILE_SYSTEM_PATH", b"", Places(Empty::Here)),
     v(GUILE, "GUILE_SYSTEM_COMPILED_PATH", b"", Places(Empty::Here)),
@@ -181,8 +181,6 @@ impl Found<'_> {
         for p in list.split(|c| *c == b':') {
             match p {
                 b"" if empty == Empty::Nothing || list.is_empty() && empty != Empty::HereAlone => {}
-                // the usual ones (of guile)
-                b"..." => {}
                 _ => self.place(p),
             }
         }
@@ -237,6 +235,11 @@ fn prompt(value: &[u8], f: &mut Found) {
 fn desktop(value: &[u8], f: &mut Found) {
     const USUAL: &[&[u8]] = &[b"/usr/local/share", b"/usr/share", b"/var/lib/snapd/desktop", b"/var/lib/flatpak/exports/share"];
     value.split(|c| *c == b':').filter(|p| !p.is_empty() && !USUAL.contains(&p.strip_suffix(b"/").unwrap_or(p))).for_each(|p| f.place(p));
+}
+
+/// "..." stands for the usual places here; in any other list it is a directory with that name. `alone`: an empty list is the directory of the process.
+fn guile_path(value: &[u8], alone: bool, f: &mut Found) {
+    value.split(|c| *c == b':').filter(|p| *p != b"..." && (alone || !value.is_empty())).for_each(|p| f.place(p));
 }
 
 fn tcl_list(value: &[u8], f: &mut Found) {
@@ -406,9 +409,9 @@ mod tests {
     #[test]
     fn what_a_variable_brings() {
         let py = |line: &str, env: &str| adds("/usr/bin/python3.14", &format!("{} /usr/bin/a", line), &[env]);
-        assert_eq!(["PYTHONPATH=/tmp", "PYTHONPATH=/tmp:/usr/share", "PYTHONPATH=", "PYTHONPATH=/usr/lib:", "PYTHONPATH=lib", "PYTHONHOME=/tmp", "PYTHONPLATLIBDIR=lib64", "PYTHONPLATLIBDIR=../../tmp/x", "PYTHONUSERBASE=/tmp",
+        assert_eq!(["PYTHONPATH=/tmp", "PYTHONPATH=/tmp:/usr/share", "PYTHONPATH=", "PYTHONPATH=/usr/lib:", "PYTHONPATH=lib", "PYTHONPATH=...:/usr/lib", "PYTHONHOME=/tmp", "PYTHONPLATLIBDIR=lib64", "PYTHONPLATLIBDIR=../../tmp/x", "PYTHONUSERBASE=/tmp",
                     "PYTHONPYCACHEPREFIX=/tmp", "PYTHONINSPECT=1", "PYTHONEXECUTABLE=/tmp/v/bin/python", "PYTHONEXECUTABLE=/usr/bin/python3", "__PYVENV_LAUNCHER__=/tmp/v/bin/python", "PYTHONWARNINGS=ignore", "PERL5LIB=/tmp"].map(|e| py("python3", e)),
-                   ["/tmp", "/tmp /usr/share", "", "/usr/lib /srv/w", "/srv/w/lib", "/tmp", "", "code", "/tmp", "/tmp", "code", "/tmp/v/bin/python", "", "/tmp/v/bin/python", "", ""]);
+                   ["/tmp", "/tmp /usr/share", "", "/usr/lib /srv/w", "/srv/w/lib", "/srv/w/... /usr/lib", "/tmp", "", "code", "/tmp", "/tmp", "code", "/tmp/v/bin/python", "", "/tmp/v/bin/python", "", ""]);
         assert_eq!([("python3 -E", "PYTHONPATH=/tmp"), ("python3 -I", "PYTHONPATH=/tmp"), ("python3 -s", "PYTHONPATH=/tmp"), ("python3 -s", "PYTHONUSERBASE=/tmp"), ("python3 -E", "PYTHONUSERBASE=/tmp"), ("python3 -I", "PYTHONEXECUTABLE=/tmp/x")].map(|x| py(x.0, x.1)),
                    ["", "", "/tmp", "", "/tmp", "/tmp/x"]);
         let perl = |line: &str, env: &str| adds("/usr/bin/perl", &format!("{} /usr/bin/a", line), &[env]);
@@ -459,7 +462,7 @@ mod tests {
             ("tclsh8.6", "tclsh", "TCL_LIBRARY=/tmp", "/tmp"), ("tclsh8.6", "tclsh", "TCLLIBPATH=/tmp~/usr/share", "/tmp /usr/share"), ("tclsh8.6", "tclsh", "TCLLIBPATH={/tmp/a~b}", "code"),
             ("tclsh8.6", "tclsh", "TCL8_6_TM_PATH=/tmp", "/tmp"), ("tclsh8.6", "tclsh", "TCL8.6_TM_PATH=/tmp", "/tmp"), ("expect", "expect", "DOTDIR=/tmp", "/tmp"), ("expect", "expect -n", "DOTDIR=/tmp", ""),
             ("wish8.6", "wish", "TK_LIBRARY=/tmp", "/tmp"), ("jimsh", "jimsh", "JIMLIB=/tmp", "/tmp"),
-            ("guile-3.0", "guile", "GUILE_LOAD_PATH=/tmp:...", "/tmp"), ("guile-3.0", "guile", "GUILE_LOAD_PATH=", "/srv/w"), ("guile-3.0", "guile", "GUILE_LOAD_COMPILED_PATH=", ""), ("guile-3.0", "guile", "XDG_CACHE_HOME=/tmp", "/tmp"),
+            ("guile-3.0", "guile", "GUILE_LOAD_PATH=/tmp:...", "/tmp"), ("guile-3.0", "guile", "GUILE_LOAD_PATH=...:", "/srv/w"), ("guile-3.0", "guile", "GUILE_EXTENSIONS_PATH=...", "/srv/w/..."), ("guile-3.0", "guile", "GUILE_LOAD_PATH=", "/srv/w"), ("guile-3.0", "guile", "GUILE_LOAD_COMPILED_PATH=", ""), ("guile-3.0", "guile", "XDG_CACHE_HOME=/tmp", "/tmp"),
             ("gawk", "gawk -f", "AWKPATH=/tmp", "/tmp"), ("gawk", "gawk -f", "AWKPATH=:/usr/share/awk", "/srv/w /usr/share/awk"), ("gawk", "gawk -f", "AWKPATH=", ""), ("gawk", "gawk -c -f", "AWKPATH=/tmp", ""),
         ] {
             assert_eq!(of(exe, line, env), brings, "{} {}", line, env);
