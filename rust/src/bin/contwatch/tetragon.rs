@@ -62,7 +62,7 @@ use auditd_modular::starts::{self, Began, Id, Then, STARTS_KB};
 use auditd_modular::tracefs::{Changed, Switched, Tracefs};
 use crate::files::{self, Names};
 use crate::image::{patient, PATIENCE};
-use crate::kernel::{root_of_host, words, Did, Event, Is, Spaces, What, KTHREAD, OVERLAY};
+use crate::kernel::{root_of_host, words, Did, Event, Is, Spaces, What, KTHREAD, OVERLAY, TMPFS};
 use crate::sensor::Sensor;
 use crate::table::mnt_of;
 use crate::writer::{behind_hole, open_file, opened, Far, Fled, Server};
@@ -490,7 +490,6 @@ fn status<'a>(s: &'a str, name: &str) -> &'a str {
 
 /// So much of a list of mounts: a container can make very many, and it is read for each program
 const MOUNTS: u64 = 1 << 18;
-const TMPFS: u64 = libc::TMPFS_MAGIC as u64;
 
 /// The number of a program file that has no name in any directory: only of such a one the line has it (initProcessInternalExec()).
 fn unlinked(p: &Value) -> Option<u64> {

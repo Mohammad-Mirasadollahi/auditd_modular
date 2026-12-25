@@ -15,7 +15,7 @@
 //! https://github.com/moby/moby/blob/master/daemon/graphdriver/overlay2/overlay.go (Get).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -23,11 +23,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use auditd_modular::process::{lines, mount_point};
+use auditd_modular::process::{kernel_dev, lines, mount_point};
+use auditd_modular::told::number;
 use crate::files::Names;
+use crate::kernel::{BTRFS, OVERLAY, TMPFS};
 use crate::posture::places;
 
 /// The answer for a file that is larger is kept: it is compared as a whole, which can take a second
@@ -37,8 +39,9 @@ const KEPT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mount {
-    /// its own number
+    /// its own number, and that of the mount that it lies on
     pub(crate) id: u64,
+    above: u64,
     /// the number of its file system, as the kernel has it
     pub(crate) dev: u32,
     /// the directory of the file system that is mounted
@@ -55,13 +58,118 @@ pub(crate) struct Mount {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct View {
     pub(crate) mounts: Vec<Mount>,
+    /// The one that was its root directory when its first program started, and what that is made of. Something in there can mount another one on it, which the processes that are there do not notice,
+    /// or put one in its place (pivot_root(2)): that is not what the container came with
+    root: Option<Mount>,
     layers: Option<Layers>,
     /// Its root directory, as the links of /proc have it: "/", unless the runtime used chroot(2) in place of pivot_root(2)
     top: String,
-    /// the numbers of the file systems that were mounted by what runs in there
-    pub(crate) made: std::collections::HashSet<u32>,
+    pub(crate) made: Made,
     /// about so many bytes of memory, see Table::sees()
     pub(crate) size: usize,
+}
+
+/// File systems that have no programs, or where the time of a file is the clock of this kernel. On all others it is what somebody likes: who serves it (FUSE, NFS), or has made the disk or the image
+pub(crate) const TIMELY: &[&str] = &["tmpfs", "ramfs", "hugetlbfs", "devtmpfs", "devpts", "mqueue", "proc", "sysfs", "cgroup", "cgroup2", "debugfs", "tracefs", "securityfs", "bpf", "efivarfs", "configfs", "pstore", "fusectl", "binfmt_misc",
+                                     "autofs", "rpc_pipefs", "selinuxfs"];
+
+/// The numbers of the file systems that were mounted by what runs in a container, and on which the time of a file is what somebody likes; and whether there is one whose number was not told. The kernel has
+/// a million numbers. A container has one such set, which all lists of its mounts share: also those that another thread still has.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Made(Arc<Mutex<(HashSet<u32>, bool)>>);
+
+impl Made {
+    fn set(&self) -> std::sync::MutexGuard<'_, (HashSet<u32>, bool)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `dev`: its number, when that is known.
+    pub(crate) fn adds(&self, dev: Option<u32>) {
+        let mut s = self.set();
+        s.1 |= dev.is_none();
+        s.0.extend(dev);
+    }
+
+    pub(crate) fn has(&self, dev: u32) -> bool {
+        self.set().0.contains(&dev)
+    }
+
+    pub(crate) fn unnumbered(&self) -> bool {
+        self.set().1
+    }
+
+    pub(crate) fn none(&self) -> bool {
+        let s = self.set();
+        s.0.is_empty() && !s.1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.set().0.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear(&self) {
+        *self.set() = Default::default();
+    }
+}
+
+impl PartialEq for Made {
+    fn eq(&self, other: &Made) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.set() == *other.set()
+    }
+}
+
+/// What a file is known by, as stat(2) and statfs(2) tell it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Facts {
+    /// When it was changed last, in nanoseconds of the time of the day. 0: nobody knows it. i64::MAX: its file system did not say so in time. It could be hiding something, so that counts as a moment ago
+    pub(crate) changed: i64,
+    len: u64,
+    /// the kind of its file system, and the number of that; 0: not known
+    pub(crate) magic: u64,
+    dev: u32,
+}
+
+impl Facts {
+    /// What the kernel has told of a program.
+    pub(crate) fn told(changed: i64, magic: u64) -> Facts {
+        Facts { changed, magic, ..Facts::default() }
+    }
+
+    /// Of a directory, a pipe or a device only where it lies.
+    fn of(f: &std::fs::File) -> Option<Facts> {
+        let m = f.metadata().ok()?;
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        let told = unsafe { libc::fstatfs(f.as_raw_fd(), &mut s) } == 0;
+        let (len, changed) = if m.is_file() { moment(&m) } else { (0, 0) };
+        Some(Facts { changed, len, magic: if told { s.f_type as u64 } else { 0 }, dev: kernel_dev(m.dev()) })
+    }
+}
+
+/// The length of a file, and when it was changed last.
+fn moment(m: &std::fs::Metadata) -> (u64, i64) {
+    (m.len(), m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec()))
+}
+
+/// What a process finds at a path.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Found {
+    /// where it is, as the container calls it, with the links on the way resolved
+    pub(crate) path: String,
+    /// it is still there; also when nobody can say it
+    pub(crate) there: bool,
+    /// ... else these are those of its directory
+    pub(crate) file: Facts,
+    /// there was no answer in time, or it was not asked for any more
+    pub(crate) silent: bool,
+}
+
+impl Found {
+    /// Nobody has looked.
+    pub(crate) fn named(path: &str) -> Found {
+        Found { path: path.to_string(), there: true, file: Facts::default(), silent: false }
+    }
 }
 
 /// Directories of the host.
@@ -126,23 +234,101 @@ pub(crate) const MOUNTS_OF_HOST: (usize, usize) = (32768, 8 << 20);
 /// ... and so many are left to a container when the lists of all containers together take too much
 const FEW: usize = 64;
 
-/// The mounts of a process. Of too many those of its root directory are still found: what lies on that is asked for most.
+/// Of each second so much time of the processor may it take to read the mounts of one namespace, and those of all; and for one list there is always so much, unless its own namespace has used up what it may.
+/// An ordinary user can make very many mounts, and a thousand processes that have them, and each of these is asked for.
+const LISTS: Duration = Duration::from_millis(50);
+const ALL_LISTS: Duration = Duration::from_millis(250);
+const ONE_LIST: Duration = Duration::from_millis(5);
+
+/// How long the lists were read since then: that of each namespace, and all.
+#[derive(Default)]
+struct Reads {
+    since: Option<Instant>,
+    of: HashMap<u32, Duration>,
+    all: Duration,
+}
+
+thread_local!(static READS: RefCell<Reads> = RefCell::default());
+
+/// The time of the processor that this thread has used (clock_gettime(2)). What else the host has to do does not count.
+pub(crate) fn used() -> Duration {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// The mounts of a process line by line, as long as there is time for those of its namespace.
+struct List {
+    lines: Option<Box<dyn Iterator<Item = String>>>,
+    mnt: u32,
+    began: Duration,
+    may: Duration,
+    n: usize,
+    /// the time is over: what was not found can be in the rest
+    cut: bool,
+}
+
+impl List {
+    fn of(pid: i32) -> List {
+        let (mnt, began) = (std::fs::metadata(format!("/proc/{}/ns/mnt", pid)).map_or(0, |m| m.ino() as u32), used());
+        let may = READS.with_borrow_mut(|r| {
+            if r.since.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+                *r = Reads { since: Some(Instant::now()), ..Reads::default() };
+            }
+            let own = LISTS.saturating_sub(r.of.get(&mnt).copied().unwrap_or_default());
+            if own.is_zero() { own } else { own.min(ALL_LISTS.saturating_sub(r.all).max(ONE_LIST)) }
+        });
+        let lines = (!may.is_zero()).then(|| Box::new(lines(format!("/proc/{}/mountinfo", pid))) as Box<dyn Iterator<Item = String>>);
+        List { cut: lines.is_none(), lines, mnt, began, may, n: 0 }
+    }
+}
+
+impl Iterator for List {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        self.n += 1;
+        self.cut |= self.n % 64 == 0 && used().saturating_sub(self.began) >= self.may;
+        if self.cut { None } else { self.lines.as_mut()?.next() }
+    }
+}
+
+impl Drop for List {
+    fn drop(&mut self) {
+        let took = used().saturating_sub(self.began);
+        READS.with_borrow_mut(|r| {
+            *r.of.entry(self.mnt).or_default() += took;
+            r.all += took;
+        });
+    }
+}
+
+/// The mounts of a process. Of too many the root directory is still looked for: what lies on that is asked for most.
 pub(crate) fn mounts(pid: i32, most: (usize, usize)) -> Vec<Mount> {
-    let (mut all, mut size) = (Vec::new(), 0);
-    for l in lines(format!("/proc/{}/mountinfo", pid)) {
+    let (mut all, mut size, mut root) = (Vec::new(), 0, false);
+    // for those of the host there is always time
+    let list: Box<dyn Iterator<Item = String>> = if pid == 1 { Box::new(lines("/proc/1/mountinfo")) } else { Box::new(List::of(pid)) };
+    for l in list {
+        let is_root = l.split(' ').nth(4) == Some("/");
         if all.len() >= most.0 || size >= most.1 {
-            if l.split(' ').nth(4) != Some("/") {
+            if root {
+                break;
+            }
+            if !is_root {
                 continue;
             }
-            // a root directory above another one counts, and not each of a thousand
-            if let Some(i) = all.iter().rposition(|m: &Mount| m.point == "/") {
-                all.remove(i);
-            }
         }
-        size += l.len();
+        (size, root) = (size + l.len(), root || is_root);
         all.extend(mount(&l));
     }
     all
+}
+
+/// Does a process have an overlay with this number twice at the same place?
+pub(crate) fn on_itself(pid: i32, dev: u32) -> bool {
+    let (dev, mut places) = (format!("{}:{}", dev >> 20, dev & 0xfffff), HashSet::new());
+    let mut all = List::of(pid).filter(|l| l.split(' ').nth(2) == Some(&dev) && l.contains(" - overlay "));
+    all.any(|l| !places.insert(number(l.split(' ').nth(4))))
 }
 
 /// The number of the mount that a file lies on. The file system is not asked: it may not answer. statx(2) has it since Linux 5.8, this one since 3.15
@@ -161,7 +347,7 @@ pub(crate) fn mount(line: &str) -> Option<Mount> {
     let (major, minor) = a.get(2)?.split_once(':')?;
     let text = |s: &str| mount_point(s).to_string_lossy().into_owned();
     let kind = b.next()?.to_string();
-    Some(Mount { id: a.first()?.parse().ok()?, dev: major.parse::<u32>().ok()? << 20 | minor.parse::<u32>().ok()?, root: text(a.get(3)?), point: text(a.get(4)?), read_only: a.get(5)?.split(',').any(|o| o == "ro"),
+    Some(Mount { id: a.first()?.parse().ok()?, above: a.get(1)?.parse().ok()?, dev: major.parse::<u32>().ok()? << 20 | minor.parse::<u32>().ok()?, root: text(a.get(3)?), point: text(a.get(4)?), read_only: a.get(5)?.split(',').any(|o| o == "ro"),
                  from: text(b.next()?), options: b.next().filter(|_| kind == "overlay").unwrap_or("").to_string(), kind })
 }
 
@@ -399,9 +585,14 @@ fn same(a: &std::fs::File, b: &std::fs::File) -> Option<bool> {
 }
 
 impl View {
+    /// Those that are there, and the root directory that was there first.
+    fn all(&self) -> impl Iterator<Item = &Mount> {
+        self.mounts.iter().chain(&self.root)
+    }
+
     /// Is the file system with this number an overlay that is mounted in there?
     pub(crate) fn is_overlay(&self, dev: u32) -> bool {
-        self.mounts.iter().any(|m| m.dev == dev && m.kind == "overlay")
+        self.all().any(|m| m.dev == dev && m.kind == "overlay")
     }
 
     /// Does this file lie in the directory that overlayfs keeps for itself? By the number of that; when it is not told (`dir` 0) by the names.
@@ -416,17 +607,40 @@ impl View {
     }
 
     pub(crate) fn from(mounts: Vec<Mount>) -> View {
-        let layers = mounts.iter().rev().find(|m| m.point == "/").filter(|m| m.kind == "overlay").and_then(|m| layers(&m.options));
+        // what was mounted on the root directory is called "/" too, but it lies on that one, or on another one like itself
+        let on: HashSet<u64> = mounts.iter().filter(|m| m.point == "/").map(|m| m.id).collect();
+        let root = mounts.iter().find(|m| m.point == "/" && (m.above == m.id || !on.contains(&m.above))).cloned();
+        View::with(root, mounts)
+    }
+
+    fn with(root: Option<Mount>, mounts: Vec<Mount>) -> View {
+        let layers = root.as_ref().filter(|m| m.kind == "overlay").and_then(|m| layers(&m.options));
         // each text is a piece of memory of its own
-        let size = mounts.iter().map(|m| std::mem::size_of::<Mount>() + 5 * 16 + m.root.len() + m.point.len() + m.kind.len() + m.from.len() + 2 * m.options.len()).sum();
-        View { mounts, layers, top: "/".into(), made: Default::default(), size }
+        let size = mounts.iter().chain(&root).map(|m| std::mem::size_of::<Mount>() + 5 * 16 + m.root.len() + m.point.len() + m.kind.len() + m.from.len() + 2 * m.options.len()).sum();
+        View { mounts, root, layers, top: "/".into(), made: Made::default(), size }
+    }
+
+    /// The first list of a container. `dev`: the overlay that was its root directory when its first program started: that one can have put another one in its place before the list was read. 0: not known.
+    pub(crate) fn first(self, dev: u32) -> View {
+        match self.mounts.iter().find(|m| m.dev == dev && m.kind == "overlay") {
+            Some(m) if dev != 0 && self.overlay() != dev => View { top: self.top, ..View::with(Some(Mount { point: "/".into(), ..m.clone() }), self.mounts) },
+            _ => self,
+        }
+    }
+
+    /// A list that was read after this one: what was the root directory first stays that.
+    pub(crate) fn after(self, first: &View) -> View {
+        if first.root.is_none() {
+            return self;
+        }
+        View { root: first.root.clone(), layers: first.layers.clone(), top: first.top.clone(), ..self }
     }
 
     /// The first ones only, and the root directory. None: there are no more.
     pub(crate) fn cut(&self) -> Option<View> {
-        let last = self.mounts.iter().rposition(|m| m.point == "/");
-        let few = || self.mounts.iter().enumerate().filter(|(i, _)| *i < FEW || Some(*i) == last).map(|(_, m)| m.clone()).collect();
-        (self.mounts.len() > FEW + 1).then(|| View { top: self.top.clone(), made: self.made.clone(), ..View::from(few()) })
+        let root = self.root.as_ref().map(|m| m.id);
+        let few = || self.mounts.iter().enumerate().filter(|(i, m)| *i < FEW || Some(m.id) == root).map(|(_, m)| m.clone()).collect();
+        (self.mounts.len() > FEW + 1).then(|| View { made: self.made.clone(), ..View::from(few()).after(self) })
     }
 
     /// Does the program of a process lie on one of the mounts that it has? A runtime that has made a container and waits in there is still the program of the
@@ -437,9 +651,14 @@ impl View {
 
     /// ... on one of those that this other process has? After chroot(2) the list of one has only those below its new root directory, and not what that lies on.
     pub(crate) fn runs_in(pid: i32, other: i32) -> Option<bool> {
-        let id = mount_id(&format!("/proc/{}/exe", pid))?;
-        let listed = lines(format!("/proc/{}/mountinfo", other)).any(|l| l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id));
-        Some(listed || mount_id(&format!("/proc/{}/root", other)) == Some(id))
+        View::has(other, mount_id(&format!("/proc/{}/exe", pid))?)
+    }
+
+    /// Does this process have the mount with this number? None: there are too many of them to say it.
+    pub(crate) fn has(pid: i32, id: u64) -> Option<bool> {
+        let mut all = List::of(pid);
+        let there = all.any(|l| l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)) || mount_id(&format!("/proc/{}/root", pid)) == Some(id);
+        Some(there).filter(|t| *t || !all.cut)
     }
 
     /// The directory that a process works in lies on none of the mounts that it has: it was given one of the host, and all others are above that one.
@@ -447,29 +666,35 @@ impl View {
     pub(crate) fn works_outside(pid: i32) -> bool {
         let of = |what: &str| mount_id(&format!("/proc/{}/{}", pid, what));
         let Some(id) = of("cwd").filter(|id| of("root") != Some(*id)) else { return false };
-        let mut own = lines(format!("/proc/{}/mountinfo", pid)).filter_map(|l| l.split(' ').next()?.parse::<u64>().ok()).peekable();
-        own.peek().is_some() && !own.any(|m| m == id)
+        let (mut own, mut n) = (List::of(pid), 0);
+        let there = own.any(|l| {
+            n += 1;
+            l.split(' ').next().and_then(|n| n.parse().ok()) == Some(id)
+        });
+        n > 0 && !there && !own.cut
     }
 
-    fn root(&self) -> Option<&Mount> {
-        self.mounts.iter().rev().find(|m| m.point == "/")
+    /// Is this the root directory of the container, by the link of proc(5) and the number of its file system?
+    pub(crate) fn is_root(&self, link: &Path, dev: u32) -> bool {
+        link == Path::new(&self.top) && self.root.as_ref().map_or(false, |r| r.dev == dev)
     }
 
     /// The number of the overlay that is its root directory; 0: that is none.
     pub(crate) fn overlay(&self) -> u32 {
-        self.root().filter(|m| m.kind == "overlay").map_or(0, |m| m.dev)
+        self.root.as_ref().filter(|m| m.kind == "overlay").map_or(0, |m| m.dev)
     }
 
-    /// Does the host have the same overlay mounted? Another one with this number has other layers.
+    /// Does the host have the same overlay mounted? Another one with this number has other layers. The first word can be changed: "rw", "ro".
     pub(crate) fn overlay_on(&self, host: &[Mount]) -> bool {
-        self.root().map_or(false, |r| host.iter().any(|m| m.dev == r.dev && m.options == r.options))
+        let made = |m: &Mount| m.options.split_once(',').map(|o| o.1.to_string());
+        self.root.as_ref().map_or(false, |r| host.iter().any(|m| m.dev == r.dev && made(m) == made(r)))
     }
 
     /// Is this file, that a process of the host runs, one of the container? On its overlay it is by whatever way it was reached (/proc/PID/root, the directory
     /// of the engine); or it lies in one of its layers, or in the directory of the host that is its root. A layer of an image is one of each container that is
     /// made from it, and of those that only read there one is as good as another: a process can see the names of its layers in its own list of mounts.
     pub(crate) fn holds(&self, dev: u32, path: &str, host: &[Mount]) -> bool {
-        let Some(root) = self.root() else { return false };
+        let Some(root) = &self.root else { return false };
         if root.kind == "overlay" {
             return dev != 0 && dev == root.dev || self.layers.as_ref().map_or(false, |l| l.have(Path::new(path)));
         }
@@ -482,13 +707,12 @@ impl View {
     }
 
     /// Where a file of this container came from that a process of the host runs, as far as its path says which one it is: by the directory where the host has the same
-    /// overlay, by that of a layer, by the root directory of a process, or by a directory of the host that the container has. `whose`: as for patient().
-    pub(crate) fn from_host(&self, path: &str, host: &[Mount], whose: u32) -> Option<From> {
+    /// overlay, by that of a layer, or by a directory of the host that the container has. `inside`: it leads through a process of the container, and this is what that one calls it. `whose`: as for patient().
+    pub(crate) fn from_host(&self, path: &str, inside: Option<&str>, host: &[Mount], whose: u32) -> Option<From> {
         let below = |dir: &str| path.strip_prefix(dir.trim_end_matches('/')).filter(|r| r.starts_with('/'));
         let mounted = covering(host, path).filter(|m| m.dev == self.overlay() && m.root == "/").and_then(|m| below(&m.point));
         let own = mounted.or_else(|| below(self.layers.as_ref()?.upper.to_str()?));
-        let by_process = || path.strip_prefix("/proc/")?.split_once('/')?.1.strip_prefix("root").filter(|r| r.starts_with('/'));
-        match own.or_else(by_process) {
+        match own.or(inside) {
             Some(file) => match self.mount_of(file).filter(|m| own.is_none() && m.point != "/") {
                 Some(m) => Some(if m.kind == "tmpfs" { From::Memory } else { From::Volume }),
                 None => self.layers.as_ref().map(|_| self.from_layers(file, None, whose)),
@@ -498,23 +722,50 @@ impl View {
         }
     }
 
-    /// What is mounted where this file lies.
+    /// What is mounted where this file lies, for one that has the root directory of the container.
     pub(crate) fn mount_of(&self, path: &str) -> Option<&Mount> {
-        covering(&self.mounts, path)
+        covering(&self.mounts, path).filter(|m| m.point != "/").or(self.root.as_ref())
     }
 
-    /// Does this file lie on a file system that was mounted by what runs in the container?
-    pub(crate) fn on_its_own(&self, path: &str) -> bool {
-        self.mount_of(path).map_or(false, |m| self.made.contains(&m.dev))
+    /// Was the file system with this number mounted by what runs in the container? One whose number was not told is not in the list of the mounts: that is older, or the mount is in a mount namespace of
+    /// its own. The number can also be that of one that is gone by now: a mount without files that somebody likes to be old says nothing of a file on another kind of file system (`magic`).
+    pub(crate) fn is_made(&self, dev: u32, magic: u64) -> bool {
+        let listed = || self.all().any(|m| m.dev == dev && (magic == TMPFS || !TIMELY.contains(&&m.kind[..])));
+        self.made.has(dev) || dev != 0 && self.made.unnumbered() && !listed()
+    }
+
+    /// Does this file lie on such a one?
+    pub(crate) fn on_its_own(&self, path: &str, file: &Facts) -> bool {
+        // of these stat(2) can have another number than the list of the mounts
+        let dev = if matches!(file.magic, OVERLAY | BTRFS) { 0 } else { file.dev };
+        self.mount_of(path).map_or(false, |m| self.made.has(m.dev)) || self.is_made(dev, file.magic)
     }
 
     /// What a file on the overlay that is the root of the container is: the file in the layer that is written to, compared with that of the image.
     /// `known`: the kernel has seen it in that layer when it ran, by this number there (0: not known). `whose`: as for patient().
     pub(crate) fn from_layers(&self, path: &str, known: Option<u64>, whose: u32) -> From {
-        let Some(l) = self.layers.clone() else { return From::Unknown };
-        let path = path.to_string();
+        self.shown(path, known, None, whose).unwrap_or_else(|other| other)
+    }
+
+    /// The same of the file that a process runs, or has at this path (`own`). One that has mounts of its own, or another root directory than the container, can have another file there than the overlay: then
+    /// Err says where that one came from. So can the container itself, when the list of its mounts is a moment older.
+    pub(crate) fn shown(&self, path: &str, known: Option<u64>, own: Option<Facts>, whose: u32) -> Result<From, From> {
+        let Some(l) = self.layers.clone() else { return Ok(From::Unknown) };
+        let (path, dev) = (path.to_string(), self.overlay());
+        let ask = move || {
+            let Some(own) = own.filter(|o| o.dev != 0) else { return Ok(l.from(&path, known)) };
+            // where the layers lie on several file systems a file has the number of its layer (overlayfs.rst, "Inode properties")
+            if own.dev != dev && (own.magic != OVERLAY || l.on_one()) {
+                return Err(if own.magic == TMPFS { From::Memory } else { From::Volume });
+            }
+            match l.from(&path, known) {
+                // another file of the overlay is mounted on that of the image
+                From::Image if own.changed != 0 && l.shows(&path).map_or(false, |f| f != (own.len, own.changed)) => Err(From::Changed),
+                from => Ok(from),
+            }
+        };
         // the layers of an image can be on a file system that fetches them from the registry as they are needed
-        patient(whose, COMPARE, move || l.from(&path, known)).unwrap_or(From::Unknown)
+        patient(whose, COMPARE, ask).unwrap_or(Ok(From::Unknown))
     }
 
     /// Something else may be at the path of a program by now: is what ran another file than the one that the image has there? By its content as long as it runs (`exe`: the link to
@@ -537,10 +788,11 @@ impl View {
         patient(eyes.mnt, COMPARE, ask).unwrap_or(false)
     }
 
-    /// Where a file is, as the container calls it, with the links on the way resolved, and whether it is still there. None: nobody is left to look with.
-    pub(crate) fn real(&self, eyes: Eyes, path: &str) -> Option<(String, bool)> {
-        let (path, top) = (path.to_string(), self.top.clone());
-        patient(eyes.mnt, PATIENCE, move || {
+    /// What a process finds at this path. A name alone is known when nobody is left to look with.
+    pub(crate) fn find(&self, eyes: Eyes, path: &str) -> Found {
+        let (name, top) = (path.to_string(), self.top.clone());
+        let look = move || {
+            let path = name;
             let inside = |name: &str| name.strip_prefix(top.trim_end_matches('/')).filter(|p| p.starts_with('/')).unwrap_or(name).to_string();
             // as the kernel calls it, with a mark behind it when its name was removed: it can have another one still. A pipe has no name
             let of = |f: std::fs::File| {
@@ -552,17 +804,33 @@ impl View {
             };
             // the file that is open there, for a script that was started by its descriptor (fexecve(3)): the container need not have the path for that
             let open = ["/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"].iter().find_map(|d| path.strip_prefix(d)?.parse::<u32>().ok());
-            let (found, there) = if let Some(n) = open {
-                of(std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(format!("/proc/{}/fd/{}", eyes.pid, n)).ok()?)?
+            let facts = |f: &std::fs::File| Facts::of(f).unwrap_or_default();
+            let (file, (found, there)) = if let Some(n) = open {
+                let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(format!("/proc/{}/fd/{}", eyes.pid, n)).ok()?;
+                (facts(&f), of(f)?)
             } else if let Some(f) = eyes.open(&path) {
-                of(f)?
+                (facts(&f), of(f)?)
             } else {
                 let (dir, name) = path.rsplit_once('/')?;
-                (format!("{}/{}", of(eyes.open(dir)?)?.0.trim_end_matches('/'), name), false)
+                let d = eyes.open(dir)?;
+                (facts(&d), (format!("{}/{}", of(d)?.0.trim_end_matches('/'), name), false))
             };
-            Some((inside(&found), there))
-        })?
+            Some(Found { path: inside(&found), there, file, silent: false })
+        };
+        match ask(eyes.mnt, PATIENCE, look) {
+            Ok(found) => found.unwrap_or_else(|| Found::named(path)),
+            Err(why) => Found { silent: true, file: Facts { changed: if why == Silent::Late { i64::MAX } else { 0 }, ..Facts::default() }, ..Found::named(path) },
+        }
     }
+}
+
+/// The file that a process runs. None: it is gone, or it runs another one by now (`exe`: the link to it, as it was read before).
+pub(crate) fn running(eyes: Eyes, exe: &[u8]) -> Option<Facts> {
+    let (link, exe) = (format!("/proc/{}/exe", eyes.pid), exe.to_vec());
+    patient(eyes.mnt, PATIENCE, move || {
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(&link).ok()?;
+        Facts::of(&f).filter(|_| std::fs::read_link(&link).map_or(false, |l| l.as_os_str().as_bytes() == exe))
+    })?
 }
 
 /// Does this file lie in the layer? Docker names one by a short link: .../overlay2/l/ABC, which leads to .../overlay2/ID/diff.
@@ -590,6 +858,22 @@ impl Layers {
 
     fn image(&self, path: &str) -> There {
         self.lower.iter().map(|d| self.at(d, path)).find(|t| !matches!(t, There::Nothing)).unwrap_or(There::Nothing)
+    }
+
+    /// The length and the time of the file that the overlay has at this path.
+    fn shows(&self, path: &str) -> Option<(u64, i64)> {
+        let here = match self.at(&self.upper, path) {
+            There::Nothing => self.image(path),
+            here => here,
+        };
+        if let There::File(f) = here { f.metadata().ok().map(|m| moment(&m)) } else { None }
+    }
+
+    /// Do all layers lie on the same file system?
+    fn on_one(&self) -> bool {
+        let of = |d: &PathBuf| std::fs::metadata(d).ok().map(|m| m.dev());
+        let own = of(&self.upper);
+        own.is_some() && self.lower.iter().all(|d| of(d) == own)
     }
 
     fn from(&self, path: &str, known: Option<u64>) -> From {
@@ -750,10 +1034,8 @@ pub(crate) fn seen_by(eyes: Eyes, path: &str) -> Option<(i64, u64)> {
     let path = path.to_string();
     ask(eyes.mnt, PATIENCE, move || {
         let f = eyes.open(&path)?;
-        let m = f.metadata().ok().filter(|m| m.is_file())?;
-        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-        let told = unsafe { libc::fstatfs(f.as_raw_fd(), &mut s) } == 0;
-        Some((m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec()), if told { s.f_type as u64 } else { 0 }))
+        f.metadata().ok().filter(|m| m.is_file())?;
+        Facts::of(&f).map(|f| (f.changed, f.magic))
     }).unwrap_or_else(|why| (why == Silent::Late).then_some((i64::MAX, 0)))
 }
 
@@ -779,9 +1061,158 @@ pub(crate) fn begins(eyes: Eyes, path: &str, n: usize) -> Option<Vec<u8>> {
     })?
 }
 
+/// For a test: a thread that has mounts of its own and has done `does` there, for as long as `with` runs. None: not root.
+#[cfg(test)]
+pub(crate) fn apart<T>(does: impl FnOnce() + Send + 'static, with: impl FnOnce(i32) -> T) -> Option<T> {
+    let ((tell, told), (go, wait)) = (mpsc::channel(), mpsc::channel::<()>());
+    let t = std::thread::spawn(move || {
+        if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+            return eprintln!("not tested: needs root");
+        }
+        puts("", "", "/", libc::MS_REC | libc::MS_PRIVATE);
+        does();
+        tell.send(unsafe { libc::gettid() }).unwrap();
+        _ = wait.recv();
+    });
+    let all = told.recv().ok().map(with);
+    drop(go);
+    t.join().unwrap();
+    all
+}
+
+/// ... mount(2) in there.
+#[cfg(test)]
+pub(crate) fn puts(kind: &str, from: &str, at: &str, flags: libc::c_ulong) {
+    let [kind, from, at] = [kind, from, at].map(|s| CString::new(s).unwrap());
+    let done = unsafe { libc::mount(from.as_ptr(), at.as_ptr(), kind.as_ptr(), flags, std::ptr::null()) };
+    assert_eq!(done, 0, "{:?} {:?}: {}", from, at, std::io::Error::last_os_error());
+}
+
+/// For a test: the time of this second for the lists of this mount namespace is used up.
+#[cfg(test)]
+pub(crate) fn no_time_for(mnt: u32) {
+    READS.with_borrow_mut(|r| *r = Reads { since: Some(Instant::now()), of: HashMap::from([(mnt, LISTS)]), all: LISTS });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ordinary user can make a hundred thousand mounts in a namespace of his own, and thousands of processes that have them: each of them is asked for.
+    #[test]
+    fn so_much_time_for_lists_of_mounts() {
+        let (me, none) = (std::process::id() as i32, Duration::ZERO);
+        let space = |pid: i32| std::fs::metadata(format!("/proc/{}/ns/mnt", pid)).unwrap().ino() as u32;
+        let used_up = |mnt: u32, ago: u64, own: Duration, all: Duration| READS.with_borrow_mut(|r| *r = Reads { since: Instant::now().checked_sub(Duration::from_millis(ago)), of: HashMap::from([(mnt, own)]), all });
+        let root = mount_id("/proc/self/root").unwrap();
+        let look = |ago: u64, own: Duration, all: Duration| {
+            used_up(space(me), ago, own, all);
+            (View::of(me).is_some(), View::has(me, u64::MAX), View::has(me, root))
+        };
+        // of the namespace, of all, and a second later: where the time is over nobody can say that it is not there
+        let (read, not) = ((true, Some(false), Some(true)), (false, None, Some(true)));
+        assert_eq!([look(0, none, none), look(0, LISTS, none), look(0, none, ALL_LISTS), look(0, LISTS, ALL_LISTS), look(1000, LISTS, ALL_LISTS)], [read, not, read, not, read]);
+        // that of the host is always read; and what it takes counts
+        used_up(space(me), 0, LISTS, ALL_LISTS);
+        assert!(!mounts(1, MOUNTS_OF_HOST).is_empty());
+        used_up(7, 0, none, none);
+        mounts(me, MOUNTS);
+        assert!(READS.with_borrow(|r| r.of[&space(me)] > none && r.of[&space(me)] == r.all));
+        // a long one is left in the middle
+        let mut long = List { lines: Some(Box::new(std::iter::repeat_with(|| "x".to_string()))), mnt: 8, began: used(), may: Duration::from_millis(3), n: 0, cut: false };
+        assert!(long.by_ref().count() > 64 && long.cut);
+        drop(long);
+        let took = READS.with_borrow(|r| r.of[&8]);
+        assert!((3..100).contains(&took.as_millis()), "{:?}", took);
+        // who works in a directory that lies on none of his mounts: not when there was no time to look for it
+        let d = std::env::temp_dir().join(format!("amod-lists-{}", me));
+        std::fs::create_dir_all(&d).unwrap();
+        let at = d.clone();
+        let outside = apart(move || {
+            puts("tmpfs", "x", at.to_str().unwrap(), 0);
+            std::env::set_current_dir(&at).unwrap();
+            let at = CString::new(at.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0);
+        }, |pid| [none, LISTS].map(|own| {
+            used_up(space(pid), 0, own, own);
+            View::works_outside(pid)
+        }));
+        assert!(outside.map_or(true, |o| o == [true, false]), "{:?}", outside);
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    /// Something in a container mounts on its root directory, which the processes there do not notice, or puts another one in its place (pivot_root(2)). What the container is made of stays the same.
+    #[test]
+    fn another_root_directory() {
+        let all = |l: &[&str]| View::from(l.iter().map(|l| mount(l).unwrap()).collect());
+        let (own, data) = ("36 35 0:50 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w", "37 36 0:61 / /data rw - ext4 /dev/b rw");
+        let (memory, other) = ("40 36 0:70 / / rw - tmpfs x rw", "41 40 0:71 / / rw - overlay overlay rw,lowerdir=/x,upperdir=/usr/bin,workdir=/y");
+        let first = all(&[own, data]);
+        // the overlay, the mounts of two files, and whose files the host has there: on the overlay by its number, and in the layers of the one and the other
+        let of = |v: &View| (v.overlay(), v.mount_of("/x").map(|m| (m.dev, m.point.clone())), v.mount_of("/data/x").unwrap().dev, [(50, "/x"), (71, "/x"), (8, "/u/x"), (8, "/usr/bin/x")].map(|(dev, p)| v.holds(dev, p, &[])));
+        let same = (50, Some((50, "/".to_string())), 61, [true, false, true, false]);
+        // the older kernels have them in another order
+        for l in [[own, data, memory, other], [other, memory, data, own], [memory, own, other, data]] {
+            assert_eq!((of(&all(&l)), of(&all(&l).after(&first))), (same.clone(), same.clone()), "{:?}", l);
+        }
+        // in its place: the list alone says nothing of it, but the first one does, or the number that the first program had
+        let turned = || all(&["41 35 0:71 / / rw - overlay overlay rw,lowerdir=/x,upperdir=/usr/bin,workdir=/y", "36 41 0:50 / /old rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w", "37 36 0:61 / /data rw - ext4 /dev/b rw"]);
+        assert_eq!((of(&turned().after(&first)), of(&turned().first(50))), (same.clone(), same));
+        assert_eq!([turned(), turned().first(0), turned().first(77), turned().first(61), turned().after(&View::default())].map(|v| v.overlay()), [71; 5]);
+        // a root directory that is no overlay
+        let plain = all(&["9 8 8:3 /lxc/a/rootfs / rw - ext4 /dev/b rw"]);
+        let v = turned().after(&plain);
+        assert_eq!((v.overlay(), v.root, v.layers, v.mounts.len()), (0, plain.root, None, 3));
+        // of a list that is too long the first ones are left, with this one
+        let many: Vec<String> = (0..200).map(|n| format!("{} 41 0:{} / /m{} rw - tmpfs x rw", 100 + n, 100 + n, n)).collect();
+        let v = all(&["41 35 0:71 / / rw - tmpfs x rw"].into_iter().chain(many.iter().map(|l| &l[..])).collect::<Vec<_>>()).after(&first);
+        v.made.adds(Some(99));
+        let few = v.cut().unwrap();
+        assert_eq!((few.mounts.len(), few.overlay(), few.holds(8, "/u/x", &[]), few.made.has(99), few.cut().is_none()), (FEW, 50, true, true, true));
+    }
+
+    /// The kernel gives the number of a file system that is gone to the next one. Where the numbers of new ones are not told, one that has the number of a tmpfs in the list can be made by the container.
+    #[test]
+    fn made_by_the_container() {
+        let v = View::from(["36 35 0:50 / / rw - overlay o rw", "37 36 0:61 / /tmp rw - tmpfs x rw", "38 36 0:62 / /data rw - nfs4 a:/x rw", "39 36 0:63 / /sub rw - btrfs /dev/b rw"].iter().map(|l| mount(l).unwrap()).collect());
+        const FUSE: u64 = 0x6573_5546;
+        let made = || [(61, FUSE), (61, TMPFS), (62, FUSE), (64, FUSE), (0, FUSE)].map(|(dev, magic)| v.is_made(dev, magic));
+        // files at these paths, on file systems with these numbers
+        let lies = || [("/tmp/x", 61, TMPFS), ("/data/x", 62, FUSE), ("/x", 64, FUSE), ("/x", 64, OVERLAY), ("/sub/x", 64, BTRFS)].map(|(p, dev, magic)| v.on_its_own(p, &Facts { dev, magic, ..Facts::default() }));
+        assert_eq!((made(), lies()), ([false; 5], [false; 5]));
+        v.made.adds(Some(62));
+        assert_eq!((made(), lies(), v.made.none(), v.made.unnumbered()), ([false, false, true, false, false], [false, true, false, false, false], false, false));
+        v.made.clear();
+        assert!(v.made.none());
+        // a container and all lists of its mounts have the same set
+        v.clone().made.adds(None);
+        assert_eq!((made(), lies(), v.made.none(), v.made.unnumbered()), ([true, false, false, true, false], [false, false, true, false, false], false, true));
+    }
+
+    /// With mounts of its own, or another root directory, a process has another file at a path than the overlay of its container.
+    #[test]
+    fn another_file_at_the_same_path() {
+        let d = std::env::temp_dir().join(format!("amod-another-{}", std::process::id()));
+        for (f, t) in [("l/bin/x", "image"), ("l/bin/y", "image"), ("u/bin/y", "other")] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), t).unwrap();
+        }
+        let view = |low: &str| View::from(vec![mount(&format!("36 35 0:50 / / rw - overlay o rw,lowerdir={0}/l{1},upperdir={0}/u,workdir={0}/w", d.display(), low)).unwrap()]);
+        let facts = |p: &str, dev: u32, magic: u64| {
+            let (len, changed) = moment(&std::fs::metadata(d.join(p)).unwrap());
+            Facts { changed, len, magic, dev }
+        };
+        let (v, x) = (view(""), facts("l/bin/x", 50, OVERLAY));
+        let shown = |v: &View, own: Facts| v.shown("/bin/x", None, Some(own), 0);
+        assert_eq!((v.shown("/bin/x", None, None, 0), shown(&v, x), v.shown("/bin/y", None, Some(facts("u/bin/y", 50, OVERLAY)), 0)), (Ok(From::Image), Ok(From::Image), Ok(From::Changed)));
+        // another file of the overlay is mounted there; it is gone, and nobody has seen more than its directory; nobody could look
+        assert_eq!([Facts { len: 6, ..x }, Facts { changed: x.changed + 1, ..x }, Facts { len: 0, changed: 0, ..x }, Facts::default()].map(|own| shown(&v, own)), [Err(From::Changed), Err(From::Changed), Ok(From::Image), Ok(From::Image)]);
+        // a file of another file system
+        assert_eq!([TMPFS, 0xef53, OVERLAY].map(|magic| shown(&v, Facts { dev: 61, magic, ..x })), [Err(From::Memory), Err(From::Volume), Err(From::Volume)]);
+        // ... which it seems to be on an overlay whose layers lie on several of them
+        assert_eq!([0xef53, OVERLAY].map(|magic| shown(&view(":/proc"), Facts { dev: 61, magic, ..x })), [Err(From::Volume), Ok(From::Image)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn nobody_waits_for_ever() {
@@ -939,7 +1370,7 @@ mod tests {
             assert_eq!((v.holds(50, "/proc/7/root/tmp/x", &[]), own(8, "9/fs/tmp/x"), own(8, "9/fs2/x"), own(0, "1/fs/usr/bin/tool"), own(8, "3/fs/x"), v.holds(51, "/x", &[])), (true, true, false, true, false, false));
             // ... and where it came from: by the place where the host has the overlay, by a layer, by a process
             let there = [mount("1 0 8:2 / / rw - ext4 /dev/a rw").unwrap(), mount("40 1 0:50 / /m/merged rw - overlay overlay rw").unwrap()];
-            let from = |p: &str| v.from_host(&p.replace("~", &format!("{}/snapshots", d.display())), &there, 0);
+            let from = |p: &str| v.from_host(&p.replace("~", &format!("{}/snapshots", d.display())), p.strip_prefix("/proc/7/root"), &there, 0);
             assert_eq!(["/m/merged/usr/bin/other", "/m/merged/usr/bin/old", "/m/merged/tmp/x", "/m/merged/tmp/v/x"].map(from), [Some(From::Image), Some(From::Changed), Some(From::Written), Some(From::Written)]);
             assert_eq!(["~/9/fs/usr/bin/tool", "~/9/fs/usr/bin/old", "~/9/fs/tmp/x", "~/1/fs/usr/bin/old", "~/2/fs/usr/bin/tool", "~/3/fs/x"].map(from), [Some(From::Image), Some(From::Changed), Some(From::Written), Some(From::Image), Some(From::Image), None]);
             assert_eq!(["/proc/7/root/usr/bin/other", "/proc/7/root/tmp/x", "/proc/7/root/tmp/v/x", "/proc/7/cwd/x", "/bin/x"].map(from), [Some(From::Image), Some(From::Written), Some(From::Memory), None, None]);
@@ -949,7 +1380,7 @@ mod tests {
         std::os::unix::fs::symlink("../1/fs", d.join("snapshots/l/ABC")).unwrap();
         let v = View::from(vec![mount(&line(&format!("{}/snapshots/l/ABC", d.display()))).unwrap()]);
         assert_eq!(["snapshots/1/fs/usr/bin/tool", "snapshots/l/ABC/usr/bin/tool", "snapshots/2/fs/usr/bin/tool"].map(|p| v.holds(8, d.join(p).to_str().unwrap(), &[])), [true, true, false]);
-        assert_eq!(v.from_host(d.join("snapshots/1/fs/usr/bin/tool").to_str().unwrap(), &[], 0), Some(From::Image));
+        assert_eq!(v.from_host(d.join("snapshots/1/fs/usr/bin/tool").to_str().unwrap(), None, &[], 0), Some(From::Image));
         // a directory of the host as root (LXC, vfs), and the host's own root directory
         let host = [mount("1 0 8:2 / / rw - ext4 /dev/a rw").unwrap(), mount("2 1 8:3 / /var/lib rw - ext4 /dev/b rw").unwrap()];
         let of = |l: &str| View::from(vec![mount(l).unwrap()]);
@@ -966,7 +1397,7 @@ mod tests {
         // a volume, but neither the whole host nor its own programs
         let v = View::from(["9 8 0:50 / / rw - overlay o rw", "10 9 8:3 /vol /data rw - ext4 /dev/b rw", "11 9 8:2 / /host rw - ext4 /dev/a rw", "12 9 8:3 /ro /ro ro - ext4 /dev/b rw"].iter().map(|l| mount(l).unwrap()).collect());
         assert_eq!(["/var/lib/vol/x", "/var/lib/vol2/x", "/opt/x", "/usr/sbin/modprobe", "/var/lib/ro/x"].map(|p| v.shares(p, &host)), [true, false, false, false, false]);
-        assert_eq!(["/var/lib/vol/x", "/proc/7/root/data/x", "/proc/7/root/x", "/opt/x"].map(|p| v.from_host(p, &host, 0)), [Some(From::Volume), Some(From::Volume), None, None]);
+        assert_eq!(["/var/lib/vol/x", "/proc/7/root/data/x", "/proc/7/root/x", "/opt/x"].map(|p| v.from_host(p, p.strip_prefix("/proc/7/root"), &host, 0)), [Some(From::Volume), Some(From::Volume), None, None]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1012,7 +1443,7 @@ mod tests {
         let (pid, own) = tid.recv().unwrap();
         assert!(own);
         let eyes = Eyes { pid, first: 0, mnt: 0 };
-        let of = |eyes: Eyes, p: &str| root.real(eyes, p).map(|(p, there)| (p.strip_prefix(d.to_str().unwrap()).unwrap_or(&p).to_string(), there));
+        let of = |eyes: Eyes, p: &str| Some(root.find(eyes, p)).filter(|f| *f != Found::named(p)).map(|f| (f.path.strip_prefix(d.to_str().unwrap()).unwrap_or(&f.path).to_string(), f.there));
         let me = std::process::id();
         for (p, to) in [
             ("/proc/self/cwd/x.sh".into(), "/a/x.sh"),

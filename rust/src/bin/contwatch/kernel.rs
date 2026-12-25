@@ -116,6 +116,8 @@ pub(crate) const INTO_CGROUP: u64 = 0x2_0000_0000;
 /// PF_KTHREAD (linux/sched.h): a thread of the kernel. One of them starts what core_pattern, release_agent and the like name (kernel/umh.c)
 pub(crate) const KTHREAD: u64 = 0x20_0000;
 pub(crate) const OVERLAY: u64 = 0x794c_7630;
+pub(crate) const TMPFS: u64 = 0x0102_1994;
+pub(crate) const BTRFS: u64 = 0x9123_683e;
 
 /// The namespaces of a process, by the numbers that /proc/PID/ns shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -33,7 +33,7 @@ use auditd_modular::container::{by_bundle, inner, owner, place, About, Place};
 use auditd_modular::now_s;
 use auditd_modular::process::{id_of, kernel_id, lines, mount_point, process_of, read_text, small, stat_field};
 use auditd_modular::starts::{self, Id};
-use crate::image::{mount, mount_id, patient, Mount, View, PATIENCE};
+use crate::image::{mount_id, on_itself, patient, used, Made, Mount, View, PATIENCE, TIMELY};
 use crate::kernel::{bits, root_of_host, Is, Spaces};
 
 /// A number that no container had before it, as long as this program runs
@@ -47,9 +47,6 @@ const AGAIN: Duration = Duration::from_secs(10);
 const GROUPS: usize = 50_000;
 /// So much memory may the lists of mounts of all containers take, about
 const LISTS: usize = 24 << 20;
-/// File systems that have no programs, or where the time of a file is the clock of this kernel. On all others it is what somebody likes: who serves it (FUSE, NFS), or has made the disk or the image
-const TIMELY: &[&str] = &["tmpfs", "ramfs", "hugetlbfs", "devtmpfs", "devpts", "mqueue", "proc", "sysfs", "cgroup", "cgroup2", "debugfs", "tracefs", "securityfs", "bpf", "efivarfs", "configfs", "pstore", "fusectl", "binfmt_misc",
-                          "autofs", "rpc_pipefs", "selinuxfs"];
 /// A container that something came into, and where no program has started, is looked at after this time, and then each time after twice as much, up to so many times
 const RESTORED: Duration = Duration::from_millis(1500);
 const TWICE: u32 = 5;
@@ -94,10 +91,7 @@ pub(crate) struct Container {
     pub(crate) view: Option<Arc<View>>,
     pub(crate) viewed: Instant,
     pub(crate) mounted: Option<Instant>,
-    /// the numbers of the file systems that were mounted by what runs in there, and on which the time of a file is what somebody likes. The kernel has a million numbers
-    pub(crate) made: HashSet<u32>,
-    /// ... and there is one whose number was not told
-    unnumbered: bool,
+    pub(crate) made: Made,
     /// it has made a group of fanotify(7) that gets what others open
     pub(crate) listens: bool,
     /// the number of its overlay is that of another one now: see numbered()
@@ -318,7 +312,7 @@ impl Table {
     fn new_one(&mut self, id: String, engine: &'static str, uid: String, path: String) -> Key {
         self.next += 1;
         self.idle += 1;
-        self.containers.insert(self.next, Container { id, engine, owner: owner(&path), uid, path, started: None, known: 0, spaces: Spaces::default(), first: 0, bound: 0, root: (0, 0), waits: false, about: None, view: None, viewed: Instant::now(), mounted: None, made: HashSet::new(), unnumbered: false, listens: false, over: false, runtime: 0 });
+        self.containers.insert(self.next, Container { id, engine, owner: owner(&path), uid, path, started: None, known: 0, spaces: Spaces::default(), first: 0, bound: 0, root: (0, 0), waits: false, about: None, view: None, viewed: Instant::now(), mounted: None, made: Made::default(), listens: false, over: false, runtime: 0 });
         self.next
     }
 
@@ -349,25 +343,27 @@ impl Table {
     /// Something in a container has mounted a file system. Not the runtime, which makes it ready before the first program runs. `dev`: its number, which Tetragon and a kernel
     /// without probes on the end of a function do not tell.
     pub(crate) fn made(&mut self, k: Key, dev: Option<u32>, kind: &str) {
-        let Some(c) = self.containers.get_mut(&k).filter(|c| c.started.is_some() && dev != Some(0) && !TIMELY.contains(&kind)) else { return };
+        let Some(c) = self.containers.get(&k).filter(|c| c.started.is_some() && dev != Some(0) && !TIMELY.contains(&kind)) else { return };
         // An overlay shows the times of its layers. The containers in a container (docker:dind, kind) have one each: they count only where there is something that can be such a layer
-        if kind != "overlay" || !c.made.is_empty() || c.unnumbered {
-            c.unnumbered |= dev.is_none();
-            c.made.extend(dev);
+        if kind != "overlay" || !c.made.none() {
+            c.made.adds(dev);
         }
     }
 
-    /// Is this file system, on which a program lies that was started in there, one of these? One whose number was not told is not in the list of the mounts: that is older, or the mount
-    /// is in a mount namespace of its own. `inside`: what came in from outside can be a program of the host, whose file system is not in there either.
-    pub(crate) fn is_made(&self, k: Key, dev: u32, inside: bool) -> bool {
-        let listed = |c: &Container| c.view.as_ref().map_or(true, |v| v.mounts.iter().any(|m| m.dev == dev));
-        self.containers.get(&k).map_or(false, |c| c.made.contains(&dev) || inside && c.unnumbered && dev != 0 && !listed(c))
+    /// Is this file system, on which a program lies that was started in there, one of these (View::is_made())? `inside`: what came in from outside, or has gone into other mounts than those of the
+    /// container, can run a program of the host, whose file system is not in the list either: then only a number that was told counts.
+    pub(crate) fn is_made(&self, k: Key, dev: u32, magic: u64, inside: bool) -> bool {
+        self.containers.get(&k).map_or(false, |c| c.made.has(dev) || inside && c.view.as_ref().map_or(false, |v| v.is_made(dev, magic)))
     }
 
     /// The mounts of a container as they are now. When all lists together take too much, who has the longest one gives most of it: a container can make a hundred
     /// thousand mounts, and there can be a hundred of such containers.
-    pub(crate) fn sees(&mut self, k: Key, mut v: View) {
+    pub(crate) fn sees(&mut self, k: Key, v: View) {
         let Some(c) = self.containers.get_mut(&k) else { return };
+        let mut v = match &c.view {
+            Some(first) => v.after(first),
+            None => v.first(c.root.0),
+        };
         v.made = c.made.clone();
         (c.view, c.viewed) = (Some(Arc::new(v)), Instant::now());
         let size = |c: &Container| c.view.as_ref().map_or(0, |v| v.size);
@@ -430,7 +426,8 @@ impl Table {
         let mut all: Vec<i32> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
         // first those whose container is known: of one that no engine named it is known by them only
         all.sort_by_key(|p| before.get(p).map_or(true, |t| t.enters));
-        let new = all.into_iter().take(MANY).filter_map(|pid| self.take_in(pid, at, clock, true, Some(&before))).collect();
+        let mut known = Known::new();
+        let new = all.into_iter().take(MANY).filter_map(|pid| self.take_in(pid, at, clock, true, Some(&before), &mut known)).collect();
         // whoever asks how long ago this was means its end: a host with very many processes would do nothing else
         self.looked = Some(Instant::now());
         new
@@ -441,7 +438,7 @@ impl Table {
     /// runs lies outside. Who still waits when it is looked for a second time (tidy()) is of the container, and if a program follows after all, it is told as the
     /// first one.
     /// `before`: when everything is looked at, what was known of the tasks. How one came in, and that it is out, is nowhere in /proc.
-    fn take_in(&mut self, pid: i32, at: u64, clock: i64, once: bool, before: Option<&HashMap<i32, Task>>) -> Option<(Key, i32)> {
+    fn take_in(&mut self, pid: i32, at: u64, clock: i64, once: bool, before: Option<&HashMap<i32, Task>>, known: &mut Known) -> Option<(Key, i32)> {
         let mnt = mnt_of(pid);
         let threads = || threads(pid);
         let was = |t: i32| before.and_then(|b| b.get(&t).copied());
@@ -462,7 +459,7 @@ impl Table {
             return None;
         }
         // who was in there before is no runtime, wherever its program is: after chroot(2) its list of mounts has only those below the new root
-        let waits = was(pid).map_or(true, |t| t.enters) && View::runs_inside(pid) != Some(true);
+        let waits = was(pid).map_or(true, |t| t.enters) && runs_in(pid, pid, mnt, known) != Some(true);
         if waits && once {
             self.waiting.push(pid);
             return None;
@@ -619,15 +616,19 @@ impl Table {
         let c = self.containers.get(&k).filter(|c| c.started.is_none())?;
         let all = self.all_of(k, &c.path);
         // a process with a thousand threads is looked at once
-        let (mut seen, mut inside, mut others) = (HashSet::new(), Vec::new(), Vec::new());
+        let (mut seen, mut inside, mut others, mut known, began_at) = (HashSet::new(), Vec::new(), Vec::new(), Known::new(), used());
         for p in all {
+            // what is asked for while events wait must not take long: resumed() asks once more
+            if now.is_some() && used().saturating_sub(began_at) > LOOKS {
+                return None;
+            }
             let Some(p) = Some(p).filter(|p| !seen.contains(p)).and_then(process_of).filter(|p| seen.insert(*p)) else { continue };
             let (mnt, threads) = (mnt_of(p), threads(p));
             seen.extend(&threads);
             if mnt == 0 || self.hooks.contains(&p) || now.map_or(false, |maker| p != maker && !never_ran(p)) {
                 continue;
             }
-            if self.inside(p, mnt) { &mut inside } else { &mut others }.push((p, mnt, threads));
+            if self.inside(p, mnt, &mut known) { &mut inside } else { &mut others }.push((p, mnt, threads));
         }
         let (first, mnt) = inside.iter().map(|x| (x.0, x.1)).min_by_key(|x| number_inside(x.0))?;
         if now.is_some() && began(first).map_or(true, |b| b + TICKS > clock) {
@@ -636,7 +637,7 @@ impl Table {
         self.arrived.remove(&k);
         self.begins(k, at, clock, first, spaces_of(first), bits(first, "CapBnd:"), root_of(first, mnt).unwrap_or_default());
         // one that is in other mounts by now has left it
-        others.retain(|x| View::runs_in(x.0, first) == Some(true));
+        others.retain(|x| runs_in(x.0, first, mnt, &mut known) == Some(true));
         inside.into_iter().chain(others).for_each(|(_, mnt, threads)| self.takes(k, mnt, threads));
         Some((k, first))
     }
@@ -663,10 +664,10 @@ impl Table {
     /// Who has made a program of a container counts as still on his way in. When he was there with the first one, and runs one himself, nothing has told how he came there: he is taken
     /// in, and who has made him in the same way.
     pub(crate) fn made_inside(&mut self, k: Key, mut maker: i32) -> bool {
-        let mut n = 0;
+        let (mut n, mut known) = (0, Known::new());
         while n < 64 && self.tasks.get(&maker).map_or(false, |t| t.of == k && t.enters) && !self.hooks.contains(&maker) {
             let mnt = mnt_of(maker);
-            if !self.was_there(k, maker) || !self.inside(maker, mnt) {
+            if !self.was_there(k, maker) || !self.inside(maker, mnt, &mut known) {
                 break;
             }
             self.takes(k, mnt, threads(maker));
@@ -694,7 +695,7 @@ impl Table {
     /// `on`: the mount that has its program. `first`: the first process of the container, when something has started there.
     fn came_in(&mut self, k: Key, pid: i32, on: u64, first: Option<i32>) {
         let mnt = mnt_of(pid);
-        if self.inside(pid, mnt) || first.map_or(false, |first| View::runs_in(pid, first) == Some(true)) {
+        if self.inside(pid, mnt, &mut Known::new()) || first.map_or(false, |first| View::runs_in(pid, first) == Some(true)) {
             if never_ran(pid) && self.was_there(k, pid) {
                 self.takes(k, mnt, threads(pid));
             }
@@ -705,8 +706,8 @@ impl Table {
     }
 
     /// Does a process with these mounts run one of the programs of its container? Who is still in the mounts of the host, or of the service that the engine is, does not.
-    fn inside(&mut self, pid: i32, mnt: u32) -> bool {
-        mnt != 0 && mnt != self.host.mnt && !self.side(mnt) && View::runs_inside(pid) == Some(true)
+    fn inside(&mut self, pid: i32, mnt: u32, known: &mut Known) -> bool {
+        mnt != 0 && mnt != self.host.mnt && !self.side(mnt) && runs_in(pid, pid, mnt, known) == Some(true)
     }
 
     /// Is a program that runs in a container where nothing has started yet none of its own? The runtime starts it there ("hooks"), from within the mounts of the container, and
@@ -727,18 +728,23 @@ impl Table {
     /// toolkit, a program of the host, starts ldconfig(8) in there like a container (nvc_ldcache_update(), https://github.com/NVIDIA/libnvidia-container/blob/v1.18.0/src/nvc_ldcache.c).
     /// Who waits in the container has mounted that directory on itself (runc: prepareRoot(), libcontainer/rootfs_linux.go; crun: libcrun_set_mounts(), src/libcrun/linux.c), and each
     /// overlay has a number of its own. Of another file system the number is that of many directories, and says nothing.
-    fn helps(&self, root: Id) -> bool {
+    fn helps(&mut self, root: Id) -> bool {
         if root.1 == 0 || root == self.root {
             return false;
         }
         // The newest first. Of the first process of crun(1), which is made in the group already (CLONE_INTO_CGROUP), nothing tells that it arrived there
         let mut idle: Vec<Key> = self.containers.iter().filter(|c| c.1.started.is_none()).map(|c| *c.0).collect();
         idle.sort_unstable_by(|a, b| b.cmp(a));
-        let waits = idle.into_iter().take(FEW).flat_map(|k| self.all_of(k, &self.containers[&k].path));
         let mut seen = HashSet::from([0, self.host.mnt]);
-        waits.filter(|p| seen.insert(mnt_of(*p))).take(FEW).any(|p| {
-            let on: Vec<Mount> = lines(format!("/proc/{}/mountinfo", p)).filter_map(|l| mount(&l)).filter(|m| m.dev == root.0 && m.kind == "overlay").collect();
-            on.iter().enumerate().any(|(i, m)| on[..i].iter().any(|o| o.point == m.point))
+        idle.into_iter().take(FEW).any(|k| {
+            // a group with this name can be one of an ordinary user, with many processes and mounts in it
+            if !self.looks.may(k) {
+                return false;
+            }
+            let began = Instant::now();
+            let found = self.all_of(k, &self.containers[&k].path).into_iter().any(|p| seen.len() < FEW + 2 && seen.insert(mnt_of(p)) && on_itself(p, root.0));
+            *self.looks.took.entry(k).or_default() += began.elapsed();
+            found
         })
     }
 
@@ -947,7 +953,8 @@ impl Table {
             }
         });
         let waiting = std::mem::take(&mut self.waiting).into_iter().filter(|p| !self.tasks.contains_key(p)).collect::<Vec<_>>();
-        waiting.into_iter().chain(late).filter_map(|p| self.take_in(p, at, clock, false, None)).collect()
+        let mut known = Known::new();
+        waiting.into_iter().chain(late).filter_map(|p| self.take_in(p, at, clock, false, None, &mut known)).collect()
     }
 
     /// While it is not known what was lost: a process that did something is looked for by itself. A container that is new is returned as from look().
@@ -955,7 +962,7 @@ impl Table {
         if self.task(tid).is_some() {
             return None;
         }
-        self.take_in(process_of(tid)?, at, clock, true, None)
+        self.take_in(process_of(tid)?, at, clock, true, None, &mut Known::new())
     }
 
     /// A thread runs a program: its number is that of the first thread of its process now, and that one has ended before.
@@ -999,6 +1006,12 @@ impl Table {
         self.put(pid, Task { of, joined: false, enters: true, mnt, out: false, ran: Ran::default() });
     }
 
+    /// A process of the host that has mounts of its own.
+    #[cfg(test)]
+    pub(crate) fn host_too(&mut self, mnt: u32, pid: i32) {
+        self.aside(mnt, pid, self.root);
+    }
+
     /// The time for the next look at those that something came into is there.
     #[cfg(test)]
     pub(crate) fn arrived_now(&mut self) -> usize {
@@ -1040,6 +1053,25 @@ impl Table {
         let by_process = through(path).into_iter().find_map(|pid| self.task(pid)).map(|t| t.of);
         let has = |k: Key, c: &Container, v: &View| v.holds(if v.overlay() == dev && self.owns(k, c, v, host) { dev } else { 0 }, path, host) || shared && v.shares(path, host);
         by_process.or_else(|| self.containers.iter().find(|(k, c)| c.started.is_some() && c.view.as_ref().map_or(false, |v| has(**k, c, v))).map(|(k, _)| *k))
+    }
+
+    /// A path of the host that leads through the root directory of one process of a container: how the container calls the file. None: it is another path; or that process has other mounts, or another root
+    /// directory (chroot(2)), and has another file there.
+    pub(crate) fn inside_of<'a>(&self, k: Key, path: &'a str) -> Option<&'a str> {
+        let (pid, rest) = path.strip_prefix("/proc/")?.split_once('/')?;
+        let (pid, rest, c) = (pid.parse().ok()?, rest.strip_prefix("root").filter(|r| r.starts_with('/'))?, self.containers.get(&k)?);
+        let (view, link) = (c.view.as_ref()?, std::fs::read_link(format!("/proc/{}/root", pid)).ok()?);
+        (through(path).len() == 1 && mnt_of(pid) == c.spaces.mnt && view.is_root(&link, root_of(pid, c.spaces.mnt)?.0)).then_some(rest)
+    }
+
+    /// Is this a mount namespace of the container, as far as is known? One that something in there has made for itself is one.
+    pub(crate) fn has_space(&mut self, k: Key, mnt: u32) -> bool {
+        mnt != self.host.mnt && !self.side(mnt) && self.of_space(mnt).map_or(true, |o| o == k)
+    }
+
+    /// Is this process in the mounts of the host?
+    pub(crate) fn in_host(&self, pid: i32) -> bool {
+        mnt_of(pid) == self.host.mnt
     }
 
     /// Whose mount namespace it is.
@@ -1124,6 +1156,24 @@ pub(crate) fn plain(path: &str) -> String {
         }
     }
     format!("/{}", out.join("/"))
+}
+
+/// Mounts that have a program, with the mount namespace of which they were found to be one
+type Known = HashSet<(u32, u64)>;
+
+/// Does the program of a process lie on one of the mounts that this other one has (View::runs_in()), which is in the mount namespace `mnt`? `known`: what was found for others a moment ago. A thousand
+/// processes can have the same mounts and the same program.
+fn runs_in(pid: i32, other: i32, mnt: u32, known: &mut Known) -> Option<bool> {
+    let on = mount_id(&format!("/proc/{}/exe", pid))?;
+    if known.contains(&(mnt, on)) {
+        return Some(true);
+    }
+    let has = View::has(other, on)?;
+    // it can have gone somewhere else meanwhile
+    if has && mnt_of(other) == mnt {
+        known.insert((mnt, on));
+    }
+    Some(has)
 }
 
 /// The mount namespace of a process; 0: it is gone.
@@ -1464,7 +1514,7 @@ mod tests {
         begin(&mut t, NONE, k, there);
         let mut again = |enters| {
             let before = HashMap::from([(pid, Task { of: k, joined: true, enters, mnt: there, out: false, ran: Ran::default() })]);
-            (t.take_in(pid, 1, i64::MAX, true, Some(&before)), t.take(pid).map(|t| (t.of, t.joined)), std::mem::take(&mut t.waiting))
+            (t.take_in(pid, 1, i64::MAX, true, Some(&before), &mut Known::new()), t.take(pid).map(|t| (t.of, t.joined)), std::mem::take(&mut t.waiting))
         };
         assert_eq!((again(false), again(true)), ((None, Some((k, true)), vec![]), (None, None, vec![pid])));
         c.kill().and_then(|_| c.wait()).unwrap();
@@ -1566,6 +1616,84 @@ mod tests {
         assert_eq!([found(0, LOOKS, none), found(0, none, ALL_LOOKS), found(0, LOOKS / 2, LOOKS), found(1000, LOOKS, ALL_LOOKS)], [(false, false), (false, false), (true, true), (true, false)]);
     }
 
+    /// A group that is only named like that of a container can have very many processes, with very many mounts.
+    #[test]
+    fn no_more_time_for_those_that_are_being_made() {
+        const NONE: i32 = 0x3000_0000;
+        let me = std::process::id() as i32;
+        let mut t = Table::empty(HOST);
+        t.group(11, &format!("/docker/{}", "a".repeat(64)), true, true, 1);
+        let k = t.of_group(11, 0).unwrap();
+        let of = |mnt| Task { of: k, joined: false, enters: true, mnt, out: false, ran: Ran::default() };
+        t.put(me, of(mnt_of(me)));
+        // is it the root directory of one of them? What it takes counts, and when the time is used up nobody is asked
+        assert!(!t.helps((50, 1)) && t.looks.took[&k] > Duration::ZERO);
+        t.looks.took.insert(k, LOOKS);
+        assert!(!t.helps((50, 1)) && t.looks.took[&k] == LOOKS);
+        // is somebody in there who was restored? Of very many that is asked for later, while no events wait
+        (0..150_000).for_each(|n| t.put(NONE + n, of(70)));
+        let began = used();
+        assert_eq!(t.restored(k, Some(0), 5, i64::MAX), None);
+        let took = used() - began;
+        assert!((LOOKS..LOOKS * 6).contains(&took), "{:?}", took);
+        assert_eq!(t.restored(k, None, 5, 5), Some((k, me)));
+    }
+
+    /// Two processes with the same mounts and the same program: the list is read once.
+    #[test]
+    fn the_same_program_on_the_same_mounts() {
+        let d = std::env::temp_dir().join(format!("amod-same-program-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::copy("/bin/sh", d.join("sh")).unwrap();
+        let mut c = std::process::Command::new(d.join("sh")).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let (pid, mnt, mut known) = (c.id() as i32, mnt_of(std::process::id() as i32), Known::new());
+        let on = mount_id(&format!("/proc/{}/exe", pid)).unwrap();
+        let without = |known: &mut Known| {
+            crate::image::no_time_for(mnt);
+            runs_in(pid, pid, mnt, known)
+        };
+        // that of the root directory is known without the list
+        assert_eq!(without(&mut known), Some(true).filter(|_| Some(on) == mount_id("/proc/self/root")));
+        crate::image::no_time_for(0);
+        // it is not kept for somebody who is in other mounts by now
+        assert_eq!((runs_in(pid, pid, mnt + 1, &mut known), known.len()), (Some(true), 0));
+        assert_eq!((runs_in(pid, pid, mnt, &mut known), &known, without(&mut known.clone())), (Some(true), &Known::from([(mnt, on)]), Some(true)));
+        drop(c.stdin.take());
+        c.wait().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A path of the host through the root directory of a process: it has the files of the container there, unless it has other mounts or another root directory.
+    #[test]
+    fn what_the_container_calls_it() {
+        let me = std::process::id() as i32;
+        let mut t = Table::empty(HOST);
+        t.group(11, &format!("/docker/{}", "a".repeat(64)), true, true, 1);
+        let k = t.of_group(11, 0).unwrap();
+        begin(&mut t, me, k, mnt_of(me));
+        assert_eq!(t.inside_of(k, &format!("/proc/{}/root/x", me)), None);
+        t.sees(k, View::of(me).unwrap());
+        let of = |t: &Table, pid: i32, rest: &str| t.inside_of(k, &format!("/proc/{}/{}", pid, rest)).map(String::from);
+        assert_eq!(["root/a/x", "root/", "root", "rootx/a", "cwd/x", "exe"].map(|r| of(&t, me, r)), [Some("/a/x".to_string()), Some("/".to_string()), None, None, None, None]);
+        // through another one, one that is gone, and another path
+        assert_eq!([format!("/proc/{0}/root/proc/{0}/root/x", me), "/proc/1073741823/root/x".into(), "/bin/x".into()].map(|p| t.inside_of(k, &p).map(String::from)), [None, None, None]);
+        assert_eq!(t.inside_of(k + 1, &format!("/proc/{}/root/x", me)), None);
+        // with mounts of its own, and after chroot(2) to a directory on the same file system and on another one
+        assert!(crate::image::apart(|| (), |pid| of(&t, pid, "root/x")).map_or(true, |p| p.is_none()));
+        for dir in [c"/usr", c"/proc"] {
+            let ((tell, told), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+            let other = std::thread::spawn(move || {
+                let done = unsafe { libc::unshare(libc::CLONE_FS) == 0 && libc::chroot(dir.as_ptr()) == 0 };
+                tell.send((unsafe { libc::gettid() }, done)).unwrap();
+                _ = wait.recv();
+            });
+            let (pid, done) = told.recv().unwrap();
+            assert_eq!(of(&t, pid, "root/x").is_none(), done, "{:?}", dir);
+            drop(go);
+            other.join().unwrap();
+        }
+    }
+
     /// Nobody who is known in there has made it: that is no hook, whatever root directory it has.
     #[test]
     fn who_is_a_hook() {
@@ -1599,27 +1727,27 @@ mod tests {
     fn without_a_name_after_a_loss() {
         let me = std::process::id() as i32;
         let mut t = Table::empty(HOST);
-        let (k, _) = t.take_in(me, 1, i64::MAX, true, None).unwrap();
+        let (k, _) = t.take_in(me, 1, i64::MAX, true, None, &mut Known::new()).unwrap();
         // it came in from outside, and has got out: nothing in /proc says it
         let task = Task { of: k, joined: true, enters: false, mnt: mnt_of(me), out: true, ran: Ran::default() };
         t.put(me, task);
         assert!(t.containers[&k].path.is_empty());
         let before = std::mem::take(&mut t.tasks);
         t.spaces.clear();
-        assert_eq!((t.take_in(me, 2, i64::MAX, true, Some(&before)), t.task(me), t.ended(true).len()), (None, Some(task), 0));
+        assert_eq!((t.take_in(me, 2, i64::MAX, true, Some(&before), &mut Known::new()), t.task(me), t.ended(true).len()), (None, Some(task), 0));
         // in the group of another one it is still not that one
         let group = small("/proc/self/cgroup").and_then(|c| String::from_utf8_lossy(&c).lines().last().map(|l| l.splitn(3, ':').nth(2).unwrap_or("").to_string())).unwrap_or_default();
         let other = t.new_one("b".repeat(64), "docker", String::new(), group.clone());
         t.paths.insert(group.clone(), other);
         let before = std::mem::take(&mut t.tasks);
         t.spaces.clear();
-        assert_eq!((t.container(&group, Seen::Used), t.take_in(me, 2, i64::MAX, true, Some(&before)), t.task(me)), (Some(other), None, Some(task)));
+        assert_eq!((t.container(&group, Seen::Used), t.take_in(me, 2, i64::MAX, true, Some(&before), &mut Known::new()), t.task(me)), (Some(other), None, Some(task)));
         t.remove(other);
         // its container has ended meanwhile
         let before = std::mem::take(&mut t.tasks);
         t.spaces.clear();
         t.ended(true);
-        assert!(t.take_in(me, 2, i64::MAX, true, Some(&before)).is_some_and(|n| n.0 != k));
+        assert!(t.take_in(me, 2, i64::MAX, true, Some(&before), &mut Known::new()).is_some_and(|n| n.0 != k));
         // the rest of the look finds the others by the first one
         t.look(3, i64::MAX);
         assert!(t.task(me).is_some_and(|t| t.of != k));
