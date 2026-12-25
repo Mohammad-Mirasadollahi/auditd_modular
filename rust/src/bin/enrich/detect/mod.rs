@@ -124,7 +124,7 @@ fn program_object(r: &Ran, packages: &mut Packages) -> Option<Map<String, Value>
     o.insert("Kind".into(), Value::from(r.kind));
     o.insert("Packaged".into(), Value::from(packaged));
     // the script is not all: code comes beside it, or only the script is of a package and not its interpreter
-    if packages.loads(r) || r.kind == "script" && packages.has(&r.exe) == Some(false) && packages.script(&r.path) == Some(true) {
+    if packages.loads(r) || r.kind == "script" && packages.has(&r.exe) == Some(false) && packages.itself(r) {
         o.insert("Preload".into(), Value::from(true));
     }
     Some(o)
@@ -606,6 +606,9 @@ mod tests {
         let ld = installed("/lib64/ld-linux-x86-64.so.2");
         let (python, ld) = (python.as_str(), ld.as_str());
         const DPKG: &str = "/usr/bin/dpkg";
+        // files of a package with these names, for want of the programs
+        const JAVA: &str = "/usr/share/bash-completion/completions/java";
+        const JARSIGNER: &str = "/usr/share/bash-completion/completions/jarsigner";
         let mut d = Detector::new();
         let mut told = |exe: &str, argv: Value, env: Value, name: &str| {
             let start = json!({"SYSCALL": {"success": "yes", "pid": 77, "ppid": 70, "uid": 0, "ses": 1, "exe": exe}, "EXECVE": {"ARGV": argv, "ENV": env}, "CWD": {"cwd": "/srv"},
@@ -650,8 +653,25 @@ mod tests {
             (ld, json!(["ld.so", "/tmp/x"]), none(), ld, "script /tmp/x"),
             (ld, json!(["ld.so", "/usr/bin/bash", "/tmp/x.sh"]), none(), ld, "script /tmp/x.sh"),
             ("/usr/bin/busybox", json!(["busybox", "sh", "/tmp/x.sh"]), none(), "/usr/bin/busybox", "script /tmp/x.sh"),
+            // Java: a jar, a class, and what an agent, a list of places, a variable or an option of its tools brings to them
+            (JAVA, json!(["java", "-jar", DPKG, "x"]), none(), JAVA, ""),
+            (JAVA, json!(["java", "-jar", "/tmp/x.jar"]), none(), JAVA, "script /tmp/x.jar"),
+            (JAVA, json!(["java", "-jar", "x.jar"]), none(), JAVA, "script /srv/x.jar"),
+            (JAVA, json!(["java", "Who"]), none(), JAVA, "script /srv"),
+            (JAVA, json!(["java", "-cp", "/etc/none:/usr/share/none/*:/usr/share", "Who"]), none(), JAVA, ""),
+            (JAVA, json!(["java", "-cp", "/usr/share:/tmp/x", "Who"]), none(), JAVA, "script /usr/share preload"),
+            (JAVA, json!(["java", "-javaagent:/tmp/x.jar=a", "-jar", DPKG]), none(), JAVA, "script /usr/bin/dpkg preload"),
+            (JAVA, json!(["java", "-version"]), none(), JAVA, ""),
+            (JAVA, json!(["java", "-version"]), json!({"JAVA_TOOL_OPTIONS": "-javaagent:/tmp/x.jar"}), JAVA, "file /usr/share/bash-completion/completions/java preload"),
+            (JAVA, json!(["java", "-jar", DPKG]), json!({"JAVA_TOOL_OPTIONS": "-Xmx1g -Dx=/tmp/x", "CLASSPATH": "/tmp/x"}), JAVA, ""),
+            (JAVA, json!(["java", "Who"]), json!({"CLASSPATH": "/usr/share"}), JAVA, ""),
+            (JAVA, json!(["java", "Who"]), json!({"CLASSPATH": "/usr/share:lib%20a"}), JAVA, "script /usr/share preload"),
+            (JARSIGNER, json!(["jarsigner", "-verify", "/tmp/x.jar"]), none(), JARSIGNER, ""),
+            (JARSIGNER, json!(["jarsigner", "-verify", "/tmp/x.jar", "-J-javaagent:/tmp/x.jar"]), none(), JARSIGNER, "file /usr/share/bash-completion/completions/jarsigner preload"),
+            (JARSIGNER, json!(["jarsigner", "-J-cp", "-J/tmp/x", "-JWho"]), none(), JARSIGNER, "script /tmp/x preload"),
+            ("/opt/none/java", json!(["java", "-jar", DPKG]), none(), "/opt/none/java", "script /usr/bin/dpkg preload"),
         ] {
-            if (exe == ld || exe == "/usr/bin/busybox") && !std::path::Path::new(exe).exists() {
+            if (exe == ld || exe == "/usr/bin/busybox" || exe == JAVA || exe == JARSIGNER) && !std::path::Path::new(exe).exists() {
                 continue;
             }
             assert_eq!(told(exe, argv.clone(), env.clone(), name), want, "{} {} {}", exe, argv, env);

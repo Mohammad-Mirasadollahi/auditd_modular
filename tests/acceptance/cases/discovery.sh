@@ -136,9 +136,15 @@ time.sleep(1)' "$TAG-98c"
   # a directory in the place of the script; the loader in front of the interpreter
   dir_main "$o/x.py" "$TAG-98Y"
   "$(python3 -I -c 'import re; print(re.search(r"/\S*/ld[-.]\S*", open("/proc/self/maps").read()).group())')" "$py" "$o/x.py" "$TAG-98D"
+  # Java, where the host has one that runs a source file (11 and later, with the compiler): the file, and a class of the directory of the process
+  echo 'class L { public static void main(String[] a) throws Exception { new java.io.File("/proc").list(); Thread.sleep(1000); } }' > "$o/L.java"; j=
+  if command -v java > /dev/null && java "$o/L.java" "$TAG-98J" 2> /dev/null; then j=1
+    if command -v javac > /dev/null && javac -d "$o" "$o/L.java"; then j=2; ( cd "$o" && java L "$TAG-98C" ); fi
+  else echo "NOTE  no java that runs a source file: not tested with the real one"; fi
   rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 14 <<'P'
+  corr_check 98 14 <<P
+J = "$j"
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
 report("DET-128 list of processes", t("-98a"), len(t("-98a")) == 1 and "DET-128" in dets(t("-98a")[0]) and "T1057" in t("-98a")[0]["EVENT"]["MITRE"])
@@ -157,6 +163,8 @@ r = t("-98P"); report("DET-128 by a virtual environment that only PATH leads to"
 import os.path
 r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
     or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
+for x, n, s in (("J", "1", "/L.java"), ("C", "2", "$(basename "$o")")):
+    if J >= n: r = t("-98" + x); report("DET-129 what Java runs: " + s, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
 r = t("-98D"); report("DET-129 a script behind the loader and its interpreter", r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith("/x.py"))
 P
 }

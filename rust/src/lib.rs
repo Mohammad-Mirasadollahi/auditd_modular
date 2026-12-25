@@ -23,6 +23,7 @@ pub mod config;
 pub mod environ;
 pub mod identity;
 pub mod interpreter;
+pub mod java;
 pub mod package;
 pub mod pick;
 pub mod process;

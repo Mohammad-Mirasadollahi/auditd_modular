@@ -61,7 +61,7 @@ pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[Str
         let system = in_system(path) && in_system(&r.path) && r.beside.iter().all(|b| in_system(b));
         return if system && r.kind != "inline" && r.kind != "stdin" && !r.preload { Whose::Packaged } else { Whose::Foreign };
     }
-    if !p.live && p.line.is_none() && interpreter(base(path)).is_some_and(|i| i != "awk") {
+    if !p.live && p.line.is_none() && interpreter(base(path)).is_some_and(|i| !matches!(i, "awk" | "jdk")) {
         return Whose::Shell; // which script is not known here; the enricher's exec event says it
     }
     match packages.ran(&r) {
@@ -75,6 +75,20 @@ pub fn whose(p: &Proc, packages: &mut Packages, known: &[&[&str]], ignore: &[Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of a process that is gone, and its command line with it, nobody here knows the script; but some are what they are without one.
+    #[test]
+    fn without_a_command_line() {
+        let mut packages = Packages::new();
+        // (files of a package with the names of Java, for want of the programs)
+        for (exe, w) in [("/usr/share/bash-completion/completions/java", Whose::Shell), ("/usr/share/bash-completion/completions/javac", Whose::Shell),
+                         ("/usr/share/bash-completion/completions/jarsigner", Whose::Packaged), ("/usr/bin/env", Whose::Packaged), ("/usr/bin/perl", Whose::Shell)] {
+            let p = Proc { exe: exe.into(), file: id_of(exe), ..crate::procs::nobody(5_000_042) };
+            if packages.has(exe) == Some(true) {
+                assert_eq!(whose(&p, &mut packages, &[], &[]), w, "{}", exe);
+            }
+        }
+    }
 
     #[test]
     fn lists() {

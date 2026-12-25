@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use auditd_modular::identity::{in_system, open};
+use auditd_modular::java::{is_jvm, CLASSES};
 use auditd_modular::package::Packages;
 use auditd_modular::process::{id_of, kernel_id, text, At, Proc};
 use auditd_modular::program::Ran;
@@ -130,8 +131,13 @@ impl Programs {
         // an interpreter of no package is a program like any other: a copy of `id` can have the name python3
         let own = r.kind != "file" && self.packages.has(exe) == Some(false);
         let own = own.then(|| Ran { path: exe.to_string(), kind: "file", ..Ran::default() });
-        // (of a package, when only what comes beside it is not)
-        let given = (r.kind == "file" || r.kind == "script" && self.packages.script(&r.path) != Some(true)).then_some(r);
+        let given = match r.kind {
+            // (of a package, when only what comes beside it is not: that can be a tool of Java, too)
+            "file" => !(is_jvm(r.by) && self.packages.has(exe) == Some(true) && id_of(exe) == p.file),
+            "script" => !self.packages.itself(&r),
+            _ => false,
+        };
+        let given = given.then_some(r);
         [own, given].into_iter().flatten().find_map(|r| self.signs(s, &r))
     }
 
@@ -148,6 +154,11 @@ impl Programs {
         let mut signs = names::odd(path.strip_prefix(".../").unwrap_or(&path).as_bytes());
         let mut more = String::new();
         let (dir, name) = path.rsplit_once('/')?;
+        // an ending that says data is wrong only when a program is in the file; and Java takes a .zip for what it is
+        let data = |signs: &mut Vec<&str>| signs.retain(|s| *s != "false_type");
+        if is_jvm(r.by) && name.ends_with(".zip") {
+            data(&mut signs);
+        }
         // the file that runs, also when another one is at its path by now; of a process that is gone not that other one
         let there = (r.kind != "file" || p.at == At::Exe).then(|| path.clone());
         let link = format!("/proc/{}/exe", p.pid);
@@ -166,7 +177,8 @@ impl Programs {
         } else if in_system(&path) {
             signs.push("system_directory");
         }
-        if let Some(o) = self.installed.named(name).filter(|o| o.to_str() != Some(&path)).cloned() {
+        // (a directory where Java looks for a class has no name of a program)
+        if let Some(o) = self.installed.named(name).filter(|o| o.to_str() != Some(&path) && !r.options.any(&[CLASSES])).cloned() {
             if original.is_none() {
                 signs.push("installed_name");
                 more += &format!(" original={}", text(o.as_os_str().as_encoded_bytes()));
@@ -182,9 +194,8 @@ impl Programs {
         }
         if let Some((f, m)) = &facts {
             signs.extend(f.content.0.signs.iter());
-            // an ending that says data is wrong only when the content is a program
             if f.content.0.kind.is_empty() && r.kind == "file" {
-                signs.retain(|s| *s != "false_type");
+                data(&mut signs);
             }
             let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
             if original.is_none() && born > m.mtime() + 86400 && self.installed.time(m.mtime(), m.mtime_nsec()) {
@@ -293,8 +304,8 @@ mod tests {
             assert!(go("photo.jpg", None).unwrap().contains("signs=false_type,renamed_copy kind"));
             // what was decoded then had this number, and is deleted
             assert!(go("ksoftirqd", Some(1_000_000_000)).unwrap().contains("signs=renamed_copy kind"));
-            // the name of an interpreter does not make it one: "5" is no script of it
-            for name in ["python3", "sh", "gawk"] {
+            // the name of an interpreter does not make it one: "5" is no script of it, and no class
+            for name in ["python3", "sh", "gawk", "java", "jshell"] {
                 let r = go(name, None).unwrap_or_default();
                 assert!(r.contains("renamed_copy") && r.contains(&format!(" kind=file file=\"{}\" ", d.join(name).display())), "{}: {}", name, r);
             }
@@ -314,6 +325,30 @@ mod tests {
         let r = go(".../sort").unwrap_or_default();
         assert!(r.starts_with("PROGRAM signs=installed_name kind=file file=\".../sort\" "), "{}", r);
         assert!(go("sort").is_none() && go(".../x").is_none());
+    }
+
+    /// A jar is looked at as a script is, and a directory with classes by its path alone.
+    #[test]
+    fn what_java_runs() {
+        use auditd_modular::cmdline::Line;
+        // a file of a package with the name, for want of the program
+        let exe = "/usr/share/bash-completion/completions/java";
+        let mut w = Programs::new(vec![], Default::default());
+        if w.packages.has(exe) != Some(true) {
+            eprintln!("not tested: no package has {} here", exe);
+            return;
+        }
+        for (line, says) in [
+            ("java -cp /var/tmp/.x:/a Who", "signs=hidden_path kind=script file=\"/var/tmp/.x\""), ("java -jar /var/tmp/.x/a.jar", "signs=hidden_path kind=script file=\"/var/tmp/.x/a.jar\""),
+            ("java -jar /var/tmp/none/sort", "signs=installed_name kind=script file=\"/var/tmp/none/sort\""), ("java --source 21 /var/tmp/none/x.txt", "signs=false_type kind=script file=\"/var/tmp/none/x.txt\""),
+            // the directory with a class can be called as it likes; a jar is a .zip; of the program that runs, or of a jar of a package, only what comes beside it is of none
+            ("java -cp /var/tmp/none/sort Who", ""), ("java -jar /var/tmp/none/x.zip", ""), ("java -javaagent:/var/tmp/.x/a.jar -version", ""), ("java -javaagent:/var/tmp/.x/a.jar -jar /usr/bin/env", ""),
+            ("java -version", ""), ("java -jar /usr/bin/env", ""),
+        ] {
+            let p = Proc { exe: exe.into(), file: id_of(exe), cwd: Some(b"/".to_vec()), line: Some(Line::told(format!("{} ", line).replace(' ', "\0").as_bytes(), false)), ..auditd_modular::procs::nobody(5_000_041) };
+            let r = w.start(&Start { p, before: None }).unwrap_or_default();
+            assert!(if says.is_empty() { r.is_empty() } else { r.starts_with(&format!("PROGRAM {} ", says)) }, "{}: {}", line, r);
+        }
     }
 
     #[test]

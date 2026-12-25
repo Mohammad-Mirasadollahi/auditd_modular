@@ -101,6 +101,9 @@ fn download_and_run() {
         assert_eq!(dets(run(&mut e, 10.1, 12, 10, a[1].0, "/usr/bin/bash", &a[1].1)), ["DET-107"]);
     }
     let mut e = Execs::new();
+    run(&mut e, 5.0, 11, 10, "/usr/bin/curl", "/usr/bin/bash", &["curl", "http://x"]);
+    assert_eq!(dets(run(&mut e, 5.1, 12, 10, "/usr/lib/jvm/x/bin/jshell", "/usr/bin/bash", &["jshell", "-s", "-"])), ["DET-107"]);
+    let mut e = Execs::new();
     run(&mut e, 10.0, 11, 10, "/usr/bin/curl", "/usr/bin/bash", &["curl", "http://x"]);
     assert!(run(&mut e, 10.1, 12, 99, "/usr/bin/bash", "/usr/bin/bash", &["bash"]).is_empty()); // another parent
     assert!(run(&mut e, 10.1, 13, 10, "/usr/bin/bash", "/usr/bin/bash", &["bash", "x.sh"]).is_empty()); // a script
@@ -123,6 +126,13 @@ fn downloaded_file() {
     assert_eq!(dets(run(&mut e, 60.0, 5, 4, "/usr/bin/bash", "/usr/bin/bash", &["sh", "-x", "a"])), ["DET-107"]);
     assert_eq!(dets(run(&mut e, 60.0, 5, 4, "/usr/bin/python3.14", "/usr/bin/bash", &["python3", "-X", "/usr/bin/zgrep", "a"])), ["DET-107"]);
     assert!(run(&mut e, 60.0, 5, 4, "/usr/bin/python3.14", "/usr/bin/bash", &["python3", "-X", "a", "/usr/bin/zgrep"]).is_empty());
+    // the jar, or anything else that Java takes code from
+    const JAVA: &str = "/usr/lib/jvm/x/bin/java";
+    for a in [&["java", "-jar", "a", "x"][..], &["java", "-cp", "/usr/share/x.jar:a", "Who"], &["java", "-javaagent:../w/a=x", "-version"], &["java", "--source", "21", "a"], &["java", "@a"]] {
+        assert_eq!(dets(run(&mut e, 60.0, 5, 4, JAVA, "/usr/bin/bash", a)), ["DET-107"], "{:?}", a);
+    }
+    assert_eq!(dets(run(&mut e, 60.0, 5, 4, "/usr/lib/jvm/x/bin/keytool", "/usr/bin/bash", &["keytool", "-J-javaagent:a", "-list"])), ["DET-107"]);
+    assert!(run(&mut e, 60.0, 5, 4, JAVA, "/usr/bin/bash", &["java", "-Dx=a", "-jar", "/usr/share/x.jar", "a"]).is_empty());
     assert!(run(&mut e, 60.0, 5, 4, "/tmp/w/b", "/usr/bin/bash", &["./b"]).is_empty());
     assert!(run(&mut e, 9999.0, 5, 4, "/tmp/w/a", "/usr/bin/bash", &["./a"]).is_empty());
 }

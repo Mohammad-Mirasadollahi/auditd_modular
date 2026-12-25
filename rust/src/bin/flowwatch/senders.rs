@@ -3,7 +3,8 @@
 //!
 //! The program is known by what it is: a file of an installed package by its path (an upgrade is no new program), any other file or
 //! script by the hash of its content, code from the command line by its text. So a copy of a known tool under another name is
-//! not new, and another program at a known path is.
+//! not new, and another program at a known path is. A class of Java is known by its name and the places it can come from: its other arguments can be new
+//! ones at each start.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -11,9 +12,10 @@ use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use auditd_modular::java::{is_jvm, CLASSES};
 use auditd_modular::package::Packages;
 use auditd_modular::process::{At, Proc};
-use auditd_modular::program::Ran;
+use auditd_modular::program::{program_of, Program, Ran};
 use auditd_modular::told::number;
 use auditd_modular::{sha256_hex, sha256_reader};
 
@@ -39,6 +41,15 @@ pub(crate) fn network(p: IpAddr) -> String {
     }
 }
 
+/// The class that Java was given, when the line is not too long for that.
+fn class(p: &Proc, r: &Ran) -> String {
+    let argv = p.line.as_ref().filter(|_| r.options.any(&[CLASSES])).map(|l| l.argv()).unwrap_or_default();
+    match program_of(r.by, argv.get(1..).unwrap_or(&[])) {
+        Program::Class(c) => c.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// What the process runs, and a text that is another one as soon as a file of it changed (the change time cannot be set).
 pub(crate) fn program(p: &Proc) -> (Ran, String) {
     let exe = String::from_utf8_lossy(&p.exe).into_owned();
@@ -49,8 +60,8 @@ pub(crate) fn program(p: &Proc) -> (Ran, String) {
     } else {
         let own = if p.live { changed(&format!("/proc/{}/exe", p.pid)) } else { format!("{:?}", p.file) };
         match r.kind {
-            "file" => format!("{} {}", exe, own),
-            "script" if !r.preload && r.path.starts_with('/') => format!("{} {} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path)), r.beside.join(" ")),
+            "file" if !r.preload && r.beside.is_empty() => format!("{} {}", exe, own),
+            "script" if !r.preload && r.path.starts_with('/') => format!("{} {} {} {} {} {}", exe, own, r.path, changed(&inside(p, &r.path)), class(p, &r), r.beside.join(" ")),
             _ => format!("{} {} {} {}", exe, own, r.cmd, r.beside.join(" ")),
         }
     };
@@ -97,17 +108,23 @@ fn known_by(p: &Proc, r: &Ran, packages: &mut Packages) -> (String, &'static str
         return (format!("package:{}", r.path), "package");
     }
     let own = || content(if p.live { format!("/proc/{}/exe", p.pid) } else { inside(p, &r.exe) });
+    // an interpreter of no package can do anything with a script
+    let by = |packages: &mut Packages| if packages.has(&r.exe) == Some(false) { format!("+{}", own().unwrap_or_default()) } else { String::new() };
+    let beside = || r.beside.iter().map(|b| format!(" {}", b)).collect::<String>();
+    if is_jvm(r.by) && matches!(r.kind, "file" | "script") && r.path.starts_with('/') && (r.options.any(&[CLASSES]) || packages.loads(r)) {
+        let code = content(inside(p, &r.path)).unwrap_or_default();
+        return (format!("code:{}{}:{} {}+{}{}", r.exe, by(packages), class(p, r), r.path, code, beside()), "code");
+    }
     match r.kind {
         // what is at that path now did not run
         "file" if p.at != At::Exe => (format!("path:{}", r.exe), "unknown"),
         "file" => own().map_or((format!("path:{}", r.exe), "unknown"), |h| (format!("file:{}", h), "file")),
         // (of one whose place is not known only the command line can be told from others)
         "script" if r.path.starts_with('/') && !packages.loads(r) => {
-            // an interpreter of no package can do anything with a script
-            let by = if packages.has(&r.exe) == Some(false) { format!("+{}", own().unwrap_or_default()) } else { String::new() };
+            let by = by(packages);
             content(inside(p, &r.path)).map_or((format!("path:{}{}", r.path, by), "unknown"), |h| (format!("file:{}{}", h, by), "script"))
         }
-        _ => (format!("code:{}:{}{}", r.exe, r.cmd, r.beside.iter().map(|b| format!(" {}", b)).collect::<String>()), "code"),
+        _ => (format!("code:{}:{}{}", r.exe, r.cmd, beside()), "code"),
     }
 }
 
@@ -291,6 +308,50 @@ mod tests {
         assert_eq!(of(&own, "").0, (format!("file:{}+{}", hash, content(own.clone()).unwrap()), "script"));
         // (a host without perl: no package has that program)
         assert!(alone.0 == (format!("file:{}", hash), "script") || !std::path::Path::new("/usr/bin/perl").exists(), "{:?}", alone.0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The class, and where it comes from: its other arguments can be new ones at each start.
+    #[test]
+    fn a_class_of_java() {
+        use auditd_modular::cmdline::Line;
+        let d = dir("j");
+        for f in ["java", "x.jar", "y.jar"] {
+            std::fs::write(format!("{}/{}", d, f), f).unwrap();
+        }
+        let me = read_process(std::process::id() as i32).unwrap();
+        let mut packages = Packages::new();
+        // one of no package; and a file of a package with this name, for want of the program
+        for exe in [format!("{}/java", d), "/usr/share/bash-completion/completions/java".to_string()] {
+            let own = match packages.has(&exe) {
+                Some(true) => String::new(),
+                _ if exe.starts_with("/usr/") => continue,
+                _ => format!("+{}", content(exe.clone()).unwrap()),
+            };
+            let mut of = |line: &str| {
+                let line = Line::told(format!("{} ", line).replace(' ', "\0").as_bytes(), false);
+                let p = Proc { exe: exe.clone().into(), file: auditd_modular::process::id_of(&exe), line: Some(line), first: None, cwd: Some(d.clone().into()), live: false, env: Vec::new(), ..me.clone() };
+                let (r, what) = program(&p);
+                (known_by(&p, &r, &mut packages), what)
+            };
+            let class = of("java -cp /a:/b Who 1");
+            assert_eq!(class.0, (format!("code:{}{}:Who /a+ /b", exe, own), "code"));
+            assert_eq!(of("java -Dx=2 -cp /a:/b Who 2"), class);
+            for other in ["java -cp /a:/b Other", "java -cp /a:/c Who", "java -cp /a:/b -javaagent:/c Who", "java -cp /a Who /b"] {
+                let other = (of(other), other);
+                assert!(other.0 .1 != class.1 && other.0 .0 != class.0, "{:?}", other);
+            }
+            // a jar by its content
+            let hash = content(format!("{}/x.jar", d)).unwrap();
+            assert_eq!(of("java -jar x.jar 1").0, (format!("file:{}{}", hash, own), "script"));
+            assert_eq!(of("java -jar x.jar 1"), of("java -jar x.jar 2"));
+            assert_eq!(of("java -javaagent:y.jar -jar x.jar 1").0, (format!("code:{}{}: {}/x.jar+{} {}/y.jar", exe, own, d, hash, d), "code"));
+            assert!(of("java -jar y.jar").0 != of("java -jar x.jar").0);
+            if own.is_empty() {
+                assert_eq!(of("java -version").0, (format!("package:{}", exe), "package"));
+                assert_eq!(of("java -javaagent:/tmp/a -version").0, (format!("code:{}: {}+{} /tmp/a", exe, exe, content(exe.clone()).unwrap()), "code"));
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 use auditd_modular::environ;
 use auditd_modular::identity::{loader_name, Identity, LOADER};
 use auditd_modular::interpreter::{interpreter, is_interpreter, is_shell};
+use auditd_modular::java::is_jvm;
 use auditd_modular::program::{applet, base, normalize_path, program, program_of, ran, runs, stem, Program, Ran, INTERPRETERS, NOT_KNOWN};
 use crate::argv_cache::MARK;
 use crate::json::py_int;
@@ -139,7 +140,7 @@ impl Exec {
             Some(n) => ran_as_far(&self.exe, &self.argv, self.argv.len().saturating_sub(n), cwd, id),
             None => ran(&self.exe, &self.argv, cwd, id),
         };
-        if r.kind == "script" {
+        if r.kind == "script" || is_jvm(r.by) {
             let env = ev.get("EXECVE").and_then(|e| e.get("ENV")).and_then(|e| e.as_object()).into_iter().flatten();
             let mut env: Vec<(&[u8], Vec<u8>)> = env.filter_map(|(k, v)| Some((k.as_bytes(), laurel_decode(v.as_str()?)))).collect();
             if self.argv.first().is_some_and(|a| !a.contains('/')) {
@@ -541,6 +542,10 @@ impl Execs {
             if let Program::File(f) | Program::Preload(f) = program_of(&x.name, args) {
                 cand.extend(abs(f));
             }
+        }
+        // the class path, an agent, ...
+        if let Some(r) = self.ran(x.pid, t).filter(|r| is_jvm(r.by)) {
+            cand.extend(r.beside.iter().chain([&r.path]).filter(|p| p.starts_with('/')).map(|p| normalize_path(p.as_bytes())));
         }
         cand.iter().find_map(|p| self.files.get(p, t).map(|(_, (tool, e))| show("File", tool, Some(p), Some(e))))
     }

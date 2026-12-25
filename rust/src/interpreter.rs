@@ -9,14 +9,15 @@
 
 use std::iter::Peekable;
 use crate::identity::{loader_name, LOADER};
+use crate::java;
 use crate::program::{a_file, cut, Program, Seen, Word, INTERPRETERS, SHELLS};
 
 /// More interpreters of which each reads its arguments in a way of its own.
 pub const MORE: &[&str] = &["php-cgi", "phpdbg", "luajit", "tclsh", "wish", "expect", "jimsh", "guile", "awk", "gjs", "R", "rc", "sash"];
 /// These run the file that is their first word. How they read options is not known here: a line that begins with one runs nobody knows what.
-pub const FIRST: &[&str] = &["clisp", "csi", "dotnet", "escript", "fontforge", "gbr", "gbx", "gforth", "gnuplot", "gosh", "mono", "mono-sgen", "newlisp", "ngraph", "nickle",
-                             "ocamlrun", "octave", "octave-cli", "perl6", "pforth", "pwsh", "r", "racket", "raku", "rakudo", "regina", "rexx", "Rscript", "sbcl", "slsh", "stap",
-                             "swipl", "trs", "yorick"];
+pub const FIRST: &[&str] = &["appletviewer", "clisp", "csi", "dotnet", "escript", "fontforge", "gbr", "gbx", "gforth", "gnuplot", "gosh", "mono", "mono-sgen", "newlisp",
+                             "ngraph", "nickle", "ocamlrun", "octave", "octave-cli", "perl6", "pforth", "pwsh", "r", "racket", "raku", "rakudo", "regina", "rexx", "Rscript",
+                             "sbcl", "slsh", "stap", "swipl", "trs", "yorick"];
 /// What interpreter() says of all of those
 pub const OTHER: &str = "other";
 /// Other names, of a program that is the same or reads the same options
@@ -43,7 +44,7 @@ pub fn interpreter(name: &str) -> Option<&'static str> {
     }
     let known = |n: &str| {
         let n = ALSO.iter().find(|a| a.0 == n).map_or(n, |a| a.1);
-        SHELLS.iter().chain(INTERPRETERS).chain(MORE).find(|k| **k == n).copied().or_else(|| FIRST.contains(&n).then_some(OTHER))
+        SHELLS.iter().chain(INTERPRETERS).chain(MORE).find(|k| **k == n).copied().or_else(|| java::called(n)).or_else(|| FIRST.contains(&n).then_some(OTHER))
     };
     let letters = name.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(name.len());
     let built = |rest: &str| rest.split(|c: char| !c.is_ascii_alphabetic()).all(|w| w.is_empty() || BUILT.contains(&w));
@@ -249,6 +250,8 @@ mod tests {
             ("wish", "wish wish8.6"), ("expect", "expect"), ("jimsh", "jimsh"), ("guile", "guile guile-3.0"), ("awk", "awk gawk mawk original-awk nawk gawk-5.3.2"), ("gjs", "gjs gjs-console"),
             ("R", "R"), ("rc", "rc"), ("sash", "sash"), (OTHER, "gnuplot gnuplot-qt octave-cli-9.4.0 mono-sgen qemu-aarch64-static qemu-i386 Rscript r perl6 raku pwsh swipl"),
             ("sh", "sh"), ("bash", "bash bash-static bash5"), ("rbash", "rbash"), ("dash", "dash"), ("ash", "ash hush"), ("zsh", "zsh zsh5 zsh-static rzsh"), ("mksh", "mksh mksh-static lksh"),
+            ("java", "java java-17 java21"), ("javac", "javac javadoc serialver xjc"), ("jdk", "keytool jarsigner jar jcmd native2ascii pack200 rmiregistry"), ("jshell", "jshell"),
+            ("jrunscript", "jrunscript"), ("jjs", "jjs"), ("jsvc", "jsvc"), (OTHER, "appletviewer"),
             ("ksh", "ksh ksh93 ksh2020 rksh93 posh oksh"), ("csh", "csh bsd-csh"), ("tcsh", "tcsh"), ("fish", "fish"), ("yash", "yash"),
             (LOADER, "ld-linux-x86-64.so.2 ld-linux-x86-64 ld-2.31.so ld-musl-x86_64.so.1 ld.so"),
         ] {
@@ -256,7 +259,7 @@ mod tests {
                 assert_eq!(interpreter(n), Some(by), "{}", n);
             }
         }
-        for n in ["", "ls", "pythonx", "luac5.4", "php-fpm8.5", "qemu-img", "qemu-system-x86_64", "shfmt", "bashbug", "rcs", "Rd2pdf", "awkward", "nodemon", "perldoc", "busybox", "ld", "ldd", "expectk"] {
+        for n in ["", "ls", "pythonx", "luac5.4", "php-fpm8.5", "qemu-img", "qemu-system-x86_64", "shfmt", "bashbug", "rcs", "Rd2pdf", "awkward", "nodemon", "perldoc", "busybox", "ld", "ldd", "expectk", "jdk", "javaws", "java-config", "jarwrapper", "apt"] {
             assert_eq!(interpreter(n), None, "{}", n);
         }
         assert_eq!(["bash (deleted)", "python3.14 (deleted)", "ls (deleted)"].map(interpreter), [Some("bash"), Some("python"), None]);

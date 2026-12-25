@@ -13,6 +13,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 use crate::identity::{in_system, LOADER};
 use crate::interpreter::{interpreter, looks_beside_its_name};
+use crate::java::{self, is_jvm, JVM};
 use crate::program::{absolute, base, brings, is_many, Ran, BY_NAME, BY_NAME_TOO, NODE_LOADS};
 
 /// What the value says.
@@ -30,7 +31,7 @@ enum Holds {
 
 /// What an empty place in a list means.
 #[derive(Clone, Copy, PartialEq)]
-enum Empty {
+pub(crate) enum Empty {
     Nothing,
     /// the directory of the process
     Here,
@@ -139,7 +140,23 @@ static ALL: &[Variable] = &[
     // https://www.gnu.org/software/gawk/manual/html_node/AWKLIBPATH-Variable.html
     v(AWK, "AWKPATH", b"c", Places(Empty::Here)),
     v(AWK, "AWKLIBPATH", b"c", Places(Empty::Here)),
+    // https://docs.oracle.com/en/java/javase/21/docs/specs/jvmti.html#tooloptions, https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html,
+    // https://docs.oracle.com/javase/8/docs/technotes/tools/unix/classpath.html. _JAVA_OPTIONS and JDK_AOT_VM_OPTIONS:
+    // https://github.com/openjdk/jdk25u/blob/master/src/hotspot/share/runtime/arguments.cpp, JDK_ALTERNATE_VM:
+    // https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/native/libjli/java.c (CheckJvmType). The two of OpenJ9 were only read about:
+    // https://eclipse.dev/openj9/docs/env_var/. JAVA_HOME: https://commons.apache.org/proper/commons-daemon/jsvc.html
+    v(JVM, "JAVA_TOOL_OPTIONS", b"", Other(java::options)),
+    v(JVM, "_JAVA_OPTIONS", b"", Other(java::last_options)),
+    v(JVM, "JDK_AOT_VM_OPTIONS", b"", Other(java::options)),
+    v(JVM, "OPENJ9_JAVA_OPTIONS", b"", Other(java::options)),
+    v(JVM, "IBM_JAVA_OPTIONS", b"", Other(java::options)),
+    v(&["java"], "JDK_JAVA_OPTIONS", b"", Other(java::first_options)),
+    v(JVM, "JDK_ALTERNATE_VM", b"", Other(java::library)),
+    v(&["java", "javac", "jrunscript", "jjs"], CLASSPATH, &[BY_NAME], Other(|v, f| f.classes(v))),
+    v(&["jsvc"], "JAVA_HOME", &[java::HOME], Place),
 ];
+
+const CLASSPATH: &str = "CLASSPATH";
 
 impl Variable {
     fn is(&self, name: &[u8]) -> bool {
@@ -150,24 +167,54 @@ impl Variable {
     }
 }
 
-/// So many places are looked at; a longer list is taken for one with code in it.
-const MOST: usize = 16;
+/// So many places are looked at, and their names have so many bytes; more are taken for some with code in them. What a process runs is remembered: the
+/// enricher has room for 8192 of these.
+const MOST: usize = 128;
+const BYTES: usize = 8 << 10;
 
-/// What the variables say together.
-struct Found<'a> {
+/// What options or variables bring together.
+#[derive(Default)]
+pub(crate) struct Found<'a> {
     cwd: Option<&'a [u8]>,
-    beside: Vec<String>,
-    code: bool,
+    /// files and directories with code
+    pub beside: Vec<String>,
+    /// where a JVM looks for the class that it was given (java.rs), and for a module
+    pub class_path: Vec<String>,
+    pub modules: Vec<String>,
+    /// there is code that has no place, or more than fits here
+    pub code: bool,
+    places: usize,
+    bytes: usize,
 }
 
-impl Found<'_> {
-    /// `p`: a file or directory. One that does not begin with "/" is in the directory of the process.
-    fn place(&mut self, p: &[u8]) {
+impl<'a> Found<'a> {
+    /// `known`: the places that there are already.
+    pub fn new(cwd: Option<&'a [u8]>, known: &[String]) -> Found<'a> {
+        Found { cwd, places: known.len(), bytes: known.iter().map(|k| k.len()).sum(), ..Found::default() }
+    }
+
+    /// The path of `p`, a file or directory. One that does not begin with "/" is in the directory of the process.
+    fn path(&mut self, p: &[u8]) -> Option<String> {
         let p = absolute(p, self.cwd);
-        if !p.starts_with(b"/") || p.len() > libc::PATH_MAX as usize || self.beside.len() >= MOST {
-            self.code = true;
+        let path = String::from_utf8_lossy(&p).into_owned();
+        self.places += 1;
+        self.bytes += path.len();
+        let fits = p.len() <= libc::PATH_MAX as usize && self.places <= MOST && self.bytes <= BYTES;
+        self.code |= !fits;
+        fits.then_some(path)
+    }
+
+    pub fn put(&mut self, path: String) {
+        if path.starts_with('/') {
+            self.beside.push(path);
         } else {
-            self.beside.push(String::from_utf8_lossy(&p).into_owned());
+            self.code = true;
+        }
+    }
+
+    pub fn place(&mut self, p: &[u8]) {
+        if let Some(p) = self.path(p) {
+            self.put(p);
         }
     }
 
@@ -177,12 +224,37 @@ impl Found<'_> {
         }
     }
 
-    fn places(&mut self, list: &[u8], empty: Empty) {
+    pub fn places(&mut self, list: &[u8], empty: Empty) {
         for p in list.split(|c| *c == b':') {
-            match p {
-                b"" if empty == Empty::Nothing || list.is_empty() && empty != Empty::HereAlone => {}
-                _ => self.place(p),
+            if !p.is_empty() || empty == Empty::HereAlone || empty == Empty::Here && !list.is_empty() {
+                self.place(p);
             }
+        }
+    }
+
+    /// The places of a class path: an empty one is the directory of the process, and `DIR/*` stands for the jars in DIR.
+    fn of_classes(&mut self, list: &[u8]) -> Vec<String> {
+        let list = java::shorter(list, BYTES / 2);
+        list.split(|c| *c == b':').filter_map(|p| {
+            let dir = p.strip_suffix(b"*").map(|d| &d[..d.iter().rposition(|c| *c == b'/').map_or(0, |s| s.max(1))]);
+            self.path(dir.unwrap_or(p))
+        }).collect()
+    }
+
+    pub fn classes(&mut self, list: &[u8]) {
+        let places = self.of_classes(list);
+        self.class_path.extend(places);
+    }
+
+    pub fn beside_classes(&mut self, list: &[u8]) {
+        self.of_classes(list).into_iter().for_each(|p| self.put(p));
+    }
+
+    /// The last ":" of these says nothing, and no list at all is an error.
+    pub fn modules(&mut self, list: &[u8]) {
+        if !list.is_empty() {
+            let places = self.of_classes(list.strip_suffix(b":").unwrap_or(list));
+            self.modules.extend(places);
         }
     }
 }
@@ -271,10 +343,11 @@ const MORE: &[u8] = b"...";
 
 /// Adds to what a program runs what its environment brings. `env`: names and values; a name can come more than once.
 pub fn add<'a>(r: &mut Ran, cwd: Option<&[u8]>, env: impl Iterator<Item = (&'a [u8], &'a [u8])> + Clone) {
-    if r.kind != "script" || r.by.is_empty() {
+    // (a tool of the JDK has no script, and can get other code all the same)
+    if r.by.is_empty() || r.kind != "script" && !(r.kind == "file" && is_jvm(r.by)) {
         return;
     }
-    let mut f = Found { cwd, beside: Vec::new(), code: false };
+    let mut f = Found::new(cwd, &r.beside);
     for (name, value) in env.clone().filter(|e| !e.1.is_empty() || e.0.ends_with(b"PATH")) {
         match name {
             CALLED if looks_beside_its_name(r.by) => f.name(value),
@@ -292,6 +365,16 @@ pub fn add<'a>(r: &mut Ran, cwd: Option<&[u8]>, env: impl Iterator<Item = (&'a [
             }
         }
     }
+    if let Some((first, others)) = java::first_place(std::mem::take(&mut f.class_path)) {
+        // the class was to come from the directory of the process: now it does not
+        if r.options.any(&[java::CLASSES]) && r.options.any(&[BY_NAME_TOO]) {
+            r.path = first;
+        } else {
+            f.put(first);
+        }
+        others.into_iter().for_each(|p| f.put(p));
+    }
+    std::mem::take(&mut f.modules).into_iter().for_each(|p| f.put(p));
     r.preload |= f.code;
     r.beside.extend(f.beside);
 }
@@ -330,11 +413,12 @@ pub fn read(pid: i32, exe: &[u8], first: &str, cwd: Option<&[u8]>) -> Vec<u8> {
     let more = [MORE, b"=...\0"].concat();
     for (name, value) in entries(&raw) {
         if name == b"which_declare" || ALL.iter().any(|v| (any || v.by.iter().any(|b| Some(*b) == by)) && v.is(name)) {
+            let value = if name == CLASSPATH.as_bytes() { java::shorter(value, KEPT / 2) } else { value.into() };
             if out.len() + name.len() + value.len() + 2 > KEPT {
                 out.extend_from_slice(&more);
                 return out;
             }
-            out.extend([name, b"=", value, b"\0"].concat());
+            out.extend([name, b"=", &value, b"\0"].concat());
         }
     }
     if raw.len() as u64 == READ {
@@ -473,7 +557,10 @@ mod tests {
     fn long_ones() {
         let py = |env: &[&str]| adds("/usr/bin/python3.14", "python3 /usr/bin/a", env);
         let list = |n: usize| format!("PYTHONPATH={}", vec!["/usr/share"; n].join(":"));
-        assert!(!py(&[&list(16)]).starts_with("code") && py(&[&list(17)]).starts_with("code") && py(&[&format!("PYTHONPATH=/{}", "x".repeat(5000))]) == "code");
+        assert!(!py(&[&list(128)]).starts_with("code") && py(&[&list(129)]).starts_with("code") && py(&[&format!("PYTHONPATH=/{}", "x".repeat(5000))]) == "code");
+        // ... or in bytes
+        let long = |n: usize| format!("PYTHONPATH={}", vec![format!("/{}", "x".repeat(1023)); n].join(":"));
+        assert!(!py(&[&long(8)]).starts_with("code") && py(&[&long(9)]).starts_with("code"));
         // a name that comes twice: any of them can be the one that counts
         assert_eq!(py(&["PYTHONPATH=/usr/share", "PYTHONPATH=/tmp"]), "/usr/share /tmp");
         assert_eq!((py(&["...=..."]), py(&["=/tmp/v/bin/python3"]), py(&["=/usr/bin/python3"]), py(&["=python3"])), ("code".into(), "/tmp/v/bin/python3".into(), String::new(), "/srv/w/python3".into()));
@@ -531,7 +618,7 @@ mod tests {
         let list = conf.split_once("\nexecve-env = [").unwrap().1.split_once("\n]").unwrap().0;
         let names: Vec<&str> = list.lines().map(|l| l.split('#').next().unwrap()).flat_map(|l| l.split(',')).map(|n| n.trim().trim_matches('"')).filter(|n| !n.is_empty()).collect();
         // in most sessions, or long: left to the watchers, which read them from the process
-        const NOT: &[&str] = &["XDG_DATA_DIRS", "BASH_FUNC_*"];
+        const NOT: &[&str] = &["XDG_DATA_DIRS", "BASH_FUNC_*", "JAVA_HOME"];
         for v in ALL.iter().filter(|v| !NOT.contains(&v.name)) {
             let some = v.name.replace('*', "8_6");
             assert!(names.iter().any(|n| n.strip_suffix('*').map_or(*n == some, |n| some.starts_with(n))), "{}", v.name);

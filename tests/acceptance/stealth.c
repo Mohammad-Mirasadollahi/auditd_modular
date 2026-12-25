@@ -1,6 +1,7 @@
 /* A program of no package for tests 111 to 115 (docs/stealth-roadmap.md). Built by the test, needs only libc.
  * stealth WAY [ARG..]: waits (hold SECONDS), leaves its parent, ignores signals, writes over its arguments, locks a file, runs code
- * from memory, asks to be traced, writes a program into a file, sleeps for long. Nothing leaves the host. */
+ * from memory, asks to be traced, writes a program into a file, sleeps for long. With the name java it takes any arguments, and asks to be
+ * traced. Nothing leaves the host. */
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -17,7 +18,8 @@ static void hold(int s) { while (s-- > 0) { struct timespec t = {1, 0}; nanoslee
 
 int main(int n, char **a)
 {
-	const char *way = n > 1 ? a[1] : "hold";
+	const char *way = n > 1 ? a[1] : "hold", *name = strrchr(a[0], '/');
+	if (name && !strcmp(name, "/java")) way = "traced";
 	if (!strcmp(way, "orphan")) {
 		if (fork()) return 0;
 		hold(9);

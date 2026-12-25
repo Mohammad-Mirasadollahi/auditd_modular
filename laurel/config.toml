@@ -68,6 +68,8 @@ execve-env = [
     "TCL_LIBRARY", "TCLLIBPATH", "TCL8*", "TCL9*", "TK_LIBRARY", "DOTDIR", "JIMLIB",
     "GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "GUILE_EXTENSIONS_PATH", "GUILE_SYSTEM_PATH", "GUILE_SYSTEM_COMPILED_PATH", "XDG_CACHE_HOME",
     "AWKPATH", "AWKLIBPATH",
+    # ... and to Java, whose tools take them as well. (JAVA_HOME counts only for jsvc, and most sessions of its users have it)
+    "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JDK_AOT_VM_OPTIONS", "OPENJ9_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "JDK_ALTERNATE_VM", "CLASSPATH",
     "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND",
     # the SSH agent a program uses (DET-113) — ssh-agent(1) https://man.openbsd.org/ssh-agent.1
     "SSH_AUTH_SOCK",

@@ -1,8 +1,10 @@
 //! What a process runs: its program file, or the script, inline code or standard input that an interpreter runs. Used by the
 //! enricher (argument lists of exec events) and by the process list watcher (/proc/PID/cmdline).
 
+use crate::environ::Found;
 use crate::identity::{in_system, LOADER};
 use crate::interpreter::{self, behind_loader, interpreter, looks_beside_its_name, text_is_everywhere, OTHER};
+use crate::java;
 
 pub const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash"];
 /// Interpreters that run a program read from standard input when they get none as an argument
@@ -23,13 +25,13 @@ pub fn base(p: &str) -> &str {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ran {
     pub exe: String,
-    /// the program or script; the interpreter for text from the command line or standard input
+    /// the program or script; the interpreter for text from the command line or standard input. Of a class of Java the first place where it is looked for
     pub path: String,
     /// "file", "script" (or the program that ld.so runs), "inline" (python -c), "stdin"
     pub kind: &'static str,
     /// an option loads other code beside the script (node -r), or a variable of the environment does (environ.rs)
     pub preload: bool,
-    /// files and directories where it finds more code: a variable names them, or the name it was called by
+    /// files and directories where it finds more code: a variable names them, or the name it was called by, or the options of Java
     pub beside: Vec<String>,
     /// the interpreter (interpreter.rs), "" for any other program
     pub by: &'static str,
@@ -124,7 +126,8 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
         return Runs { by: if r.by.is_empty() { by } else { r.by }, ..r };
     }
     let mut options = Seen::default();
-    let program = parse(by, argv, &mut options);
+    let mut found = Found::new(cwd, &[]);
+    let program = parse(by, argv, &mut options, &mut found);
     // https://git.savannah.gnu.org/cgit/bash.git/tree/shell.c?h=bash-5.3 (set_shell_name)
     options.set(BY_NAME_TOO, options.any(&[BY_NAME_TOO]) || by == "bash" && base(&first).trim_start_matches('-') == "sh");
     let mut beside = Vec::new();
@@ -151,12 +154,19 @@ fn run<A: Word>(exe: &str, argv: &mut dyn Iterator<Item = A>, cwd: Option<&[u8]>
         // (as in starts.rs)
         Program::Elsewhere(f) => script(&[b".../", f.as_ref()].concat(), None, false),
         Program::NotKnown => script(NOT_KNOWN, None, false),
+        Program::Class(_) => {
+            let (first, others) = java::first_place(std::mem::take(&mut found.class_path)).unwrap_or_default();
+            others.into_iter().for_each(|p| found.put(p));
+            script(if first.is_empty() { NOT_KNOWN } else { first.as_bytes() }, None, false)
+        }
         Program::Text(_) if !text_is_everywhere(by) => (exe.into(), "inline", false),
         // an interactive shell is everywhere as well
         Program::Stdin if !SHELLS.contains(&by) => (exe.into(), "stdin", false),
         _ => (exe.into(), "file", false),
     };
-    Runs { path, kind, preload, beside, by, options }
+    std::mem::take(&mut found.modules).into_iter().for_each(|p| found.put(p));
+    beside.append(&mut found.beside);
+    Runs { path, kind, preload: preload || found.code, beside, by, options }
 }
 
 /// The path of a file by its name in the directory `cwd` (when that is known). Behind a name ".." says nothing before someone has looked where that
@@ -208,6 +218,10 @@ pub enum Program<A> {
     Preload(A),
     /// a script whose name does not start from the directory of the process: PATH is asked (perl -S), or it is another directory (ruby -C)
     Elsewhere(A),
+    /// a class of Java. What runs is where it comes from: Found::class_path
+    Class(A),
+    /// nothing but itself: a tool of the JDK, or its version
+    Itself,
     /// from standard input: a pipe or a terminal
     Stdin,
     /// the arguments were not read as far as that
@@ -262,11 +276,11 @@ pub const NOT_KNOWN: &[u8] = b"...";
 /// The value of an option is not the script, and no letter in it is an option: `python3 -X /usr/bin/lsb_release x.py` runs x.py. So the options are
 /// read as the source of each interpreter reads them. A line that it refuses runs nothing: there any answer will do.
 pub fn program_in<A: Word>(name: &str, mut args: impl Iterator<Item = A>) -> Program<A> {
-    interpreter(name).map_or(Program::NotKnown, |by| parse(by, &mut args, &mut Seen::default()))
+    interpreter(name).map_or(Program::NotKnown, |by| parse(by, &mut args, &mut Seen::default(), &mut Found::default()))
 }
 
-/// `by`: what interpreter() says. `seen` gets the options in front of the script.
-fn parse<A: Word>(by: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen) -> Program<A> {
+/// `by`: what interpreter() says. `seen` gets the options in front of the script, and `found` the code that those of Java bring.
+fn parse<A: Word>(by: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen, found: &mut Found) -> Program<A> {
     let letters = match by {
         "python" => &PYTHON,
         "perl" => &PERL,
@@ -289,6 +303,9 @@ fn parse<A: Word>(by: &str, args: &mut dyn Iterator<Item = A>, seen: &mut Seen) 
         "phpdbg" => return Program::Stdin,
         LOADER => return behind_loader(args).map_or(Program::NotKnown, |p| a_file(p.0, p.1)),
         OTHER => return interpreter::first_word(args),
+        "java" => return java::java(args, seen, found),
+        "jsvc" => return java::jsvc(args, seen, found),
+        _ if java::is_jvm(by) => return java::tool(by, args, seen, found),
         _ => return shell(by, args, seen),
     };
     by_letters(by, letters, args, seen)
@@ -404,9 +421,11 @@ fn is_stdin(path: &[u8]) -> bool {
     matches!(path, b"/dev/stdin" | b"/proc/self/fd/0" | b"/dev/fd/0")
 }
 
-/// A word that is longer than a path is cut (cmdline.rs): nobody knows the letters behind that.
+/// No argument of a new program is longer (execve(2)). One that is was put there later, and is cut (cmdline.rs): nobody knows the letters behind that.
+pub(crate) const WORD: usize = 128 << 10;
+
 pub(crate) fn cut(word: &[u8]) -> bool {
-    word.len() > libc::PATH_MAX as usize
+    word.len() > WORD
 }
 
 /// Whether the value of an option brings code, of those whose value does not always.
@@ -817,6 +836,8 @@ mod tests {
                 Program::File(a) => format!("file {}", word(a)),
                 Program::Preload(a) => format!("preload {}", word(a)),
                 Program::Elsewhere(a) => format!("elsewhere {}", word(a)),
+                Program::Class(a) => format!("class {}", word(a)),
+                Program::Itself => "itself".into(),
                 Program::Stdin => "stdin".into(),
                 Program::NotKnown => "not known".into(),
             }
@@ -1022,7 +1043,7 @@ mod tests {
     fn options_that_switch_something_off() {
         let seen = |name: &str, line: &str, letters: &[u8]| {
             let mut s = Seen::default();
-            parse(interpreter(name).unwrap(), &mut line.split(' '), &mut s);
+            parse(interpreter(name).unwrap(), &mut line.split(' '), &mut s, &mut Found::default());
             letters.iter().filter(|l| s.any(&[**l])).map(|l| *l as char).collect::<String>()
         };
         for (name, line, letters, on) in [
@@ -1087,7 +1108,7 @@ mod tests {
             runs_as(name, &["... => not known"]);
             // letters that nobody reads, for the word is too long (none for node and lua: one word is one option)
             if !matches!(*name, "node" | "lua") {
-                let long = "e".repeat(5000).replace('e', match *name { "python" => "B", "perl" | "ruby" => "w", "php" => "n", "fish" => "N", _ => "e" });
+                let long = "e".repeat(WORD + 9).replace('e', match *name { "python" => "B", "perl" | "ruby" => "w", "php" => "n", "fish" => "N", _ => "e" });
                 assert_eq!(program_of(name, &[format!("-{}", long), "/usr/bin/a".into()]), Program::NotKnown, "{}", name);
             }
         }

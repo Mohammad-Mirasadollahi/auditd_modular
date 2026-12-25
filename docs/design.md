@@ -169,7 +169,7 @@ Pinned to **Laurel v0.8.2** (minimum v0.8.1 for `exe-hash`).
 | :--- | :--- |
 | `spawned-by`, `pid` | Process tree: `SYSCALL.SPAWNED_BY` links each process to its parent's exec event |
 | `exe-hash` | SHA-256 of the executable (`SYSCALL.EXE_HASH`) |
-| `execve-env` | Selected environment variables: `LD_PRELOAD`, `LD_AUDIT`, `SSH_CONNECTION`, ..., and those that bring code to an interpreter (`PYTHONPATH`, `PERL5LIB`, `BASH_ENV`, ...: `rust/src/environ.rs`, DET-129) |
+| `execve-env` | Selected environment variables: `LD_PRELOAD`, `LD_AUDIT`, `SSH_CONNECTION`, ..., and those that bring code to an interpreter (`PYTHONPATH`, `PERL5LIB`, `BASH_ENV`, `JAVA_TOOL_OPTIONS`, ...: `rust/src/environ.rs`, DET-129). Where a server exports a `CLASSPATH` of many kB, each program that it starts has it in its event: take `CLASSPATH` out of the list there. Then the class of a `java NAME` without `-cp` counts as one of the directory that Java was started in |
 | `label-exe` + `propagate-labels` | Role labels inherited by children (`remote_ssh`, `scheduled_task`, `software_mgmt`, ...) |
 | `unlabel-exe` | Network tools and interpreters lose the trusted `maint_script` label |
 | `filter-keys`, `filter-sockaddr` | **Empty on a host with the enricher**: fork events and `127.0.0.1` / `::1` network events (about 95% of network events on a busy host) are written by Laurel and left out of the final log by the config file (`builtin-fork-tracking`, `builtin-loopback-*`, [config.md](config.md#15-the-filters-of-the-kernel-rules-and-laurel-moved-into-this-file)). Without the enricher `deploy.sh` installs `["fork_tracking"]` and `["127.0.0.1", "::1"]`: fork events feed the process tree but are not written |

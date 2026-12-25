@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use auditd_modular::environ;
 use auditd_modular::identity::in_system;
+use auditd_modular::java::is_jvm;
 use auditd_modular::package::Packages;
 use auditd_modular::process::kernel_id;
 use auditd_modular::procs::path_of;
@@ -78,6 +79,10 @@ impl Quick {
                     args.pop();
                 }
                 let Some(by) = interpreter(&name) else { return !args.is_empty() };
+                // its code can come from many places at once
+                if is_jvm(by) {
+                    return !t.cut && self.alone(b, &exe, t.file);
+                }
                 // the code in any other interpreter can change the command line that others see of it: the first one has to be kept
                 let other = !text_is_everywhere(by);
                 match program_of(by, args.get(1..).unwrap_or(&[])) {
@@ -85,7 +90,7 @@ impl Quick {
                     Program::File(f) => f.starts_with('/') && !(t.cut && by.starts_with("php")) && self.packages.script(f) == Some(true) && (!other || self.alone(b, &exe, t.file)),
                     _ if other => false,
                     Program::Text(_) => true,
-                    Program::Preload(_) | Program::Elsewhere(_) | Program::NotKnown => false,
+                    Program::Preload(_) | Program::Elsewhere(_) | Program::Class(_) | Program::Itself | Program::NotKnown => false,
                     Program::Stdin => is_shell(by) && !t.cut && !args.is_empty(),
                 }
             }
@@ -166,6 +171,10 @@ mod tests {
             // a script of a package: its environment is not known any more
             assert!(!says(&i, &i, &format!("x\0{}\0start\0", ls), false));
         }
+        // (a file of a package with the name of Java, for want of the program)
+        for j in ["java", "jarsigner"].iter().filter_map(|j| packaged(&[&format!("/usr/share/bash-completion/completions/{}", j)])) {
+            assert!(!says(&j, &j, &format!("x\0-jar\0{}\0", ls), false) && !says(&j, &j, "x\0-version\0", false));
+        }
         // a container
         let mut b = began(&own, &own, "x\0", false);
         b.then.as_mut().unwrap().root = (1, 1);
@@ -184,21 +193,31 @@ mod tests {
             return;
         }
         let mut q = Quick::new(vec![]);
-        let mut says = |env: &[(&str, &str)], line: &[&str]| {
+        let mut told = |exe: &str, env: &[(&str, &str)], line: &[&str]| {
             // it waits for its standard input
-            let mut c = std::process::Command::new(&python).args(&line[1..]).envs(env.iter().copied()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let null = std::process::Stdio::null;
+            let mut c = std::process::Command::new(exe).args(&line[1..]).envs(env.iter().copied()).stdin(std::process::Stdio::piped()).stdout(null()).stderr(null()).spawn().unwrap();
             // its environment is known as soon as its command line is; the kernel tells of a start later than that
             let of = |f: &str| format!("/proc/{}/{}", c.id(), f);
-            while std::fs::read_link(of("exe")).map_or(true, |l| l != std::path::Path::new(&python)) || std::fs::read(of("cmdline")).map_or(true, |l| l.is_empty()) {
+            while std::fs::read_link(of("exe")).map_or(true, |l| l != std::path::Path::new(exe)) || std::fs::read(of("cmdline")).map_or(true, |l| l.is_empty()) {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            let b = Began { pid: c.id() as i32, ..began(&python, &python, &format!("{}\0", line.join("\0")), false) };
+            let b = Began { pid: c.id() as i32, ..began(exe, exe, &format!("{}\0", line.join("\0")), false) };
             let said = q.says_nothing(&b);
             c.kill().unwrap();
             c.wait().unwrap();
             assert!(!q.says_nothing(&b), "it has ended");
             said
         };
+        // a tool of Java, where there is one: its environment and its options can bring code to it as well
+        if let Some(keytool) = packaged(&["/usr/bin/keytool"]) {
+            let line = ["keytool", "-genkeypair", "-alias", "x", "-keystore", "/nonexistent/x"];
+            assert!(told(&keytool, &[], &line) && told(&keytool, &[("JAVA_TOOL_OPTIONS", "-Dx=/tmp"), ("CLASSPATH", "/tmp")], &line));
+            assert!(!told(&keytool, &[("JAVA_TOOL_OPTIONS", "-Djava.library.path=/tmp")], &line) && !told(&keytool, &[], &[&line[..], &["-J-Djava.library.path=/tmp"]].concat()));
+        } else {
+            eprintln!("not tested with Java: no package has keytool here");
+        }
+        let mut says = |env: &[(&str, &str)], line: &[&str]| told(&python, env, line);
         let line = ["python3", &script, "-e"];
         assert!(says(&[], &line) && says(&[("PYTHONPATH", "/usr/share")], &line) && says(&[("PYTHONPATH", "/tmp"), ("PERL5LIB", "/tmp")], &["python3", "-E", &script, "-e"]));
         assert!(!says(&[("PYTHONPATH", "/tmp")], &line) && !says(&[("PYTHONPATH", "lib")], &line) && !says(&[], &["/tmp/v/bin/python3", &script, "-e"]));

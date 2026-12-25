@@ -175,10 +175,13 @@ t115() { st_start 115 || return
   # beside a script of a package (PYTHONPATH), and in a directory that a package has in its list
   mkdir "$d/e"; cp "$d/traced.py" "$d/e/sitecustomize.py"; PYTHONPATH="$d/e" python3 "$(packaged_script)" -e /dev/null "$TAG-115env"
   dir_main "$d/traced.py" "$TAG-115dir"
+  # what Java runs: only the arguments and the environment say it. (A program of our own with the name: Java itself has no way to ask for this)
+  cp "$d/tool" "$d/java"; : > "$d/x.jar"; (cd "$d" && ./java -Dx=/usr/bin/env -jar x.jar "$TAG-115jar")
+  JAVA_TOOL_OPTIONS="-Xmx64m '-javaagent:$d/an agent.jar'" "$d/java" -jar "$d/x.jar" "$TAG-115agent"
   # a second Laurel, waiting for a pipe, ends as after a failed check of its own (abort(3)); SIGSEGV from outside it survives once
   mkfifo "$d/f"; (exec /usr/local/sbin/laurel -c "$d/f") & cp=$!; sleep 1; kill -ABRT $cp; wait $cp 2> /dev/null
   sleep 6
-  st_check 115 14 <<P
+  st_check 115 16 <<P
 FW, TAGC = "$fw", "$TAG"
 key = lambda k, w: [e for e in evs if k in dets(e) and w in json.dumps(e)]
 mit = lambda g, t: bool(g) and t in g[0]["EVENT"].get("MITRE", [])
@@ -197,6 +200,8 @@ g = key("DET-181", D + "/traced.py"); report("DET-181 script behind -X and a fil
 g = key("DET-181", TAGC + "-115env"); report("DET-181 module of PYTHONPATH beside a script of a package", g, bool(g) and g[0]["EVENT"]["Program"].get("Preload") is True)
 import os.path
 g = key("DET-181", TAGC + "-115dir"); report("DET-181 a directory in the place of the script", g, os.path.exists("/var/tmp/__main__.py") or bool(g) and g[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
+for w, beside in (("jar", None), ("agent", True)):
+    g = key("DET-181", TAGC + "-115" + w); report("DET-181 Java and its %s" % w, g, bool(g) and g[0]["EVENT"]["Program"]["Path"] == D + "/x.jar" and g[0]["EVENT"]["Program"].get("Preload") is beside)
 g = key("DET-182", "/usr/local/sbin/laurel"); report("DET-182 security program crashed", g, mit(g, "T1211"))
 P
 }

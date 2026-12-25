@@ -12,7 +12,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use crate::process::{small, starts_now};
-use crate::program::{program_in, runs, Program, Ran, Runs, NOT_KNOWN};
+use crate::program::{program_in, runs, Program, Ran, Runs, NOT_KNOWN, WORD};
 use crate::told::hasher;
 
 /// So many bytes are kept: as many as a record shows (process::text)
@@ -25,8 +25,6 @@ const MOST: usize = 8 << 20;
 const SECOND: usize = 16 << 20;
 const FIRST: usize = 4096;
 const BLOCK: usize = 64 << 10;
-/// A longer argument is no path
-const PATH: usize = libc::PATH_MAX as usize;
 
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Line {
@@ -95,7 +93,7 @@ impl Begin {
         Some(Begin { block: buf[..n].to_vec(), rest: (n == FIRST).then_some(f), spend })
     }
 
-    /// The arguments one by one, the name that the program was called by first. One that is longer than a path is cut there.
+    /// The arguments one by one, the name that the program was called by first. One of more than WORD bytes is cut there.
     pub fn args(self) -> impl Iterator<Item = Vec<u8>> {
         Args::new(self)
     }
@@ -190,7 +188,7 @@ impl Args {
 impl Iterator for Args {
     type Item = Vec<u8>;
 
-    /// An argument that is longer than a path is cut there. Empty ones at the end of the line are none.
+    /// An argument of more than WORD bytes is cut there. Empty ones at the end of the line are none.
     fn next(&mut self) -> Option<Vec<u8>> {
         if self.empty > 0 {
             self.empty -= 1;
@@ -218,12 +216,12 @@ impl Iterator for Args {
             let rest = &self.block[self.at..];
             let n = rest.iter().position(|b| *b == 0);
             let part = &rest[..n.unwrap_or(rest.len())];
-            out.extend_from_slice(&part[..part.len().min(PATH + 1 - out.len())]);
+            out.extend_from_slice(&part[..part.len().min(WORD + 1 - out.len())]);
             self.at += part.len() + 1;
             if n.is_none() && self.more() {
                 continue;
             }
-            if n.is_none() && self.stop && out.len() <= PATH {
+            if n.is_none() && self.stop && out.len() <= WORD {
                 out.extend(NOT_KNOWN); // the beginning of a name is no other file's name
             }
             return Some(out);
@@ -360,7 +358,7 @@ mod tests {
                         assert!(l.weight() < 6000 && l.long.is_some() == (raw.trim_end_matches('\0').len() > KEPT), "{} {}", l.weight(), raw.len());
                         assert_eq!((l.first(), l.text().starts_with(raw.split('\0').next().unwrap().as_bytes())), (argv[0].as_str().into(), true));
                         let all: Vec<Vec<u8>> = begin(raw.as_bytes()).args().collect();
-                        assert!(all.len() == argv.len() && all.iter().zip(&argv).all(|(a, b)| a == &b.as_bytes()[..b.len().min(PATH + 1)]));
+                        assert!(all.len() == argv.len() && all.iter().zip(&argv).all(|(a, b)| a == &b.as_bytes()[..b.len().min(WORD + 1)]));
                     }
                 }
             }
@@ -425,7 +423,9 @@ mod tests {
         assert!(!line(b"x\0...", "/x").is_cut() && !line(b"...", "/x").looks_like(&line(b"[kworker/0:1]", "/x")));
         // one that does not end, of which no more than the first block is asked for
         let mut args = begin_with(&vec![b'y'; 1 << 20], |_| false).args();
-        assert_eq!((args.next().map(|a| a.len()), args.map(|a| a == b"...").collect::<Vec<_>>()), (Some(PATH + 1), vec![]));
+        assert_eq!((args.next().map(|a| a.len()), args.map(|a| a == b"...").collect::<Vec<_>>()), (Some(FIRST + BLOCK + 3), vec![]));
+        let mut args = begin(&[&vec![b'y'; WORD + 9][..], b"\0z"].concat()).args();
+        assert_eq!((args.next().map(|a| a.len()), args.next(), args.next()), (Some(WORD + 1), Some(b"z".to_vec()), None));
         // the script, when it is in what was read; else no other argument is taken for it
         let of = |front: &[u8], more: &[u8]| {
             let raw = [front, more, &[b'x'; 100_000]].concat();
