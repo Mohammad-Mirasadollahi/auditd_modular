@@ -143,7 +143,7 @@ time.sleep(1)' "$TAG-98c"
   else echo "NOTE  no java that runs a source file: not tested with the real one"; fi
   rm -rf "$o"
   sleep 4      # the watcher reads the count of the numbers tried every 3 s
-  corr_check 98 14 <<P
+  corr_check 98 $((14 + ${j:-0})) <<P
 J = "$j"
 g = [e for e in evs if eid(e) == 153]
 def t(x): return [e for e in g if tag + x in (e["EVENT"].get("Process") or {}).get("CommandLine", "")]
@@ -163,8 +163,8 @@ r = t("-98P"); report("DET-128 by a virtual environment that only PATH leads to"
 import os.path
 r = t("-98Y"); report("DET-129 a directory that a package lists, in the place of the script", r, os.path.exists("/var/tmp/__main__.py")
     or len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"] == "/var/tmp")
-for x, n, s in (("J", "1", "/L.java"), ("C", "2", "$(basename "$o")")):
-    if J >= n: r = t("-98" + x); report("DET-129 what Java runs: " + s, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
+for x, least, s in (("J", "1", "/L.java"), ("C", "2", "$(basename "$o")")):
+    if J >= least: r = t("-98" + x); report("DET-129 what Java runs: " + s, r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith(s))
 r = t("-98D"); report("DET-129 a script behind the loader and its interpreter", r, len(r) == 1 and "DET-129" in dets(r[0]) and r[0]["EVENT"]["Program"]["Path"].endswith("/x.py"))
 P
 }
