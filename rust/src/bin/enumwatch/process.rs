@@ -237,7 +237,7 @@ pub(crate) mod tests {
     /// the arguments too.
     pub(crate) fn exec(path: &str, script: Option<&str>) -> Did {
         let then = script.map(|s| Then { ppid: 1, uid: 1000, auid: 1000, ses: 3, comm: b"python3".to_vec(), file: (1, 1), root: (1, 2), cwd: (1, 3), from: 1,
-                                         args: format!("python3\0{}\0", s).into_bytes(), cut: false, name: Vec::new() });
+                                         args: format!("python3\0{}\0", s).into_bytes(), cut: false, name: Vec::new(), dir: Vec::new() });
         Did::Exec(Box::new(Began { at: now(), pid: i32::MAX, path: path.into(), then }))
     }
 

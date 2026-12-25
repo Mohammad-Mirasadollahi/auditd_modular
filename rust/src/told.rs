@@ -44,6 +44,16 @@ impl Told {
         self.0.insert(k, now + quiet);
         true
     }
+
+    /// It was told, and is not told again now.
+    pub fn has(&self, what: impl Hash) -> bool {
+        self.0.get(&number(what)).map_or(false, |until| Instant::now() < *until)
+    }
+
+    /// It could not be told after all: the next time is the first one.
+    pub fn not_yet(&mut self, what: impl Hash) {
+        self.0.remove(&number(what));
+    }
 }
 
 #[cfg(test)]
@@ -53,8 +63,10 @@ mod tests {
     #[test]
     fn once_in_a_while() {
         let (mut t, long) = (Told::default(), Duration::from_secs(60));
-        assert!(t.first(("a", 1), long) && !t.first(("a", 1), long) && t.first(("a", 2), long) && t.first("a", long));
-        assert!(t.first("soon", Duration::ZERO) && t.first("soon", long) && !t.first("soon", long));
+        assert!(!t.has(("a", 1)) && t.first(("a", 1), long) && t.has(("a", 1)) && !t.first(("a", 1), long) && t.first(("a", 2), long) && t.first("a", long));
+        assert!(t.first("soon", Duration::ZERO) && !t.has("soon") && t.first("soon", long) && !t.first("soon", long));
+        t.not_yet("soon");
+        assert!(t.first("soon", long) && !t.first("soon", long));
         (0..MAX as u32 * 3).for_each(|i| { t.first(i, long); });
         assert!(t.0.len() <= MAX && t.first(("a", 1), long));
     }

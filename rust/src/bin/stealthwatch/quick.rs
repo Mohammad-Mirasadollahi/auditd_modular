@@ -135,7 +135,7 @@ mod tests {
 
     fn began(path: &str, file: &str, args: &str, cut: bool) -> Began {
         let id = |p: &str| kernel_id(p).unwrap_or((1, 1));
-        Began { at: 1, pid: i32::MAX, path: path.into(), then: Some(Then { ppid: 1, uid: 0, auid: 0, ses: 1, comm: b"x".to_vec(), file: id(file), root: id("/"), cwd: id("/tmp"), from: 1, args: args.into(), cut, name: Vec::new() }) }
+        Began { at: 1, pid: i32::MAX, path: path.into(), then: Some(Then { ppid: 1, uid: 0, auid: 0, ses: 1, comm: b"x".to_vec(), file: id(file), root: id("/"), cwd: id("/tmp"), from: 1, args: args.into(), cut, name: Vec::new(), dir: Vec::new() }) }
     }
 
     /// A packaged file of this host, whatever it is called here.

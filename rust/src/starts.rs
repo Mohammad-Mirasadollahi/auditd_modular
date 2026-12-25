@@ -3,7 +3,7 @@
 //! in a while: an answer to "whose was process 4711?" needs no look at /proc while 4711 lives, for it often lives for milliseconds.
 //!
 //! The kernel writes the event before the program runs its first instruction, so nothing in it is the program's own word.
-//! Sources: https://docs.kernel.org/trace/fprobetrace.html (probes on tracepoints, "BTF arguments"; Linux 6.5),
+//! Sources: https://docs.kernel.org/trace/fprobetrace.html (probes on tracepoints, "BTF arguments"; Linux 6.5), https://docs.kernel.org/trace/kprobetrace.html,
 //! https://github.com/torvalds/linux/blob/master/include/trace/events/sched.h (sched_process_exec), task.h (task_newtask),
 //! https://github.com/torvalds/linux/blob/master/include/linux/binfmts.h (interp, filename),
 //! https://github.com/torvalds/linux/blob/master/include/linux/mm_types.h (arg_start, arg_end), device numbers inside the kernel:
@@ -58,6 +58,8 @@ pub struct Then {
     pub cut: bool,
     /// the file's own name, without its directory
     pub name: Vec<u8>,
+    /// the path of its directory, where that is told instead of the number; empty: not told
+    pub dir: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +80,16 @@ pub struct Births {
 
 impl Births {
     pub fn on(t: &Tracefs) -> io::Result<Births> {
-        t.define(&format!("t:{}/task task_newtask pid=task->pid:s32 flags=clone_flags:x64\n", t.group()))?;
+        Births::by(t, 't', "task_newtask pid=task->pid:s32 flags=clone_flags:x64").or_else(|_| Births::by_function(t))
+    }
+
+    /// A kernel without probes on tracepoints (Place): the function that is called next, with the same arguments (copy_process(), kernel/fork.c).
+    fn by_function(t: &Tracefs) -> io::Result<Births> {
+        Births::by(t, 'p', "uprobe_copy_process pid=t->pid:s32 flags=flags:x64")
+    }
+
+    fn by(t: &Tracefs, kind: char, form: &str) -> io::Result<Births> {
+        t.define(&format!("{}:{}/task {}\n", kind, t.group(), form))?;
         let f = t.format("task")?;
         t.enable_one("task")?;
         Ok(Births { id: f.id, new: f.field("pid").unwrap_or_default(), flags: f.field("flags").unwrap_or_default() })
@@ -100,28 +111,88 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("from", "p->mm->arg_start:x64", true), ("to", "p->mm->arg_end:x64", false), ("name", "bprm->file->f_path.dentry->d_name.name:string", true),
 ];
 
+/// Where the start of a program is heard: a probe of this kind, on this, and what `p`, the process, is there. The kernel's own tracepoint tells it (Linux 6.5
+/// with CONFIG_FPROBE). Some kernels are built without that (Azure Linux 3 and Alpine, both 6.6; arm64 before 6.14): there it is the last function that
+/// the loader of a program calls, with the same `bprm`. It leads to the process by the memory that its new stack lies in (mm_struct.owner, CONFIG_MEMCG).
+pub struct Place {
+    kind: char,
+    on: &'static str,
+    p: &'static str,
+}
+
+const PLACES: [Place; 2] = [Place { kind: 't', on: "sched_process_exec", p: "p" }, Place { kind: 'p', on: "finalize_exec", p: "bprm->vma->vm_mm->owner" }];
+/// The kernel takes no longer text for one field of a probe (MAX_ARGSTR_LEN, kernel/trace/trace_probe.h)
+const LONGEST: usize = 63;
+
+impl Place {
+    /// The one that this kernel has.
+    pub fn of(t: &Tracefs) -> &'static Place {
+        PLACES.iter().find(|p| p.knows(t, &p.field("p->pid:s32"))).unwrap_or(&PLACES[0])
+    }
+
+    /// Can a field be read there? As it is called in More.
+    pub fn has(&self, t: &Tracefs, field: &str) -> bool {
+        self.knows(t, &self.field(field))
+    }
+
+    fn knows(&self, t: &Tracefs, field: &str) -> bool {
+        t.define(&format!("{}:{}/try {} x={}\n", self.kind, t.group(), self.on, field)).is_ok() && t.define(&format!("-:{}/try\n", t.group())).is_ok()
+    }
+
+    /// Does it tell the number that the thread had before? The tracepoint alone does (`old_pid`); elsewhere it is 0.
+    pub fn tells_former(&self) -> bool {
+        self.p == "p"
+    }
+
+    /// A field as it is called there.
+    fn field(&self, field: &str) -> String {
+        if self.p == "p" {
+            return field.into();
+        }
+        if field.starts_with("old_pid:") {
+            return "\\0:s32".into();
+        }
+        // at the beginning, or behind the bracket of an offset: other names end with a p too
+        let field = field.replace("(p->", &format!("({}->", self.p));
+        let field = field.strip_prefix("p->").map_or(field.clone(), |rest| format!("{}->{}", self.p, rest));
+        // the kernel knows the type of a number itself
+        if field.len() > LONGEST { field.rsplit_once(':').map_or(field.clone(), |f| f.0.into()) } else { field }
+    }
+}
+
+/// What a watcher wants to know besides, in the same event: a name and where the kernel has it ("p->seccomp.mode:s32"), all of them numbers, or arrays of
+/// x64. And which starts it wants to hear of at all: a condition on any of the fields.
+#[derive(Default)]
+pub struct More {
+    pub fields: Vec<(&'static str, String)>,
+    pub only: String,
+}
+
 /// Where an event has what it tells.
 struct Form {
     id: u16,
     /// in the order of FIELDS, of no size when it is not told; empty when only the path is
     fields: Vec<Field>,
     words: Vec<Field>,
+    more: Vec<Field>,
     pid: Field,
     path: Field,
 }
 
 impl Form {
-    /// A probe, still off. `whole`: with all of FIELDS and the command line.
-    fn define(t: &Tracefs, event: &str, whole: bool, more: &str) -> io::Result<Form> {
+    /// A probe, still off. `whole`: with all of FIELDS and the command line; `last`: one more field, for its filter.
+    fn define(t: &Tracefs, place: &Place, event: &str, whole: bool, more: &More, last: &str) -> io::Result<Form> {
         let words = if whole { WORDS } else { 0 };
-        let fields: String = FIELDS.iter().filter(|x| whole || x.2).map(|x| format!(" {}={}", x.0, x.1)).collect();
-        let args: String = (0..words).map(|i| format!(" w{}=+u{}(p->mm->arg_start):x64", i, i * 8)).collect();
-        t.define(&format!("t:{}/{} sched_process_exec{}{}{}\n", t.group(), event, fields, args, more))?;
+        let fields: String = FIELDS.iter().filter(|x| whole || x.2).map(|x| format!(" {}={}", x.0, place.field(x.1))).collect();
+        let args: String = (0..words).map(|i| format!(" w{}={}", i, place.field(&format!("+u{}(p->mm->arg_start):x64", i * 8)))).collect();
+        let besides: String = more.fields.iter().map(|x| format!(" {}={}", x.0, place.field(&x.1))).collect();
+        t.define(&format!("{}:{}/{} {}{}{}{}{}\n", place.kind, t.group(), event, place.on, fields, args, besides, last))?;
         let f = t.format(event)?;
         let get = |n: &str| f.field(n).ok_or_else(|| io::Error::other(format!("no field {}", n)));
         let fields = FIELDS.iter().map(|x| if whole || x.2 { get(x.0) } else { Ok(Field::default()) }).collect::<io::Result<Vec<_>>>()?;
         let words = (0..words).map(|i| get(&format!("w{}", i))).collect::<io::Result<_>>()?;
-        Ok(Form { id: f.id, pid: fields[0], path: fields[6], fields, words })
+        let more = more.fields.iter().map(|x| get(x.0)).collect::<io::Result<_>>()?;
+        Ok(Form { id: f.id, pid: fields[0], path: fields[6], fields, words, more })
     }
 
     fn read(&self, at: u64, event: &[u8]) -> Began {
@@ -132,7 +203,7 @@ impl Form {
             self.words.iter().take(long.div_ceil(8)).for_each(|w| args.extend_from_slice(&w.num(event).to_ne_bytes()));
             args.truncate(long);
             Then { ppid: n(1) as i32, uid: n(2) as u32, auid: n(3) as u32, ses: n(4) as u32, comm: self.fields[5].bytes(event).to_vec(), file: (n(7) as u32, n(8)),
-                   root: (n(9) as u32, n(10)), cwd: (n(11) as u32, n(12)), from: n(13), args, cut: long > whole || whole == 0, name: self.fields[15].bytes(event).to_vec() }
+                   root: (n(9) as u32, n(10)), cwd: (n(11) as u32, n(12)), from: n(13), args, cut: long > whole || whole == 0, name: self.fields[15].bytes(event).to_vec(), dir: Vec::new() }
         });
         Began { at, pid: self.pid.num(event) as i32, path: self.path.bytes(event).to_vec(), then }
     }
@@ -153,14 +224,31 @@ impl Execs {
     }
 
     fn all(t: &Tracefs) -> io::Result<Execs> {
-        let ran = Form::define(t, "ran", true, "")?;
+        Execs::with(t, &More::default())
+    }
+
+    /// The probe that tells everything, and more().
+    pub fn with(t: &Tracefs, more: &More) -> io::Result<Execs> {
+        Execs::at(t, Place::of(t), more)
+    }
+
+    fn at(t: &Tracefs, place: &Place, more: &More) -> io::Result<Execs> {
         // The name that execve was called with is the first thing on the new stack, whose end is that of a page, below a word of zeros: the lower
         // 12 bits of its address are 4087 less its length (inferred from fs/exec.c, bprm_execve() and setup_arg_pages(); lab: 9 to 4095 bytes)
-        let long = Form::define(t, "long", false, " top=bprm->exec:b12@0/64").and_then(|f| {
-            t.filter("long", &format!("top < {} || top > 4087", 4087 - LONG))?;
+        let long = || Form::define(t, place, "long", false, more, " top=bprm->exec:b12@0/64");
+        // "ran" has to be told first, see read(). Of two probes on a tracepoint the kernel calls the oldest first (lab), of two on a function the newest (add_new_kprobe(), kernel/kprobes.c)
+        let before = (place.kind == 'p').then(long);
+        let ran = Form::define(t, place, "ran", true, more, "")?;
+        let long = before.unwrap_or_else(long).and_then(|f| {
+            let only = if more.only.is_empty() { String::new() } else { format!(" && ({})", more.only) };
+            let besides: usize = f.more.iter().map(|m| m.size()).sum();
+            t.filter("long", &format!("(top < {} || top > 4087){}", 4087 - (LONG - besides as u64), only))?;
             t.enable_one("long")?;
             Ok(f)
         });
+        if !more.only.is_empty() {
+            t.filter("ran", &more.only)?;
+        }
         t.enable_one("ran")?;
         Ok(Execs { ran, long: long.ok(), last: (0, 0) })
     }
@@ -169,13 +257,20 @@ impl Execs {
         const EVENT: &str = "sched/sched_process_exec";
         let f = t.format_system(EVENT)?;
         t.enable_system(EVENT)?;
-        let ran = Form { id: f.id, fields: Vec::new(), words: Vec::new(), pid: f.field("pid").unwrap_or_default(), path: f.field("filename").unwrap_or_default() };
+        let ran = Form { id: f.id, fields: Vec::new(), words: Vec::new(), more: Vec::new(), pid: f.field("pid").unwrap_or_default(), path: f.field("filename").unwrap_or_default() };
         Ok(Execs { ran, long: None, last: (0, 0) })
     }
 
     /// Only the path is told: who the process was must be read from /proc while it lives.
     pub fn path_is_all(&self) -> bool {
         self.ran.fields.is_empty()
+    }
+
+    /// The fields of More, in their order, of an event that read() knows; an array is as many. One that the kernel could not read holds what an earlier event left at its place
+    /// (store_trace_args(), kernel/trace/trace_probe_tmpl.h; lab).
+    pub fn more(&self, event: &[u8]) -> Vec<u64> {
+        let id = kind(event);
+        [Some(&self.ran), self.long.as_ref()].into_iter().flatten().find(|f| f.id == id).map_or(Vec::new(), |f| f.more.iter().flat_map(|m| m.nums(event)).collect())
     }
 
     pub fn read(&mut self, at: u64, event: &[u8]) -> Option<Began> {
@@ -202,17 +297,17 @@ pub struct Starts {
 
 impl Starts {
     pub fn on(t: &Tracefs) -> io::Result<Starts> {
-        Starts::with(t, Execs::on)
+        Starts::with(t, Execs::on, Births::on)
     }
 
-    fn with(t: &Tracefs, execs: impl Fn(&Tracefs) -> io::Result<Execs>) -> io::Result<Starts> {
+    fn with(t: &Tracefs, execs: impl Fn(&Tracefs) -> io::Result<Execs>, births: impl Fn(&Tracefs) -> io::Result<Births>) -> io::Result<Starts> {
         t.clock("mono")?;
         let execs = execs(t).ok();
         // a program of which only the path is told has to be looked at at once. Else at a quarter: a start takes some 420 bytes, and a reader
         // that is held up for a while still finds the next few hundred
         t.at_least(STARTS_KB);
         let ring = t.ring(if execs.as_ref().map_or(false, |e| e.path_is_all()) { 0 } else { 25 })?;
-        Ok(Starts { ring, births: Births::on(t).ok(), execs })
+        Ok(Starts { ring, births: births(t).ok(), execs })
     }
 
     /// The parts this kernel does not have.
@@ -261,12 +356,12 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
 
-    fn starts(group: &'static str, instance: &'static str, execs: fn(&Tracefs) -> io::Result<Execs>) -> Option<(Tracefs, Starts)> {
+    fn starts(group: &'static str, instance: &'static str, execs: fn(&Tracefs) -> io::Result<Execs>, births: fn(&Tracefs) -> io::Result<Births>) -> Option<(Tracefs, Starts)> {
         if !testable() {
             return None;
         }
         let t = Tracefs::open("dynamic_events", group, instance).unwrap();
-        let s = Starts::with(&t, execs);
+        let s = Starts::with(&t, execs, births);
         if s.is_err() {
             t.close();
         }
@@ -279,9 +374,19 @@ mod tests {
         s.take().into_iter().filter(|d| match d { Did::Born { new, .. } => *new == of, Did::Exec(b) => b.pid == of, Did::Lost => false }).collect()
     }
 
+    /// As in a kernel without probes on tracepoints.
+    fn by_function(t: &Tracefs) -> io::Result<Execs> {
+        Execs::at(t, &PLACES[1], &More::default())
+    }
+
     #[test]
     fn a_program_that_is_gone() {
-        let Some((k, mut s)) = starts("amod_test_starts", "amod-test-starts", Execs::all) else { return };
+        gone("amod_test_starts", "amod-test-starts", Execs::all, Births::on);
+        gone("amod_test_starts_f", "amod-test-starts-f", by_function, Births::by_function);
+    }
+
+    fn gone(group: &'static str, instance: &'static str, execs: fn(&Tracefs) -> io::Result<Execs>, births: fn(&Tracefs) -> io::Result<Births>) {
+        let Some((k, mut s)) = starts(group, instance, execs, births) else { return };
         let t0 = now();
         let long = "x".repeat(500);
         let mut c = Command::new("/bin/sh").args(["-c", ":", "a b", &long]).current_dir("/usr").spawn().unwrap();
@@ -308,11 +413,29 @@ mod tests {
 
     #[test]
     fn a_path_that_is_too_long_for_the_event() {
-        let Some((k, mut s)) = starts("amod_test_long", "amod-test-long", Execs::all) else { return };
+        too_long("amod_test_long", "amod-test-long", Execs::all, 'x');
+        too_long("amod_test_long_f", "amod-test-long-f", by_function, 'y');
+    }
+
+    /// Fields that all watchers ask for, as the kernel takes them where `p` leads there from another argument.
+    #[test]
+    fn fields_at_another_place() {
+        let of = |f: &str| PLACES[1].field(f);
+        assert_eq!((of("p->tgid:s32"), of("bprm->interp:string"), of("old_pid:s32")), ("bprm->vma->vm_mm->owner->tgid:s32".into(), "bprm->interp:string".into(), "\\0:s32".into()));
+        assert_eq!(of("+u8(p->mm->arg_start):x64"), "+u8(bprm->vma->vm_mm->owner->mm->arg_start):x64");
+        // a name that ends with a p is another one; the type is left out where the text gets too long
+        assert_eq!(of("p->cgroups->dfl_cgrp->kn->id:u64"), "bprm->vma->vm_mm->owner->cgroups->dfl_cgrp->kn->id:u64");
+        assert_eq!(of("p->nsproxy->pid_ns_for_children->ns.inum:u32"), "bprm->vma->vm_mm->owner->nsproxy->pid_ns_for_children->ns.inum");
+        assert!(FIELDS.iter().all(|f| of(f.1).len() <= LONGEST && PLACES[0].field(f.1) == f.1));
+    }
+
+    fn too_long(group: &'static str, instance: &'static str, execs: fn(&Tracefs) -> io::Result<Execs>, fill: char) {
+        let Some((k, mut s)) = starts(group, instance, execs, Births::on) else { return };
         let sh = std::fs::canonicalize("/bin/sh").unwrap();
         // the longest name that a file can have
         std::fs::create_dir_all("target").unwrap();
-        let own = std::env::current_dir().unwrap().join(format!("target/{:x<255}", std::process::id()));
+        let id = std::process::id().to_string();
+        let own = std::env::current_dir().unwrap().join(format!("target/{}{}", id, fill.to_string().repeat(255 - id.len())));
         std::fs::copy(&sh, &own).unwrap();
         let tell = |s: &mut Starts, file: &std::path::Path, n: usize| {
             // "/./././usr/bin/dash", so many bytes
@@ -347,7 +470,7 @@ mod tests {
 
     #[test]
     fn more_than_the_buffer_holds() {
-        let Some((k, mut s)) = starts("amod_test_lost", "amod-test-lost", Execs::all) else { return };
+        let Some((k, mut s)) = starts("amod_test_lost", "amod-test-lost", Execs::all, Births::on) else { return };
         // a thread is some 30 bytes
         let me = std::process::id() as i32;
         let make = |n: i64| (0..n).for_each(|_| std::thread::spawn(|| ()).join().unwrap());
@@ -371,7 +494,7 @@ mod tests {
 
     #[test]
     fn a_kernel_that_tells_only_the_path() {
-        let Some((k, mut s)) = starts("amod_test_paths", "amod-test-paths", Execs::path_only) else { return };
+        let Some((k, mut s)) = starts("amod_test_paths", "amod-test-paths", Execs::path_only, Births::on) else { return };
         let mut c = Command::new("/bin/true").spawn().unwrap();
         // told at once
         s.wait(&[], 2000);

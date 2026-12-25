@@ -43,6 +43,19 @@ impl Field {
         }
     }
 
+    /// How many bytes it takes in an event, without a text that it points to.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The numbers of an array of x64, or the one number of any other field.
+    pub fn nums(&self, event: &[u8]) -> Vec<u64> {
+        if self.text || self.size <= 8 {
+            return vec![self.num(event)];
+        }
+        self.bytes(event).chunks_exact(8).map(|b| u64::from_ne_bytes(b.try_into().unwrap())).collect()
+    }
+
     /// A text up to its end, or an array as it is. Empty: the kernel could not read it.
     pub fn bytes<'a>(&self, event: &'a [u8]) -> &'a [u8] {
         if !self.text {

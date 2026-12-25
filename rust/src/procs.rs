@@ -64,6 +64,10 @@ pub struct Procs {
     bytes: usize,
     known_bytes: usize,
     reads: (Instant, u32),
+    /// how a process is read from /proc
+    ask: fn(i32) -> Option<Proc>,
+    /// how the file of a program is found on the host, by the path that it was started by
+    find: Find,
     only_interpreters: bool,
     /// the kernel lost events, and what is known was not compared with /proc since; when that may be done again
     unsure: bool,
@@ -97,6 +101,8 @@ fn resolved(path: &[u8]) -> Vec<u8> {
 
 /// A path, and device and inode of the file there
 type File = (Vec<u8>, (u64, u64));
+/// Finds the file that a program was started by, as path_of() does
+pub type Find = fn(&[u8], Option<&[u8]>, Id) -> Option<File>;
 
 /// The path of the file that the kernel ran for `path`, called in the directory `cwd`: its links resolved. None: another file is there now,
 /// or none (deleted, or the path is one of a container).
@@ -114,7 +120,7 @@ pub fn path_of(path: &[u8], cwd: Option<&[u8]>, id: Id) -> Option<File> {
 }
 
 /// The path of the directory of a process, when the kernel calls it `id`.
-fn cwd_of(pid: i32, id: Id) -> Option<Vec<u8>> {
+pub fn cwd_of(pid: i32, id: Id) -> Option<Vec<u8>> {
     // the number and the name of the same one: the process can go to another directory in between. O_PATH opens nothing
     let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(format!("/proc/{}/cwd", pid)).ok()?;
     let p = format!("/proc/thread-self/fd/{}", dir.as_raw_fd());
@@ -131,7 +137,7 @@ impl Run {
 impl Began {
     /// The bytes that it takes in the memory, about.
     fn weight(&self) -> usize {
-        std::mem::size_of::<Began>() + self.path.capacity() + self.then.as_ref().map_or(0, |t| t.args.capacity() + t.comm.capacity() + t.name.capacity())
+        std::mem::size_of::<Began>() + self.path.capacity() + self.then.as_ref().map_or(0, |t| t.args.capacity() + t.comm.capacity() + t.name.capacity() + t.dir.capacity())
     }
 
     /// The command line. One that is not known to its end has "..." there, so that it is no other file's name.
@@ -150,20 +156,24 @@ impl Began {
     /// Its directory, when the process, with its next program, or its parent is still in the same one.
     fn cwd(&self) -> Option<Vec<u8>> {
         let t = self.then.as_ref()?;
-        if t.cwd == t.root {
+        if !t.dir.is_empty() {
+            return Some(t.dir.clone());
+        }
+        // (0, 0): not known
+        if t.cwd == t.root && t.root != (0, 0) {
             return Some(b"/".to_vec());
         }
         [self.pid, t.ppid].into_iter().find_map(|pid| cwd_of(pid, t.cwd))
     }
 
     /// The process as it was then, for one that is gone. `same`: another path by which this file was run.
-    fn process(&self, same: impl FnOnce(Id) -> Option<File>) -> Proc {
+    fn process(&self, find: Find, same: impl FnOnce(Id) -> Option<File>) -> Proc {
         let Some(t) = &self.then else { return Proc { exe: resolved(&self.path), ..nobody(self.pid) } };
         let cwd = self.cwd();
         let line = self.line();
         // "/proc/self/exe" stays without a better name: the program of a package has one, and most give their own as the first argument
         let called = || line.as_ref().map(|l| l.first().into_owned()).unwrap_or_default();
-        let found = if private(&self.path) { same(t.file).or_else(|| path_of(called().as_bytes(), cwd.as_deref(), t.file)) } else { path_of(&self.path, cwd.as_deref(), t.file) };
+        let found = if private(&self.path) { same(t.file).or_else(|| find(called().as_bytes(), cwd.as_deref(), t.file)) } else { find(&self.path, cwd.as_deref(), t.file) };
         let as_told = (libc::makedev(t.file.0 >> 20, t.file.0 & 0xfffff), t.file.1);
         let (exe, file, at) = match found {
             Some((p, f)) => (p, f, At::Exe),
@@ -184,13 +194,20 @@ impl Began {
 
 impl Procs {
     pub fn new() -> Procs {
-        Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), older: HashMap::new(), full: MAX_EXECS, full_known: MAX_KNOWN, bytes: 0, known_bytes: 0, reads: (Instant::now(), 0), only_interpreters: false, unsure: false, compare_at: Instant::now(), lost: 0 }
+        Procs { born: HashMap::new(), execs: HashMap::new(), known: HashMap::new(), older: HashMap::new(), full: MAX_EXECS, full_known: MAX_KNOWN, bytes: 0, known_bytes: 0, reads: (Instant::now(), 0), ask: read_process, find: path_of, only_interpreters: false, unsure: false, compare_at: Instant::now(), lost: 0 }
     }
 
     /// When the kernel tells only the path of a program (before 6.5), only an interpreter is read right after its start: its arguments
     /// name the script. Of any other program the path has to do.
     pub fn of_interpreters() -> Procs {
         Procs { only_interpreters: true, ..Procs::new() }
+    }
+
+    /// Processes are read by this instead of read_process(), which can wait for ever: the kernel takes the memory lock of a process for its command line,
+    /// and a thread that maps a file holds that lock until the file system has answered. And their files are found by `find` instead of path_of(): of a
+    /// container the path is one that it has chosen, and what the host has there can be a file system that does not answer.
+    pub fn asking(self, ask: fn(i32) -> Option<Proc>, find: Find) -> Procs {
+        Procs { ask, find, ..self }
     }
 
     /// What the kernel told, in any order: a birth that is heard of after the program that the new process started does not undo it.
@@ -348,7 +365,7 @@ impl Procs {
             self.reads = (Instant::now(), 0);
         }
         self.reads.1 += 1;
-        let p = if self.reads.1 <= READS { read_process(pid) } else { None }?;
+        let p = if self.reads.1 <= READS { (self.ask)(pid) } else { None }?;
         self.know(pid, p.clone());
         Some(p)
     }
@@ -385,9 +402,9 @@ impl Procs {
         if let Some(p) = self.read_then(b) {
             return Proc { live: false, ..p.clone() };
         }
-        b.process(|id| self.execs.values().flat_map(|r| r.before.as_deref().into_iter().chain([&*r.now]))
+        b.process(self.find, |id| self.execs.values().flat_map(|r| r.before.as_deref().into_iter().chain([&*r.now]))
             .filter(|o| o.then.as_ref().map_or(false, |t| t.file == id) && o.path.starts_with(b"/") && !private(&o.path)).take(16)
-            .find_map(|o| path_of(&o.path, None, id)))
+            .find_map(|o| (self.find)(&o.path, None, id)))
     }
 
     pub fn look(&mut self, tid: i32) -> Proc {
@@ -439,7 +456,7 @@ impl Procs {
         if let Some((_, p)) = self.known.get(&tid).filter(|k| k.0.elapsed() < FRESH) {
             return (p.live && runs(p)).then(|| p.clone());
         }
-        let p = read_process(tid)?;
+        let p = (self.ask)(tid)?;
         self.know(tid, p.clone());
         Some(p)
     }
@@ -457,7 +474,7 @@ impl Procs {
     }
 
     fn find(&mut self, tid: i32) -> Proc {
-        if let Some(mut p) = read_process(tid) {
+        if let Some(mut p) = (self.ask)(tid) {
             if let (Had::Started(b), Some(l)) = (self.had(p.pid, u64::MAX), &p.line) {
                 p.first = match (&b.then, self.read_then(b)) {
                     (Some(t), _) if p.file.map_or(false, |f| f.1 == t.file.1) => b.first_line(l),
@@ -467,7 +484,7 @@ impl Procs {
             }
             // called by a name that nobody can resolve once it is gone: from now on by that of its file
             if let Some(r) = self.execs.get_mut(&p.pid).filter(|r| !r.now.path.starts_with(b"/") || private(&r.now.path)) {
-                if r.now.then.as_ref().map_or(false, |t| path_of(&p.exe, None, t.file).is_some()) {
+                if r.now.then.as_ref().map_or(false, |t| (self.find)(&p.exe, None, t.file).is_some()) {
                     self.bytes += p.exe.len();
                     r.now.path = p.exe.clone();
                 }
@@ -521,7 +538,7 @@ impl Procs {
         let from = if b.path.starts_with(b"/") { "root" } else { "cwd" };
         let file = [format!("/proc/{}/{}/", pid, from).as_bytes(), &b.path[..]].concat();
         process::id_of(std::ffi::OsStr::from_bytes(&file)).map_or(false, |f| Some(f) == process::id_of(&exe))
-            || read_process(pid).and_then(|p| p.line).map_or(false, |l| l.args().skip(1).take(8).any(|a| a == &b.path[..]))
+            || (self.ask)(pid).and_then(|p| p.line).map_or(false, |l| l.args().skip(1).take(8).any(|a| a == &b.path[..]))
     }
 
     /// The process as it was at a time that the kernel told. What /proc says of it now may be a program that it started after that, and of
@@ -624,7 +641,7 @@ mod tests {
     fn ran(at: u64, pid: i32, path: &str, file: &str, args: &str) -> Box<Began> {
         let id = |p: &str| id_of(p).map_or((1, 1), |i| (kernel_dev(i.0), i.1));
         Box::new(Began { at, pid, path: path.into(), then: Some(Then { ppid: std::process::id() as i32, uid: 1000, auid: u32::MAX, ses: 7, comm: b"x".to_vec(), file: id(file), root: id("/"), cwd: id("."),
-                                                              from: at, args: args.into(), cut: false, name: b"x".to_vec() }) })
+                                                              from: at, args: args.into(), cut: false, name: b"x".to_vec(), dir: Vec::new() }) })
     }
 
     /// The environment is read from a process that lives; of one that is gone the start tells by what name it was called.
@@ -841,6 +858,24 @@ mod tests {
         b.then.as_mut().unwrap().name = b"memfd:run".to_vec();
         p.did(Did::Exec(b));
         assert_eq!(of(&mut p, 5_000_030).0, "/memfd:run (deleted)");
+    }
+
+    /// Of a container the path is one that it has chosen: only the way that was asked for looks at it on the host.
+    #[test]
+    fn how_a_file_is_found() {
+        let dir = std::env::current_dir().unwrap().join(format!("target/find-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("link").to_str().unwrap().to_string();
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let real = std::fs::canonicalize("/bin/sleep").unwrap().to_str().unwrap().to_string();
+        let of = |mut p: Procs, path: &str| {
+            p.did(Did::Exec(ran(1, i32::MAX, path, "/bin/sleep", &format!("{}\0", link))));
+            String::from_utf8_lossy(&p.at(i32::MAX, 2).exe).into_owned()
+        };
+        let ways = ["/proc/self/exe", &link];
+        let (usual, own) = (ways.map(|w| of(Procs::new(), w)), ways.map(|w| of(Procs::new().asking(|_| None, |_, _, _| None), w)));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((usual, own), ([real.clone(), real], ways.map(String::from)));
     }
 
     /// A service with a /tmp of its own (PrivateTmp=).

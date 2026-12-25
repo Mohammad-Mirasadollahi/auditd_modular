@@ -35,6 +35,42 @@ fn locked(d: &std::fs::File) -> bool {
     unsafe { libc::flock(d.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 || *libc::__errno_location() != libc::EWOULDBLOCK }
 }
 
+/// Files that stop every probe of the host, and what they say when they do not (https://docs.kernel.org/trace/kprobes.html, "/sys/kernel/debug/kprobes/enabled";
+/// https://docs.kernel.org/trace/ftrace.html, "ftrace_enabled": a probe at the beginning of a function is one of ftrace)
+const FOR_ALL: [(&str, &str); 2] = [("/sys/kernel/debug/kprobes/enabled", "1"), ("/proc/sys/kernel/ftrace_enabled", "1")];
+
+/// Files of an instance that decide what comes into its buffer and when its reader hears of it, besides those of its events: chosen processes only, or all but
+/// these; the clock; chosen CPUs; the room (https://docs.kernel.org/trace/ftrace.html, "The File System"; the size of a part of the buffer: Linux 6.8)
+const SETTINGS: [&str; 8] = ["set_event_pid", "set_event_notrace_pid", "trace_clock", "tracing_cpumask", "buffer_size_kb", "buffer_subbuf_size_kb", "buffer_percent", "options/overwrite"];
+
+/// What is on in an instance.
+#[derive(Debug, Default, PartialEq)]
+pub struct Switched {
+    /// each event ("GROUP/EVENT") with its condition
+    pub events: Vec<(String, String)>,
+    settings: Vec<(&'static str, String)>,
+}
+
+/// What was changed since the probes were switched on.
+#[derive(Debug, Default, PartialEq)]
+pub struct Changed {
+    /// put right again
+    pub again: Vec<String>,
+    /// gone: the watcher has to begin anew
+    pub gone: Vec<String>,
+}
+
+impl Changed {
+    fn put(&mut self, what: &str, right: bool) {
+        (if right { &mut self.again } else { &mut self.gone }).push(what.into());
+    }
+}
+
+/// The probes of all watchers are switched off by one of these files.
+pub fn off_for_all() -> Vec<&'static str> {
+    FOR_ALL.iter().filter(|f| std::fs::read_to_string(f.0).map_or(false, |v| v.trim() != f.1)).map(|f| f.0).collect()
+}
+
 impl Tracefs {
     /// tracefs (/sys/kernel/tracing, or under debugfs), the probes and instance a stopped watcher left removed, and a
     /// new instance. Those of one that still runs stay: a second one that somebody starts by hand would make the first one deaf without a word.
@@ -144,11 +180,83 @@ impl Tracefs {
         std::fs::write(self.inst().join("events").join(event).join("filter"), condition)
     }
 
+    /// A file of an event ("GROUP/EVENT") in this instance: "enable", "filter".
+    pub fn of_event(&self, event: &str, file: &str) -> String {
+        std::fs::read_to_string(self.inst().join("events").join(event).join(file)).unwrap_or_default()
+    }
+
+    /// What is on in this instance now: the events of its own group, these of the kernel's own, and the settings.
+    pub fn switched(&self, systems: &[&str]) -> Switched {
+        let own = std::fs::read_dir(self.inst().join("events").join(self.group)).into_iter().flatten().flatten().map(|e| format!("{}/{}", self.group, e.file_name().to_string_lossy()));
+        let events = own.chain(systems.iter().map(|s| s.to_string())).filter(|e| self.of_event(e, "enable").starts_with('1')).map(|e| (e.clone(), self.of_event(&e, "filter"))).collect();
+        Switched { events, settings: SETTINGS.iter().filter_map(|s| Some((*s, std::fs::read_to_string(self.inst().join(s)).ok()?))).collect() }
+    }
+
+    /// Puts right what somebody has changed since switched(): one line written into a file of tracefs makes a watcher deaf. For one that uses no triggers itself.
+    pub fn restore(&self, was: &Switched) -> Changed {
+        let mut c = Changed::default();
+        let on = self.inst().join("tracing_on");
+        let off = || std::fs::read_to_string(&on).map_or(false, |o| o.trim() == "0");
+        was.events.iter().for_each(|e| self.no_triggers(&e.0, &mut c));
+        // At another event, or at a function, it does the same. There are thousands of them: they are looked at when something was found switched off.
+        if off() || was.events.iter().any(|e| !self.of_event(&e.0, "enable").starts_with('1')) {
+            self.no_others(&mut c);
+        }
+        for (name, value) in &was.settings {
+            let (path, right) = (self.inst().join(name), || std::fs::read_to_string(self.inst().join(name)).map_or(false, |v| v == *value));
+            if !right() {
+                // of several words the one in brackets is the one that is chosen. A list is emptied when it is opened for that
+                let _ = std::fs::write(&path, value.split_once('[').and_then(|v| v.1.split_once(']')).map_or(value.trim(), |v| v.0));
+                c.put(name, right());
+            }
+        }
+        if off() {
+            c.put("tracing_on", std::fs::write(&on, "1").is_ok());
+        }
+        for (event, condition) in &was.events {
+            let right = || self.of_event(event, "enable").starts_with('1') && self.of_event(event, "filter") == *condition;
+            if !right() {
+                // "none": there is no condition, and 0 takes one away
+                let text = Some(condition.trim()).filter(|t| *t != "none").unwrap_or("0");
+                let _ = std::fs::write(self.inst().join("events").join(event).join("filter"), text);
+                let _ = self.enable_system(event);
+                c.put(event.rsplit('/').next().unwrap_or(event), right());
+            }
+        }
+        c
+    }
+
     /// Counts the hits of a probe for each thread in the kernel instead of a line for each
     /// (https://docs.kernel.org/trace/histogram.html). The probe itself stays off.
     pub fn count_by_thread(&self, event: &'static str) -> io::Result<Counts> {
         let table = Places::on(self, event, "keys=common_pid:size=4096", 1024)?;
         Ok(Counts { table, sums: self.sums(event)?, seen: Growth::default(), dropped: 0, lost: 0 })
+    }
+
+    /// One of them stops all events of the instance at the next one of its own ("traceoff", https://docs.kernel.org/trace/events.html, "Event triggers").
+    fn no_triggers(&self, event: &str, c: &mut Changed) {
+        let theirs = || self.of_event(event, "trigger").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect::<Vec<_>>();
+        let l = theirs();
+        if !l.is_empty() {
+            l.iter().for_each(|t| _ = trigger(&self.inst().join("events").join(event), &format!("!{}", t)));
+            c.put(&format!("{}/trigger", event.rsplit('/').next().unwrap_or(event)), theirs().is_empty());
+        }
+    }
+
+    /// All events of the instance, and what is done when a function is called ("FUNCTION:COMMAND:unlimited", https://docs.kernel.org/trace/ftrace.html, "Filter commands").
+    fn no_others(&self, c: &mut Changed) {
+        let below = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().map_or(false, |t| t.is_dir()));
+        for group in below(self.inst().join("events")) {
+            for event in below(group.path()) {
+                self.no_triggers(&format!("{}/{}", group.file_name().to_string_lossy(), event.file_name().to_string_lossy()), c);
+            }
+        }
+        let file = self.inst().join("set_ftrace_filter");
+        let theirs = || std::fs::read_to_string(&file).unwrap_or_default().lines().filter(|l| !l.starts_with('#')).filter_map(|l| Some(l.rsplit_once(':')?.0.to_string())).collect::<Vec<_>>();
+        for t in theirs() {
+            let _ = std::fs::OpenOptions::new().append(true).open(&file).and_then(|mut f| f.write_all(format!("!{}\n", t).as_bytes()));
+            c.put(&t, !theirs().contains(&t));
+        }
     }
 
     /// Sums in the kernel, kept until clear_hist(): `spec` is a hist trigger without "hist:" ("keys=..:vals=..:size=N if ..").
@@ -182,13 +290,14 @@ impl Tracefs {
         if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(fd) }
     }
 
-    /// Events the instance's buffer lost (per_cpu/cpuN/stats "overrun:").
+    /// Events the instance's buffer lost (per_cpu/cpuN/stats): old ones that new ones were written over, or new ones that had no room.
     pub fn overruns(&self) -> u64 {
+        const LOST: [&str; 3] = ["overrun:", "commit overrun:", "dropped events:"];
         let mut n = 0;
         if let Ok(d) = std::fs::read_dir(self.inst().join("per_cpu")) {
             for e in d.flatten() {
                 if let Ok(s) = std::fs::read_to_string(e.path().join("stats")) {
-                    n += s.lines().filter_map(|l| l.strip_prefix("overrun:")).filter_map(|v| v.trim().parse::<u64>().ok()).sum::<u64>();
+                    n += s.lines().filter_map(|l| LOST.iter().find_map(|k| l.strip_prefix(k))).filter_map(|v| v.trim().parse::<u64>().ok()).sum::<u64>();
                 }
             }
         }
@@ -460,7 +569,7 @@ mod tests {
 
     /// On the running kernel, when the test may (root).
     #[test]
-    fn a_second_copy_of_a_watcher() {
+    fn what_somebody_switches_off() {
         if !super::testable() {
             return;
         }
@@ -468,6 +577,47 @@ mod tests {
         let t = open().unwrap();
         // somebody starts the same watcher once more: the probes stay with the first one
         assert_eq!(open().err().map(|e| e.kind()), Some(std::io::ErrorKind::AddrInUse));
+        for e in ["one", "two"] {
+            t.define(&format!("t:amod_test_switch/{} sched_process_exit pid=p->pid:s32\n", e)).unwrap();
+        }
+        t.filter("one", "pid == 1").unwrap();
+        t.enable_one("one").unwrap();
+        t.enable_system("sched/sched_process_exit").unwrap();
+        t.clock("mono").unwrap();
+        let was = t.switched(&["sched/sched_process_exit", "sched/sched_process_exec"]);
+        assert_eq!(was.events, [("amod_test_switch/one".into(), "pid == 1\n".into()), ("sched/sched_process_exit".into(), "none\n".into())]);
+        assert_eq!(t.restore(&was), super::Changed::default());
+        // each setting, and an event that stops all others
+        for (name, value) in [("set_event_pid", "1"), ("set_event_notrace_pid", "1"), ("trace_clock", "counter"), ("buffer_size_kb", "16"), ("buffer_percent", "100"), ("options/overwrite", "0"), ("events/amod_test_switch/one/trigger", "traceoff if pid == 1"), ("tracing_cpumask", "1")] {
+            if name == "tracing_cpumask" && unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) } < 2 {
+                continue;
+            }
+            std::fs::write(t.inst().join(name), value).unwrap();
+            let name = name.strip_prefix("events/amod_test_switch/").unwrap_or(name);
+            assert_eq!((t.restore(&was), t.restore(&was)), (super::Changed { again: vec![name.into()], gone: Vec::new() }, super::Changed::default()), "{}", name);
+        }
+        assert_eq!(t.switched(&["sched/sched_process_exit"]), was);
+        t.filter("one", "pid == 0").unwrap();
+        t.disable_system("sched/sched_process_exit").unwrap();
+        std::fs::write(t.inst().join("tracing_on"), "0").unwrap();
+        assert_eq!(t.restore(&was), super::Changed { again: ["tracing_on", "one", "sched_process_exit"].map(String::from).to_vec(), gone: Vec::new() });
+        assert_eq!((t.restore(&was), std::fs::read_to_string(t.inst().join("tracing_on")).unwrap().trim()), (super::Changed::default(), "1"));
+        // an event or a function that is not one of ours stops ours when it happens
+        let write = |f: &str, text: &str| std::fs::OpenOptions::new().append(true).open(t.inst().join(f)).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+        let mut found = vec!["sched_switch/trigger".to_string()];
+        if write("set_ftrace_filter", "cpuinfo_open:traceoff").is_ok() {
+            found.push("cpuinfo_open:traceoff".into());
+        }
+        found.push("tracing_on".into());
+        write("events/sched/sched_switch/trigger", "traceoff").unwrap();
+        std::fs::read("/proc/cpuinfo").unwrap();
+        while std::fs::read_to_string(t.inst().join("tracing_on")).unwrap().trim() == "1" {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!((t.restore(&was), t.restore(&was)), (super::Changed { again: found, gone: Vec::new() }, super::Changed::default()));
+        t.disable_one("one").unwrap();
+        t.define("-:amod_test_switch/one\n").unwrap();
+        assert_eq!(t.restore(&was), super::Changed { again: Vec::new(), gone: vec!["one".into()] });
         t.close();
         assert!(!t.inst().exists());
         // what a killed one left belongs to nobody

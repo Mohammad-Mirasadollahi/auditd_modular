@@ -81,7 +81,7 @@ pub fn kernel_dev(dev: u64) -> u32 {
 fn mount_dev(path: &Path) -> Option<u32> {
     let p = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     let mut x: libc::statx = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statx(libc::AT_FDCWD, p.as_ptr(), 0, libc::STATX_MNT_ID, &mut x) } != 0 || x.stx_mask & libc::STATX_MNT_ID == 0 {
+    if unsafe { libc::statx(libc::AT_FDCWD, p.as_ptr(), libc::AT_STATX_DONT_SYNC, libc::STATX_MNT_ID, &mut x) } != 0 || x.stx_mask & libc::STATX_MNT_ID == 0 {
         return None;
     }
     let id = x.stx_mnt_id.to_string();
@@ -127,16 +127,21 @@ pub fn is_file(path: impl AsRef<Path>, id: (u32, u64)) -> Option<(u64, u64)> {
     (ino == id.1 && (kernel_dev(dev) == id.0 || mount_dev(path.as_ref()) == Some(id.0))).then_some((dev, ino))
 }
 
+/// So much of a small file: the longest one of /proc, the status of a process in 65536 groups, has 700 kB
+const SMALL: usize = 1 << 20;
+
 /// A small file of /proc, whole. These files give all they have in one read, and std::fs::read makes six system calls for one:
-/// the watchers do this for every program that starts on the host.
+/// the watchers do this for every program that starts on the host. Not more than SMALL: a process can say that all of its memory is its arguments
+/// (PR_SET_MM_MAP, https://man7.org/linux/man-pages/man2/PR_SET_MM.2const.html). Another file, as the one with the number of a daemon, can be a pipe by now: nobody waits for that.
 pub fn small(path: &str) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
     let mut buf = [0u8; 4096];
     let n = f.read(&mut buf).ok()?;
     let mut out = buf[..n].to_vec();
     if n == buf.len() {
-        f.read_to_end(&mut out).ok()?;
+        f.take((SMALL - n) as u64).read_to_end(&mut out).ok()?;
     }
     Some(out)
 }
@@ -355,6 +360,48 @@ mod tests {
         assert!(a != b && b.ends_with(b"\n") && u.file.is_some());
         assert_eq!(Again::new("/proc/version").read(), std::fs::read("/proc/version").ok());
         assert_eq!(Again::new("/proc/no such").read(), None);
+    }
+
+    /// All of its memory is its arguments, and the file with the number of a daemon is a pipe.
+    #[test]
+    fn a_small_file_that_is_none() {
+        const LEN: usize = 256 << 20;
+        let shared = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0) };
+        assert!(shared != libc::MAP_FAILED);
+        let answer = unsafe { &*(shared as *const std::sync::atomic::AtomicI32) };
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            // nothing but system calls: the other threads of the tests are not here
+            unsafe {
+                let all = libc::mmap(std::ptr::null_mut(), LEN, libc::PROT_READ, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) as u64;
+                // struct prctl_mm_map, https://github.com/torvalds/linux/blob/v7.0/include/uapi/linux/prctl.h: from there to there five times and the stack, no auxv, the same program
+                let end = all + LEN as u64;
+                let map: [u64; 13] = [all, end, all, end, all, end, all, all, end, end, end, 0, (u32::MAX as u64) << 32];
+                let r = libc::prctl(libc::PR_SET_MM, 14, map.as_ptr(), std::mem::size_of_val(&map), 0);
+                answer.store(if r == 0 { 1 } else { -*libc::__errno_location() }, std::sync::atomic::Ordering::Release);
+                loop {
+                    libc::pause();
+                }
+            }
+        }
+        while answer.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let said = answer.load(std::sync::atomic::Ordering::Acquire);
+        let all = small(&format!("/proc/{}/cmdline", pid)).map(|b| b.len());
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+            libc::munmap(shared, 4096);
+        }
+        // a kernel without CONFIG_CHECKPOINT_RESTORE does not let it say so
+        assert!(said == -libc::EINVAL || all == Some(SMALL), "{} {:?}", said, all);
+        let pipe = std::env::temp_dir().join(format!("amod-small-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pipe);
+        assert_eq!(unsafe { libc::mkfifo(std::ffi::CString::new(pipe.to_str().unwrap()).unwrap().as_ptr(), 0o600) }, 0);
+        let nothing = small(pipe.to_str().unwrap());
+        std::fs::remove_file(&pipe).unwrap();
+        assert_eq!(nothing, Some(Vec::new()));
     }
 
     #[test]
