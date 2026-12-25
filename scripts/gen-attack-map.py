@@ -306,7 +306,8 @@ NOT_LINUX = [
             "own logs show it. A Linux host sees at most a client that talks to the service."},
     {"key": "containers", "name": "Containers",
      "why": "ATT&CK lists the container platform, not Linux: the technique takes place in the container engine or "
-            "orchestrator, whose own logs show it. A Linux host that runs containers can see part of it."},
+            "orchestrator. What the container watcher (deploy.sh --containers, --kube-audit) tells of it is listed "
+            "with the detections; the techniques here are left."},
 ]
 CLOUD = {"IaaS", "SaaS", "Identity Provider", "Office Suite"}
 

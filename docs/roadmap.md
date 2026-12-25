@@ -79,10 +79,16 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 | Kernel functions redirected, hidden modules, processes covered by a mount, file disks, virtual machines, raw disk writes | DET-169 to DET-172 (168) |
 | Accounts and services that pass for others, packet listeners and knocks | DET-173, DET-174 (169), DET-175 (170) |
 | Persistence removed, connection history and mail deleted, default accounts, tracing of itself, crashed security programs | DET-176 to DET-182 (26, 11, 132, 10, 131) |
+| Containers: started, with power over their host, entered from outside, programs that are not of the image | DET-183 to DET-186 (171, 173, 174) |
+| Ways out of a container, secrets read and files changed in it, mounts and namespaces, images built, forged audit records | DET-187 to DET-193 (175, 106, 11, 26, 100, 101, 102, 115, 114, 171, 178) |
+| Files from which containers start, settings of the engines | DET-194, DET-195 (11) |
+| What Docker and Podman were asked for: images, builds, exec, copies | DET-196 to DET-202 (176) |
+| What Kubernetes was asked for: exec, workloads, secrets, tokens, roles, lists, admission | DET-203 to DET-215, DET-217, DET-218 (177) |
+| Connections to a kubelet, etcd or Docker over the network | DET-216 (3) |
 
 ## To do
 
-Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)), stealth ([stealth-roadmap.md](stealth-roadmap.md)). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
+Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)), stealth ([stealth-roadmap.md](stealth-roadmap.md)), containers and Kubernetes ([container-roadmap.md](container-roadmap.md); to try with Podman, CRI-O and a whole cluster, and on a real host). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
 with real servers, DET-108 and DET-169 against a kernel rootkit, DET-171 with KVM, DET-172 on a host with EFI.
 
 The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`

@@ -32,6 +32,7 @@ kernel audit ──> auditd ──(plugin, stdin)──> laurel ──> /var/log
 (optional) auditd-modular-flowwatch: bytes sent and received per process and peer (sums kept in the kernel, tracefs) ──> USER records ──> kernel audit
 (optional) auditd-modular-collectwatch: capture devices, hooks, files read and archived in bulk, forged ARP (kernel probes, tracefs) ──> USER records ──> kernel audit
 (optional) auditd-modular-stealthwatch: program files, processes, mounts, accounts compared with what they claim to be (/proc, kernel probes) ──> USER records ──> kernel audit
+(optional) auditd-modular-contwatch: containers, pods and their engines (kernel probes or Tetragon, Docker's and Podman's events, the audit log of Kubernetes) ──> USER records ──> kernel audit
 ```
 With the enricher installed, the SIEM reads `/var/log/auditd-modular/audit.log` instead of Laurel's log: it holds
 the same events, in the same order, with command lines added (see below), less the events the config file
@@ -80,6 +81,7 @@ interpreter per daemon (each Python daemon took ≈ 10 MB of memory before doing
 | `auditd-modular-flowwatch` | `rust/src/bin/flowwatch/` | the byte count watcher (bytes sent per process and peer, EventID 158, DET-132; large uploads and new senders, EventID 159, DET-133/134) |
 | `auditd-modular-collectwatch` | `rust/src/bin/collectwatch/` | the collection watcher (capture devices, password prompts, hooks, bulk reads, archives, ARP and DHCP, database clients; EventIDs 160 to 165, DET-135 to DET-150) |
 | `auditd-modular-stealthwatch` | `rust/src/bin/stealthwatch/` | the stealth watcher (program files, false names, hidden processes, mounts, disks, accounts, services, knocks; EventIDs 166 to 170, DET-156 to DET-175) |
+| `auditd-modular-contwatch` | `rust/src/bin/contwatch/` | the container watcher (starts, joins, foreign programs, ways out, files that matter inside; what Docker, Podman and Kubernetes were asked for; EventIDs 171 to 178, DET-183 to DET-193, DET-196 to DET-215, DET-217, DET-218). Not in `--all` |
 | `auditd-modular-capacity` | `rust/src/bin/capacity/` | the capacity monitor |
 | `auditd-modular-net-filter` | `rust/src/bin/net-filter.rs` | generates `49-network-trusted.rules` (deploy only) |
 
@@ -315,7 +317,8 @@ authentication (`cred_access`, `privesc_uid`); Laurel's own log rotation (`tampe
    when the directory is there at load time. Files created below it later are not recorded until the rules are loaded
    again (`/etc/zsh/` on a host without zsh). The integrity check records which watched directories exist
    (`watchdir` lines of the baseline) and raises an ALERT when one appears or goes away, with the command that loads
-   the rules again.
+   the rules again. The same for the link of a snap with rules (`/var/snap/microk8s/current`), which leads to another
+   directory after each update of the snap.
 4. **Early boot:** without `audit=1` on the kernel command line, processes started before auditd have no audit context.
    Recommended: `audit=1 audit_backlog_limit=8192`.
 5. **Rules are not locked.** Root can change the rules or stop auditd. Every change writes a `CONFIG_CHANGE` record and

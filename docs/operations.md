@@ -65,6 +65,54 @@ already has the old ones). If the SIEM agent does not run as root, give it read 
 Recommended order: `00,10` with Laurel first, then add one module at a time (`11`, `04`, `05`, `20`, `25`, `26`, `30`, `31` + host rules, `34`, `35`, `40`, `45`, `50`),
 measuring cost and noise after each (`sh scripts/measure.sh 120`) and running its acceptance tests.
 
+### Installation without a connection
+For servers that cannot reach the Internet. `scripts/offline-bundle.sh` collects everything into one archive on a machine with a connection;
+`scripts/offline-install.sh` installs from it on the target and opens no connection.
+
+**1. Make the bundle**, best on a machine with the **same distribution, release and architecture** as the target: `--packages` takes the packages of
+the machine it runs on, and the programs need a glibc that is not older than the symbols they use.
+
+```sh
+cd /opt/auditd-modular                      # a git clone: the bundle is made from its current commit
+sh scripts/offline-bundle.sh --packages     # writes dist/auditd-modular-offline-VERSION-ARCH.tar.gz and prints its SHA-256
+```
+
+| Option | Adds |
+| :--- | :--- |
+| (none) | the repository at the current commit, the built programs, Laurel v0.8.2 (glibc build) |
+| `--packages` | `auditd` (`audit` on RHEL and relatives) and `python3` with all that they depend on, as a small package source. With apt (`apt-get update` first), or with dnf (needs `createrepo_c`, and `dnf-plugins-core` for dnf 4) |
+| `--source` | the Rust crates (`cargo vendor`): the target can build the programs itself, with its own `cargo` and a C linker (not in the bundle) |
+| `--tetragon` | Tetragon v1.8.0, about 90 MB: only for hosts with containers on a kernel before Linux 6.6 |
+| `--out DIR` | writes to this directory instead of `dist/` |
+| `--arch arm64` | for another architecture; without programs unless it runs on such a machine (then `--source` is needed). The rule modules are for x86_64 only so far |
+
+Laurel and Tetragon are compared with SHA-256 values that are written in the script; apt checks the packages against the signed package lists, for dnf the
+script checks the signature of each package. Kubernetes needs no images: everything runs as a service on each node.
+
+**2. Install** on the target, as root. Bring the archive and, by another way, the SHA-256 that was printed: only that comparison tells that it is the
+right archive (`SHA256SUMS` inside finds a damaged copy, not a forged one).
+
+```sh
+sha256sum auditd-modular-offline-*.tar.gz           # compare with what offline-bundle.sh printed
+tar -xzf auditd-modular-offline-*.tar.gz -C /opt    # a new directory; do not unpack over an older one
+cd /opt/auditd-modular-offline-*/
+sh scripts/offline-install.sh --packages --all            # dry run; with containers add --containers, on servers of a cluster also --kube-audit
+sh scripts/offline-install.sh --packages --all --apply
+```
+
+It compares every file, and checks the architecture, the glibc version and the options, before it changes anything. Then: the packages that are missing
+(nothing is removed; of the installed ones only those change that auditd depends on and that are older, such as `libaudit1`), Laurel and its user when it
+is missing or older (`--replace-laurel` also over a newer one), and `scripts/deploy.sh` with all other options. What is left to do by hand is printed at
+the end. After changing a file in the unpacked directory use `scripts/deploy.sh`.
+
+- **Older distributions**: programs built on Ubuntu 26.04 need glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL 9 and newer; Debian 12 has auditd 3.0.9, older
+  than the 3.1 that this project was tried with), Laurel's glibc build needs 2.30. For an older target make the bundle on a machine with its release, or use `--source`.
+- **RHEL and relatives**: add `--laurel-log disk` to `--all`, because auditd refuses `systemctl stop` there (`RefuseManualStop=yes`); restart it with
+  `auditctl --signal TERM`, then `systemctl start auditd`. Where SELinux is enforcing, Laurel needs its policy from `contrib/selinux` of
+  [its sources](https://github.com/threathunters-io/laurel/blob/v0.8.2/INSTALL.md), which is not in the bundle.
+- When a package of the target is **newer** than the bundle's, apt refuses: make the bundle again on an up-to-date machine.
+- Tried so far: the scripts with made-up packages and archives, no installation on a second server.
+
 ## 3. Test
 `tests/acceptance/run.sh` runs non-destructive tests (invalid arguments, dot-files that consumers ignore, the
 test's own temporary files) and saves matching events to `captures/`. It exits 1 when a test failed.
@@ -241,6 +289,10 @@ and to syslog with tag `auditd-modular-integrity` (in case auditd itself is down
 - `flowwatch not running`: the service `auditd-modular-flowwatch` is installed but stopped: the bytes that leave the host are not counted.
 - `collectwatch not running`: the service `auditd-modular-collectwatch` is installed but stopped: EventIDs 160 to 165 are not produced.
 - `stealthwatch not running`: the service `auditd-modular-stealthwatch` is installed but stopped: EventIDs 166 to 170 are not produced.
+- `contwatch not running`: the service `auditd-modular-contwatch` is installed but stopped: EventIDs 171 to 177 are not produced, nor its
+  records on files, mounts and namespaces in containers (DET-188 to DET-191), nor its own record of a forged one (`FORGED`). The forged record itself is still 178, with
+  its sender in `EVENT.Process` and `EVENT.Container`, and the other events of containers keep the names that root's engine has in a file (not those of rootless containers).
+- `tetragon not running`: `auditd-modular-tetragon` is installed but stopped: on a kernel that needs it the container watcher then hears only the engines and Kubernetes.
 - Every `deploy.sh --apply` records a new baseline, so planned changes do not alert. After a manual change, run
   `auditd-modular-integrity --baseline`.
 - Root can change the baseline or stop the timer too, but those actions are recorded (the baseline file is watched,
@@ -386,6 +438,123 @@ build directory. Programs that a language's own installer puts below a home dire
 The rules on `known_hosts`, mailboxes, Electron applications and firmware (DET-172, DET-177 to DET-179) are generated for what the host has: run
 `sh scripts/deploy.sh --host-rules --apply` again after adding users or such applications.
 
+### Containers
+`sh scripts/deploy.sh --rules none --containers --apply` installs the container watcher `auditd-modular-contwatch` (service of the same name). It is **not** part of
+`--all`: install it on hosts with Docker, containerd, CRI-O, Podman, LXC or systemd-nspawn, and on every node of a Kubernetes cluster (k3s, RKE2, kubeadm, k0s,
+MicroK8s). Where it is installed, `--all` brings the new version of it too, and only says so when Tetragon or the policy of Kubernetes' audit log is of another version.
+It runs on the host, not in a container: no image, no DaemonSet, nothing is changed in a container or an engine.
+
+| Where the facts come from | What for | Needs |
+| :--- | :--- | :--- |
+| probes in the kernel | what processes in containers do: EventIDs 171 to 175 and 178, files (106, 11, 26, 100 to 102), mounts and namespaces (115, 114) | Linux 6.6 with BTF; on an older one Tetragon (below) |
+| the engines | images, copies and commands that were asked for: EventID 176 | Docker's socket; for Podman the journal |
+| the audit log of the API server | what was asked of the cluster: EventID 177 | `--kube-audit` on each server of the cluster |
+
+Every other event of a process in a container has `EVENT.Container` too: its ID, and the engine, name, image, pod and namespace where the engine has them in a file.
+
+**After installing or removing an engine or Kubernetes**, and once after the API server of k3s, RKE2 or MicroK8s was started with its audit log, run
+`sh scripts/deploy.sh --rules none --host-rules --apply` again: the rules for its sockets, keys, manifests, services and that log (DET-099, DET-102, DET-194,
+DET-195, DET-024) are generated for what the host has. The kernel refuses a rule whose directory is gone. The other rules are
+loaded all the same (`-c` in `00-base.rules`), but `deploy.sh --apply` then ends with an error and writes no new baseline, and the integrity check alerts.
+- The directories of the engines in `/run` are gone at each start of the host, and the rules are loaded before an engine starts. The generator writes
+  `/etc/tmpfiles.d/auditd-modular-sockets.conf`, with which systemd makes these directories first, with the owner and mode that they had.
+- MicroK8s and Docker as snaps: the rules go through the link `/var/snap/NAME/current` once, when they are loaded. After an update of the snap it leads to another
+  directory: the integrity check tells it (`changed: watchdir /var/snap/NAME/current`), and `sh scripts/deploy.sh --rules none --apply` loads the rules again.
+- A config file that you have edited is never overwritten: `deploy.sh --config` names the shipped rules that it does not have.
+
+**Kubernetes**: `sh scripts/deploy.sh --rules none --kube-audit --apply` on each node with an API server. On k3s and RKE2 it installs the policy
+`containers/kubernetes/audit-policy.yaml` and a drop-in file; for kubeadm, k0s and MicroK8s it prints what to write where. It never restarts the cluster:
+the command is printed, and the API server is away for a moment then (pods go on). Audit settings that are there already are never changed, and neither is a k3s or
+RKE2 that is started with a config file of another name: then the lines are printed. The log holds the content of workloads, so also passwords that somebody wrote
+into the environment of a pod; the file belongs to root (0600), on k0s to the user `kube-apiserver`. On kubeadm it lies below `/var/log`, which the kubelet of
+that node also serves at `/logs/` to whoever has the right to `nodes/proxy` or `nodes/log`: who reads it there is told (`proxy` with `To` = `/logs/...`, or
+`kubelet_api` with `Right` = `log`). The drop-in file is readable by everybody, for `kubectl`, `crictl` and `ctr` of k3s read it for the
+user who calls them; it holds only the names of two files and three limits. Managed clusters keep this log at the provider: EKS in CloudWatch Logs, AKS in Azure
+Monitor, GKE in Cloud Audit Logs.
+- **How much is written.** The policy leaves out most of what the components of a healthy cluster do all day: heartbeats, the status of objects, what the control plane reads, and all watches but those of secrets. It keeps what
+  is changed, also by the controllers: about 1 kB for each pod, job and replica set that they delete, some thirty such lines for a namespace that is deleted (one for each kind of object), and the content of each workload, volume,
+  webhook and network policy that is made or changed (2 kB and more; of a patch of a role, a binding, a webhook, an APIService or a network policy its begin, its content and all of the object afterwards: 7 kB and more). So one run of a CronJob is some 10 kB, and one that runs every minute writes 10 to 15 MB a day. A tool
+  that tries each of its objects at each interval (Flux does a server-side apply with `dryRun=All`: [kustomizations](https://fluxcd.io/flux/components/kustomize/kustomizations/)) writes all of that each time: 100 workloads and
+  network policies every ten minutes are some 100 MB a day.
+- **What a quiet cluster writes**, where nobody changes anything: some 18 MB a day for 3 nodes with 60 pods, and 200 MB for 50 nodes with 1000 pods (280 MB up to Kubernetes 1.30). Kubelets renew the token of each pod (every
+  48 minutes), begin anew to watch each secret that a pod has mounted (after 45 minutes, up to 1.30 after some seven), and ask who reads their metrics (every two minutes for each reader) and whether he may (every five); controller
+  manager and scheduler ask that too. More comes from a Prometheus that asks the kubelets through the API server (`nodes/proxy`, as its chart has it: 180 MB for 50 nodes), and from a lock that is no lease and renewed every two
+  seconds (nfs-subdir-external-provisioner 4.0, k3s up to 1.27 with several servers: some 100 MB). The API server keeps ten files of 100 MB with our settings: five days of such a cluster.
+- **A namespace that hangs in `Terminating`**, because nobody takes a finalizer away, is emptied again every eight seconds: some 360,000 lines and 430 MB a day, which push everything else out of the ten files. The
+  watcher tells what is deleted there only once a day (DET-206, DET-208, DET-212, DET-214, DET-218). Look for such namespaces: `kubectl get namespaces --field-selector status.phase=Terminating`.
+- These numbers are reckoned from the sources of Kubernetes and from sample lines: no cluster was measured. Single lines on a real API server (1.38.0): 1.3 to 1.7 kB for a small workload that is made, 2 kB for a
+  role or a binding, 1 kB for a session, 0.8 kB for what is read; a patch has a line of 0.6 kB more, written when the request comes in.
+- **Health checks without a login.** Where `--anonymous-auth=false` is set, as on k3s, each of them is a failed login and a line of 0.6 kB. A load balancer that asks every five seconds writes 10 MB a day, and is told
+  once a day for each path (`refused`, DET-211). Let it look at the port only (TCP), or ask with a certificate.
+- **A new file of this log**, every 100 MB with our settings, and an old one that is deleted, are told as DET-024 (`tactic_evasion_log_wipe`) on kubeadm and RKE2: the API server runs in a container there, and whoever starts one can
+  give any program its name. On k3s, k0s and MicroK8s it is a program of the host in its own service, and left out (`builtin-log-pods`). Anybody else who deletes the log, or empties it as he opens it (`> FILE`), is told below
+  `/var/log`, and with `--host-rules` in the usual places of k3s, RKE2 and MicroK8s, once their directory is there (see above). In another place, and of
+  `truncate -s 0` in these, DET-214 tells that it was done, and by whom is only told of sessions (DET-023, without the path of what was emptied).
+- **A new version of the policy** counts from the next start of the API server on. On k3s and RKE2 `sh scripts/deploy.sh --rules none --kube-audit --apply` installs it and prints the command for the start. Elsewhere copy
+  `containers/kubernetes/audit-policy.yaml` over the one that you have installed; `--all` and `--kube-audit` say when that is another one and lies where `--kube-audit` has proposed it. Then start the API server again: on k0s with
+  `systemctl restart k0scontroller`, on MicroK8s with `microk8s stop; microk8s start`. On kubeadm move `/etc/kubernetes/manifests/kube-apiserver.yaml` out of that directory, wait until the API server is gone (`crictl ps`), and move it
+  back ([kubeadm](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/)): the kubelet does not look at the policy file, and `kubectl delete pod` starts nothing anew.
+- **Several API servers.** Each one has its own log and its own watcher, so install both on each of them. Put the records of all of them into one search: what was asked for at one server and what follows from it at
+  another belong together (DET-206, DET-215, DET-218).
+
+**A kernel before 6.6** (Linux 4.18 or later, with BTF: the file `/sys/kernel/btf/vmlinux`). The script asks the kernel itself, and says when it needs this:
+`sh scripts/deploy.sh --rules none --containers --tetragon FILE --apply` installs [Tetragon](https://tetragon.io) v1.8.0 as the sensor. FILE is its release archive,
+[tetragon-v1.8.0-amd64.tar.gz](https://github.com/cilium/tetragon/releases/download/v1.8.0/tetragon-v1.8.0-amd64.tar.gz) or
+[-arm64](https://github.com/cilium/tetragon/releases/download/v1.8.0/tetragon-v1.8.0-arm64.tar.gz). Nothing is downloaded here: bring it to the host (or use the
+bundle, above). Its SHA-256, the kernel and the machine are checked before anything on the host is changed. It loads eBPF programs into the kernel and runs as
+`auditd-modular-tetragon`, beside nothing else: where another Tetragon runs, ours is not installed, and the script says how the watcher can use that one. When it does
+not start, the rest of the deployment goes on and ends with status 1. Some facts are missing with it ([limits](detection-registry.md#containers-and-kubernetes-det-183-on)); on RHEL 8 and
+other kernels before 5.4 the watcher says `WARN probes missing=notify` at each start for that reason.
+Without BTF neither the kernel's own probes nor Tetragon work: the watcher then hears only the engines and Kubernetes.
+
+Settings are in `/etc/auditd-modular/contwatch.conf` (then `systemctl restart auditd-modular-contwatch`):
+
+```
+SENSOR=auto
+ENGINES=auto
+KUBE_AUDIT=auto
+```
+
+- `SENSOR`: `auto`, `kernel`, `tetragon` or `off`; `TETRAGON_LOG` names another log than `/var/log/tetragon/tetragon.log`.
+- `ENGINES`: `auto` (Docker's socket and the journal), `off`, or sockets and the word `journal` with commas between them. Where Podman writes its events to a file
+  (`events_logger = "file"`): `ENGINES=/run/docker.sock,/run/podman/podman.sock`. A connection starts Podman's API service and keeps it running, so it is never made without being named.
+  Not followed: a daemon that listens on a TCP port only, an engine that runs inside a container, Docker without root, and what Docker was asked for longer ago than its last 256
+  events when the watcher was not running. What their containers do is heard by the kernel all the same.
+- `KUBE_AUDIT`: `auto` (the usual places of k3s, RKE2, kubeadm, k0s and MicroK8s), `off`, or the file of `--audit-log-path`.
+
+SIEM:
+- Alert at once on 175 (a way out to the host), 178 (a forged record) and 171 with `EVENT.Container.Signs`; the agents of a cluster for its network, storage and
+  monitoring have such rights honestly, and start with every node: exclude them by image *and* namespace ([config.md](config.md)).
+- 173 with `EVENT.Container.Terminal` = `yes` is a person in a container. 174 is a program that did not come with the image: rare in a container that is only run, usual in one that builds.
+  `Origin` = `unknown`: the file system that it is on did not answer in time. A network share that is down does that to many at once; for one container alone look what it has mounted.
+- Of 177 alert on `binding_admin`, `binding_everyone`, `role_escalate`, `escalation_refused`, `token_elsewhere`, `token_stored`, `anonymous`, `admission_changed`, `pod_security_changed`, `network_policy_deleted`,
+  `audit_log_cut`, `audit_log_gone` and `audit_log_late`; the others are for the search. `token_elsewhere` with `Moved` = `yes` after a node was started again is a pod with a new address. `DryRun` = `yes`: nothing was deleted.
+  `network_policy_changed` comes with each installation that brings a policy; one that lets everything in does the same as `network_policy_deleted`: what is in it stands in the audit log (search for `AuditId`). A service that
+  opens a session for each step of a job (a runner of GitHub Actions in its Kubernetes mode) writes an `exec` for each command: exclude it by its login *and* the namespace of its jobs. A deletion by `generic-garbage-collector` was the wish of somebody else: search
+  the audit log for the name of the object ([limits](detection-registry.md#containers-and-kubernetes-det-183-on)).
+- Alert on a `SERVICE_STOP` of `auditd-modular-contwatch` and, where it is the sensor, of `auditd-modular-tetragon` (EventID 4), and on the watcher's `WARN` and `ALERT` records (142;
+  [all of them](event-ids.md#containers-pods-and-their-engines-container-watcher)).
+- `probes were switched off` or `probes are gone` (142): somebody with root on the host, or in a container that has the kernel's tracing, did that. The watcher has switched them on again, or starts
+  anew. Names such as `set_event_pid` or `buffer_size_kb` are settings of its part of the tracing (`/sys/kernel/tracing/instances/auditd-modular-contwatch` and `...-later`; with Tetragon `auditd-modular-tetragon`), which it has put right. `probes of this host are switched off` is about all watchers of this project, and stays as it is: `echo 1 > /sys/kernel/debug/kprobes/enabled`, `sysctl kernel.ftrace_enabled=1`.
+  With Tetragon `probes are gone` names the policies that somebody deleted, or `tetragon` when it does not run any more: `systemctl restart auditd-modular-tetragon` loads all of them.
+- `tetragon throttled` (142): more than 10 000 new processes and program starts in a second, on one processor and in one control group (`/usr/local/lib/auditd-modular-tetragon/conf.d/cgroup-rate`). Such a flood can hide one start
+  among many; `group` has the ID of the container.
+- `no answer from the files of containers` (142): a file system in a container (FUSE, NFS) does not answer, or answers late. The watcher waits for it some seconds of each minute at most (3 for one container, 20 to
+  find out where its programs came from); after that this is `unknown` until the minute is over, and the program is told as 174 with `Origin` = `unknown`. An image whose
+  layers are fetched while it runs can do that too, when its registry is slow.
+- `laurel blind tree=NAME` (142): from now on the events of the other modules have no container and no service, because a tree of control groups of version 1 comes first in
+  `/proc/self/cgroup`. Find out who mounted it, and unmount it. A tree with a name can stay in the kernel after `umount`: mount it again
+  (`mount -t cgroup -o none,name=NAME none DIRECTORY`), remove the groups below it with `rmdir`, and unmount it.
+
+Docker and containerd, so also most clusters, give every container the right to write audit records (`CAP_AUDIT_WRITE`; Podman and CRI-O do not), so root in one can write a false record into the
+host's audit trail; the watcher tells it (178). Containers that need no audit records (all but those with a login service) should be started without it: `--cap-drop=AUDIT_WRITE`, in a pod
+`securityContext.capabilities.drop`.
+
+`sh scripts/deploy.sh --rules none --no-containers --apply` stops and removes the watcher, Tetragon and the drop-in for the audit log (moved to the backup), and generates the
+host rules again. What stays: the audit log of Kubernetes goes on until the API server is restarted (the command is printed), and only after that its policy
+`/etc/rancher/NAME/auditd-modular-audit-policy.yaml` may be deleted, for an API server that is told to read it does not start without it; settings written by hand
+(kubeadm, k0s, MicroK8s); Tetragon's log in `/var/log/tetragon`; and our policies in a Tetragon that is not ours (the command to delete them is printed).
+
 ### Kernel module hashes (IMA)
 `sh scripts/deploy.sh --ima --apply` (part of `--all`) installs `ima/ima-policy` as `/etc/ima/ima-policy` (one rule,
 `audit func=MODULE_CHECK`): the kernel then hashes every kernel module it loads from a file and EventID 6 carries
@@ -436,7 +605,9 @@ Before turning it on:
 ## 6. Roll back
 `sh scripts/rollback.sh` disables the Laurel plugin and moves this project's rule modules to
 `/root/auditd-modular-backup/rollback-<timestamp>/`. It also stops and removes the integrity timer, the
-command-line enricher, the capacity monitor, the process watcher, the DNS watcher, the shell watcher, the discovery watcher, decoy files made by `--decoy` and TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+command-line enricher, the capacity monitor, the process watcher, the DNS watcher, the shell watcher, the discovery watcher, the container watcher with its Tetragon, decoy files made by `--decoy` and TTY auditing (`--tty-audit`; open sessions keep it until they end) (the log in `/var/log/auditd-modular` is kept). Point the SIEM back at Laurel's log.
+The audit log of Kubernetes (`--kube-audit`) loses its drop-in file; the API server writes it until it is restarted, and needs the policy file until then (the script
+prints both). What was written by hand for kubeadm, k0s or MicroK8s stays.
 The script also runs `auditctl -D` and reloads, so the change is immediate (with an empty `rules.d`,
 `augenrules --load` alone does not clear the kernel rules). On a host still locked by an old `-e 2`, reboot.
 

@@ -126,6 +126,11 @@ reported as soon as Enter is pressed (shell watcher), even when the session is n
 Commands hidden from the shell history, history cleared and history files changed are told without it, for every user and
 without typed text (`--history`, EventID 155, DET-095/DET-096; [docs/operations.md](docs/operations.md#shell-history)).
 
+Also not in `--all`, for hosts that run containers: `--containers` (Docker, containerd, CRI-O, Podman, LXC, each node of a Kubernetes cluster) tells
+which container and pod did what, the ways out of it, and what the engine was asked for; `--kube-audit` on the servers of a cluster adds who asked
+Kubernetes for what. The watcher runs on the host, without an image or a DaemonSet; where it is installed, `--all` updates it, and says when the audit policy of the cluster is an
+older one ([docs/operations.md](docs/operations.md#containers)). A server without a connection to the Internet: [docs/operations.md](docs/operations.md#installation-without-a-connection).
+
 #### Command-line enricher (`--enrich`)
 Laurel gives each process event its own command line (`EXECVE.ARGV`), but for the parent only an event ID. The
 enricher (service `auditd-modular-enrich`) adds the parent's command line, like Sysmon's `ParentCommandLine`, and
@@ -205,7 +210,7 @@ auditctl -s | grep -E 'enabled|lost|backlog'    # expect: enabled 1, lost 0
 systemctl is-active auditd-modular-enrich auditd-modular-procwatch auditd-modular-dnswatch auditd-modular-enumwatch auditd-modular-flowwatch auditd-modular-collectwatch auditd-modular-stealthwatch auditd-modular-shellwatch auditd-modular-capacity   # expect: active ×9
 auditctl -l | wc -l                              # number of loaded rules
 sh scripts/health.sh                             # processes, backlog, Laurel output and heartbeat
-sh tests/acceptance/run.sh $(seq 1 115)           # run from an SSH session (the tests need a login auid)
+sh tests/acceptance/run.sh $(seq 1 121)           # run from an SSH session (the tests need a login auid)
 tail -n 1 /var/log/laurel/audit.log              # one JSON event
 ```
 
@@ -356,6 +361,8 @@ key to its detection, MITRE technique and sources.
 | `rust/src/bin/flowwatch/` | Byte count watcher `auditd-modular-flowwatch`: how many bytes each process sends, to where, large uploads and new senders (sums in the kernel, tracefs) (`deploy.sh --flowwatch`) |
 | `rust/src/bin/collectwatch/` | Collection watcher `auditd-modular-collectwatch`: capture devices, hooks, password prompts, bulk reads, archives, forged ARP, database clients (kernel probes, tracefs) (`deploy.sh --collectwatch`) |
 | `rust/src/bin/stealthwatch/` | Stealth watcher `auditd-modular-stealthwatch`: programs, processes, mounts, accounts and services that hide or pass for others (`/proc`, kernel probes, tracefs) (`deploy.sh --stealthwatch`) |
+| `rust/src/bin/contwatch/` | Container watcher `auditd-modular-contwatch`: containers and pods, what is done in them, ways out, and what Docker, Podman and Kubernetes were asked for (kernel probes or Tetragon, the engines' events, the API server's audit log) (`deploy.sh --containers`, `--kube-audit`) |
+| `containers/` | The audit policy for the API server of Kubernetes, and the policies and settings for Tetragon on older kernels |
 | `rust/src/bin/dnswatch/` | DNS watcher `auditd-modular-dnswatch`: records every DNS query sent over UDP with its name, type and answer, and the process that sent it (`deploy.sh --dnswatch`) |
 | `splunk/TA-auditd-modular/` | Splunk add-on: the enricher's log mapped to the CIM data models (Endpoint, Network Traffic, DNS, Change, Alerts) ([its README](splunk/TA-auditd-modular/README.md)) |
 | `scripts/package-splunk.sh` | Checks the Splunk add-on and builds its installable package, `dist/TA-auditd-modular-<version>.tgz` |
@@ -368,6 +375,7 @@ key to its detection, MITRE technique and sources.
 | `scripts/noise-install.sh` | Install (or `--remove`) the hourly noise summary cron job |
 | `scripts/noise-summary.sh` | Summarize the previous hour of Laurel output into `/var/lib/auditd-modular/noise/` |
 | `scripts/noise-report.sh` | Rank noise sources over all collected hours (tuning input) |
+| `scripts/offline-bundle.sh`, `scripts/offline-install.sh` | Everything for a server without a connection in one archive, made on a machine that has one; and its installation there |
 | `tests/acceptance/run.sh` | Non-destructive acceptance tests (helpers in `lib.sh`, the tests by topic in `cases/`) |
 | `tests/perf/stress.py` | Per-module load test with a backlog guard ([docs/performance.md](docs/performance.md)); its parts are in `tests/perf/stresslib/` |
 | `tests/perf/challenge.py` | Challenge suite: production-shaped load, each item with a resource budget (PASS/FAIL) |
@@ -393,6 +401,7 @@ key to its detection, MITRE technique and sources.
 | [docs/exfiltration-roadmap.md](docs/exfiltration-roadmap.md) | Plan for exfiltration: every ATT&CK method, the stealthy ways, what to build and in which order |
 | [docs/collection-roadmap.md](docs/collection-roadmap.md) | Collection: every ATT&CK method for Linux, the stealthy ways, what is built and what a host cannot see |
 | [docs/stealth-roadmap.md](docs/stealth-roadmap.md) | Stealth: every ATT&CK method for Linux, how each is told, the ways around it and what a host cannot see |
+| [docs/container-roadmap.md](docs/container-roadmap.md) | Containers and Kubernetes: every ATT&CK method, the ways out of a container, what hears what, and what has not been tried yet |
 
 Host addresses, inventories, test reports and captured events are kept out of git (see `.gitignore`).
 

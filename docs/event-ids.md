@@ -59,7 +59,8 @@ connection. The original records stay unchanged next to `EVENT`.
    Where the meaning differs, the event gets its own number from rule 2, never a Sysmon number.
 2. **100–199: Linux events that Sysmon has no number for.** Grouped by tens: 100 files, 110 processes and
    privileges, 120 kernel and network, 130 native audit records, 140 this project's own
-   messages, 150 states of the host that the process watcher finds.
+   messages, 150 states of the host that the process watcher finds, 160 data gathered and what hides, 171 on
+   containers.
 3. **0: Other.** An event that no row below matches (for example an AppArmor `AVC` or a `USER` message from another
    program). Its record types are still in the event; `0` shows the SIEM which events are not classified yet.
 4. Numbers are never reused or renumbered. A new kind of event gets a new number, and this file is changed first.
@@ -145,6 +146,14 @@ connection. The original records stay unchanged next to `EVENT`.
 | 168 | HostConcealment | a kernel function is redirected, a module, process or file system hidden, a virtual machine started, a disk or firmware opened for writing (stealth watcher, `HIDDEN_MODULE`, `KERNEL_HOOK`, `PROCESS_COVERED`, `FILE_DISK`, `VIRTUAL_MACHINE`, `DISK_WRITE`, `FIRMWARE_OPEN`) | — |
 | 169 | FalseIdentity | an account or a service passes for another (stealth watcher, `ACCOUNT`, `SERVICE`) | — |
 | 170 | TrafficSignal | a program listens to packets without an open port, or another host knocked on closed ports and was let in (stealth watcher, `PACKET_LISTENER`, `KNOCK`) | — |
+| 171 | ContainerStart | the first program of a container runs, with what the container may do to its host (container watcher, `USER` record `auditd-modular-contwatch START`) | — |
+| 172 | ContainerStop | a container ended (container watcher, `STOP`) | — |
+| 173 | ContainerJoin | a program was started from outside in a container that runs: by its engine (`exec`), or by a program that entered its namespaces (container watcher, `JOIN`) | — |
+| 174 | ContainerDrift | a program or script ran in a container that did not come with its image (container watcher, `PROGRAM`) | — |
+| 175 | ContainerEscape | a process in a container did what leads out of it: a namespace, disk, file, process or socket of the host or of another container (container watcher, `ESCAPE`) | — |
+| 176 | ContainerEngineAct | what an engine tells of itself: an image pulled, pushed, built, loaded or made of a container, a command, a copy, a setting (container watcher, `ENGINE`) | — |
+| 177 | KubernetesRequest | a request to the API server of Kubernetes that matters, from its audit log (container watcher, `KUBE`) | — |
+| 178 | AuditRecordForged | a container, a step of a build, or somebody else than the container watcher in its name, sent an audit record in the name of this project, or a record ends its own quotes: the record itself (enricher), and that a container sent it (container watcher, `FORGED`) | — |
 
 Not produced: 7, 12–15, 19–21, 23, 24, 27, 28 (images, registry, WMI, clipboard,
 file delete archived, file block) and 255. Linux equivalents planned or left to other tools:
@@ -166,7 +175,7 @@ event also has a `SYSCALL` record:
 | `USER_AUTH`, `USER_LOGIN` | 132 | — |
 | `ANOM_PROMISCUOUS` | 136 | — |
 | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT` | 4 | (auditd's own records, when they reach Laurel) |
-| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch`, `auditd-modular-flowwatch`, `auditd-modular-collectwatch` or `auditd-modular-stealthwatch` |
+| `SERVICE_START`, `SERVICE_STOP` | 4 | unit is `auditd`, `audit-rules`, `auditd-modular-enrich`, `auditd-modular-capacity`, `auditd-modular-integrity`, `auditd-modular-procwatch`, `auditd-modular-dnswatch`, `auditd-modular-shellwatch`, `auditd-modular-enumwatch`, `auditd-modular-flowwatch`, `auditd-modular-collectwatch`, `auditd-modular-stealthwatch`, `auditd-modular-contwatch` or `auditd-modular-tetragon` |
 | `SERVICE_START`, `SERVICE_STOP` | 135 | any other unit |
 | `USER` | 140 | text starts with `auditd-modular-integrity` |
 | `USER` | 141 | text starts with `auditd-modular-capacity` |
@@ -215,6 +224,23 @@ event also has a `SYSCALL` record:
 | `USER` | 170 | text starts with `auditd-modular-stealthwatch PACKET_LISTENER` |
 | `USER` | 170 | text starts with `auditd-modular-stealthwatch KNOCK` |
 | `USER` | 142 | text starts with `auditd-modular-stealthwatch` (any other) |
+| `USER` | 171 | text starts with `auditd-modular-contwatch START` |
+| `USER` | 172 | text starts with `auditd-modular-contwatch STOP` |
+| `USER` | 173 | text starts with `auditd-modular-contwatch JOIN` |
+| `USER` | 174 | text starts with `auditd-modular-contwatch PROGRAM` |
+| `USER` | 175 | text starts with `auditd-modular-contwatch ESCAPE` |
+| `USER` | 115 | text starts with `auditd-modular-contwatch MOUNT` |
+| `USER` | 114 | text starts with `auditd-modular-contwatch NAMESPACE` |
+| `USER` | 106 | text starts with `auditd-modular-contwatch FILE_READ` |
+| `USER` | 11 | text starts with `auditd-modular-contwatch FILE_WRITE` |
+| `USER` | 26 | text starts with `auditd-modular-contwatch FILE_DELETE` |
+| `USER` | 100 | text starts with `auditd-modular-contwatch FILE_RENAME` |
+| `USER` | 101 | text starts with `auditd-modular-contwatch FILE_LINK` |
+| `USER` | 102 | text starts with `auditd-modular-contwatch FILE_CUT` |
+| `USER` | 176 | text starts with `auditd-modular-contwatch ENGINE` |
+| `USER` | 177 | text starts with `auditd-modular-contwatch KUBE` |
+| `USER` | 178 | text starts with `auditd-modular-contwatch FORGED`; or it starts with `auditd-modular` and its sender is in a container or in a step of a build; or with `auditd-modular-contwatch` and its sender is not that service, or it was sent with `auditctl -m`; or the text of a record of any type ends its own quotes ([below](#containers-pods-and-their-engines-container-watcher)): before all other rows, whatever it says of itself |
+| `USER` | 142 | text starts with `auditd-modular-contwatch` (any other) |
 | `USER` | 142 | text starts with `auditd-modular-procwatch` (any other) |
 | `USER` | 150 | text starts with `auditd-modular-hostwatch SOCKET_SHELL` |
 | `USER` | 151 | text starts with `auditd-modular-hostwatch HIDDEN_PROCESS` |
@@ -520,6 +546,8 @@ only the matching one is listed.
 | `tactic_persistence_boot` | DET-050 | `unlink`, `unlinkat` → DET-050, DET-176 |
 | `tactic_persistence_binary` | DET-051 | `unlink`, `unlinkat` → DET-051, DET-176 |
 | `tactic_persistence_capability` | DET-052 | `unlink`, `unlinkat` → DET-052, DET-176 |
+| `tactic_persistence_container_manifest` | DET-194 | `unlink`, `unlinkat` → DET-194, DET-176 |
+| `tactic_persistence_container_service` | DET-195 | `unlink`, `unlinkat` → DET-195, DET-176 |
 | `tactic_persistence_webshell` | DET-053 | `unlink`, `unlinkat` → DET-053, DET-176 |
 | `tactic_execution_tmp` | DET-054 | |
 | `tactic_evasion_root_cert` | DET-055 | |
@@ -601,6 +629,7 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-118 | 1 | `Discovery` | `Command` (the command's name and what matters of its arguments) |
 | DET-119 | 3 | `Burst` | `Type` (`PortScan`, `HostSweep`), `Count`, `WindowSeconds`, `CountedBy` (`process`, `parent`), `ProcessId`, `Target` (address or network) |
 | DET-120 | 3 | `Directory` | `Service` (`LDAP`, `SMB`, `NFS`, `CloudMetadata`), `Target` |
+| DET-216 | 3 | `ContainerApi` | `Service` (`Kubelet`, `Etcd`, `Docker`), `Target`, `Port` |
 | DET-128 | 153 | `Process` | `ProcessId`, `ProcessGuid`, `Image`, `CommandLine`: from the program's exec event, also when the process was gone |
 | DET-129 | 1, 3, 11, 106, 153, 154 | `Program` | `Path` (`<<< Skipped >>>`: a script among the arguments that were left out of a long command line; `.../NAME`: one whose directory is not known, as with `perl -S`; `...`: not known; of Java the jar, the source file or the first place of the class path), `Kind` (`file`, `script`, `inline`, `stdin`), `Packaged` (`false`), `Preload` (`true`: other code runs beside the script or the tool, which can be of a package then: an option loads it, as `node -r FILE` and `java -javaagent:FILE`, a variable of the environment brings it, as `PYTHONPATH`, it lies beside the name that the interpreter was called by, as in a virtual environment, or the interpreter itself is of no package) |
 | DET-130 | 154 (`HOST_INFO`) | `Discovery`, `Process` | `Information`: one kind; `Process` as for DET-128 |
@@ -609,12 +638,14 @@ to the event that completes them, after its EventID is chosen: the DET and its t
 | DET-133, DET-134 | 159 | `Network`, `Process`, `Program` | the same; `Program` as for DET-129, here also for a program of a package (`Packaged` is `true` then) |
 | DET-135 to DET-150 | 160 to 165 | `Collection`, `Process`, `Program` | [below](#data-gathered-on-this-host-collection-watcher); the techniques of DET-140, DET-146 and DET-147 are those of the record, not all of the registry entry |
 | DET-156 to DET-175, DET-022 | 166 to 170 | `Stealth`, `Process` | [below](#what-hides-stealth-watcher); the techniques are those of the signs found, not all of the registry entries |
+| DET-183 to DET-193 | 11, 26, 100 to 102, 106, 114, 115, 171, 173 to 175, 178 | `Container`, `Process` | [below](#containers-pods-and-their-engines-container-watcher); the techniques are those of the record, not all of the registry entry |
+| DET-196 to DET-202 | 176 | `Container`, for Podman `Process` too | [below](#what-the-engines-were-asked-for); the techniques are those of the act |
 | DET-180 | 132 | `Login` | `Account`, `Type` (`service`: uid 1 to 999, `default`: root or the first user of an image), `SourceIp` |
 | DET-181 | 10 | `Program` | as for DET-129 |
 | DET-182 | 131 | `Stealth` | `File`: the program that crashed |
 
-- DET-118 to DET-120, DET-130 and DET-131 cover several techniques: `EVENT.MITRE` gets only those of the command, service or
-  information found.
+- DET-118 to DET-120, DET-130, DET-131 and DET-216 cover several techniques: `EVENT.MITRE` gets only those of the command, service
+  or information found.
 
 - A burst is reported once when it reaches its limit, on the event that reaches it, and again only after a full window:
   `Count` is the number at that moment, not the final one. The limits and windows: [detection-registry.md](detection-registry.md).
@@ -701,7 +732,7 @@ Ways around it, and what records them:
 | stop or disable the watcher (`systemctl stop`) | `SERVICE_STOP` → 4; the watcher writes `stopping` (142); the integrity check (DET-078) reports `procwatch not running` |
 | kill the watcher (`kill -9`, `systemctl kill`) | systemd writes `SERVICE_STOP` with `res=failed` → 4 in every case; a `kill` syscall also gives the sender's 112 event (`systemctl kill -s KILL` uses `cgroup.kill`, no syscall: lab); systemd restarts it within 1 s and it writes `started` (142) and reads `/proc` again. Kills during that second are seen only on the sender side (112). |
 | flood the kernel with process events so the watcher's queue overflows (`ENOBUFS`) | the watcher writes `ALERT events lost` (142) with the count; its queue is 8 MiB (`SO_RCVBUFFORCE`) |
-| fake a `KILLED` record | needs `CAP_AUDIT_WRITE`; a genuine one has `uid` = Laurel's user and `PID.EVENT_ID` = the watcher's exec event |
+| fake a `KILLED` record | needs `CAP_AUDIT_WRITE`, which Docker and containerd give to every container; a genuine one has `uid` = Laurel's user and `PID.EVENT_ID` = the watcher's exec event. One sent by a process in a container is EventID 178 (DET-193), not 5 |
 | stop the process instead of killing it (`SIGSTOP`) | the sender's 112 event (`SIGSTOP` is recorded); not by the watcher (the process did not end) |
 | freeze it with the cgroup freezer (`cgroup.freeze`) | not recorded (cgroup files are not watched, DET-052) |
 
@@ -945,6 +976,218 @@ The same signs of the same program and user are told once a day. The enricher ad
 watcher](#what-programs-learn-about-the-host-discovery-watcher)). More than 50 records a second are counted in `ALERT dropped=N lost=N` (EventID 142; `lost`: lines
 of the kernel's trace that were overwritten). A kernel function that is missing is named in `WARN probes missing=..`. Limits of each: the registry, [DET-156 to
 DET-182](detection-registry.md#stealth-det-156-to-det-182).
+
+### Containers, pods and their engines (container watcher)
+Every event of a process that is in a container has `EVENT.Container`: Laurel writes the ID of the container beside the process, and the enricher adds what the
+engine wrote about it (Docker, containerd, CRI-O, Podman, nerdctl, Kubernetes): the name, the image, the pod. This needs no watcher. Laurel takes the ID from the
+first line of `/proc/PID/cgroup` ([its source](https://github.com/threathunters-io/laurel/blob/v0.8.2/src/procfs.rs)): where a tree of control groups version 1 that nothing is put into comes
+first (`1:name=systemd:/`, mounted for containers with an old systemd), no ordinary event has its container. The container watcher says so (`laurel blind`), and its own records do not depend on it.
+Laurel takes the first part of the path that begins or ends with 64 hexadecimal digits. So `conmon`, with which Podman and CRI-O watch a container from the host
+(`libpod-conmon-ID.scope`), and the runtime and hooks that it starts have `EVENT.Container` too, though they are programs of the host; a step of a build by BuildKit has none.
+
+**`OwnerId`** is there when the group lies in the part of the tree that belongs to an ordinary user of the host (`user@N.service`): N, his number. It is a rootless container of his, or no
+container at all: he names his groups himself, and `systemd-run --user --scope --unit=ID` gives any program the ID that a container of root has. So such an event never has the
+names of root's container, and its program is judged as one of the host (DET-129, DET-181). The names of his own containers come with the records of the container watcher.
+
+```json
+"EVENT":{"EventID":1,"EventName":"ProcessCreate","DET":["DET-001"],"MITRE":["T1059"],
+ "Container":{"Id":"4f0c...","Engine":"containerd","Name":"web","Image":"docker.io/library/nginx:1.29","Pod":"web-7d4b9c-x2x7p","Namespace":"shop"}}
+```
+
+The audit rules of the host do not hear everything in a container: many ask for a login, which a process in a container does not have, and a rule about a
+file means the file of the host. `auditd-modular-contwatch` (its own service, `deploy.sh --containers`) adds what is missing. It hears in the kernel what a
+process cannot avoid when it does the thing itself: a program starts, a namespace, a disk, a mount or a file is opened. It does not look for a command
+([container-roadmap.md](container-roadmap.md)).
+
+```
+auditd-modular-contwatch START container="4f0c..." engine="docker" name="web" image="nginx:1.29" signs="host_path,privileged" caps="sys_admin,sys_ptrace" paths="/etc" seccomp=off users=host pid=4242 ppid=4200 uid=0 auid=unset ses=unset state=live comm="nginx" exe="/usr/sbin/nginx" cmdline=...
+auditd-modular-contwatch ESCAPE container="4f0c..." engine="docker" name="web" image="nginx:1.29" sign=host_namespace spaces=mnt,pid program=written pid=4311 ...
+```
+
+| Record | EventID, DET | When |
+| :--- | :--- | :--- |
+| `START` | 171, DET-183 | the first program of a container runs. With `signs` DET-184; `kind=build` (a step that builds an image) DET-192; `kind=sandbox` (it only holds the namespaces of a pod) no DET. `restart=always` or `unless-stopped`: Docker starts it again with the host (also T1543.005). `kind=running`: it ran already, for `seconds`, when the watcher was started (after a boot too), or its start was among events that were lost; 20 of them a second. One in which only the runtime was at work then, or a program that the runtime runs before the container's own (a hook), is told when its first program starts, or after half a minute to a minute (a hook) or one and a half to two minutes (the runtime alone). `kind=restored`: its processes were made from files (`podman container restore`, `docker start --checkpoint`), and no program started; or nobody has seen its first program start. `mounts=unknown`: it had ended before its mounts were read, and no engine wrote them down: `host_root`, `host_path` and `runtime_socket` can be missing |
+| `STOP seconds=N` | 172 | the container ended after so long |
+| `JOIN way=engine\|namespaces terminal=yes\|no` | 173, DET-185 | a program starts in a container that runs, and who made it is outside: its engine (`docker exec`, `kubectl exec`, a health check), or a program that entered its namespaces by itself, and is not in its control group (with control groups of version 1 this is always `engine`). With `signs` and `caps` (as of `START`) when it has more rights over the host than the container: also DET-184 |
+| `PROGRAM from=written\|changed\|volume\|memory\|unknown file=.. type=elf\|script` | 174, DET-186 | a program that did not come with the image: it was written into the container, a file of the image was changed (also when that one was put back in its place since), it lies on a volume and is newer than the container (or on a file system that something in the container has mounted, whatever time it gives), or it is in memory. `unknown`: a file system of the container did not answer in time, or was not asked any more (`ALERT no answer`, below) |
+| `ESCAPE sign=..` | 175, DET-187 | the next table |
+| `MOUNT type=.. source=.. to=..`, `NAMESPACE spaces=..` | 115, 114, DET-191 | a mount or new namespaces made in a container. `type` is the kind of a new file system, or what was done with one that there was: `bind` (it is at a second place), `move`, `remount` (it has other rights: read-only no more). Up to about Linux 6.8 a mount of a file system that there is only once (`debugfs`) is followed by a `remount` of the same: the kernel sets its options again. A `proc` that a runtime makes for itself each time it starts something in a container, and puts nowhere, is not told |
+| `FILE_READ kind=..`; `FILE_RENAME`, `FILE_LINK` with the same kinds | 106, 100, 101, DET-188 | a file with secrets was opened to be read, or read and written: `hashes`, `secret`, `token` (service account), `kubeconfig`. Or it, or the directory that has it (`.kube`, `.aws`, `.docker`, `.azure`, `gcloud`), got another name |
+| `FILE_WRITE`, `FILE_RENAME`, `FILE_LINK` `kind=..` | 11, 100, 101, DET-189 | a file that something is started by, or trusted by: `accounts`, `sudoers`, `login_keys`, `preload`, `cron`, `unit`, `shell`, `manifest`. Also when it changes its name with another one, or the directory that has it gets a new name |
+| `FILE_DELETE`, `FILE_CUT`, `FILE_RENAME` `kind=log\|history` | 26, 102, 100, DET-190 | a log or a history of a shell is gone, or another file has taken its place |
+| `FORGED text=..` | 178, DET-193 | a process in a container sent a record in the name of this project, as it is or in hexadecimal digits, or several records in one message (this record shows the first of them). The forged records are in the log too, and are 178 by themselves (one in digits is a text for nobody here, and stays 0): the enricher looks at who sent each one (`EVENT.Process`, `EVENT.Container`), and takes nothing from its text. A record in the name of this watcher is 178 also when a process of the host sent it, or a step of a build, that is not the watcher's service |
+| `ENGINE act=..` | 176, DET-196 to DET-202 | Docker or Podman was asked for something: [below](#what-the-engines-were-asked-for) |
+| `KUBE signs=..` | 177, DET-203 to DET-215, DET-217, DET-218 | the API server of Kubernetes was asked for something: [below](#what-was-asked-of-kubernetes) |
+
+| Sign of `START` | The container |
+| :--- | :--- |
+| `privileged` | has all capabilities of the host and no seccomp filter |
+| `capability` | has one that is enough to take over the host: `dac_read_search`, `sys_module`, `sys_rawio`, `sys_ptrace`, `sys_admin`, `bpf` (`caps` has these and some more) |
+| `host_pid`, `host_net`, `host_ipc` | shares this namespace with the host |
+| `host_root`, `host_path` | has the host's root directory, or one of the directories where the host keeps programs, settings, secrets and logs (`paths`), also by way of a volume that is such a directory, or has one as a layer. One that may only be read counts for its settings and secrets, not for programs and logs (`/usr`, `/boot`, `/var/log`) or `/sys`, nor for what many containers are given to read: `/etc/hosts`, `/etc/resolv.conf` and the certificates of the host. Who may write there can lead the host elsewhere, and is told |
+| `runtime_socket` | has the socket of an engine, by which any other container can be made, or that of its plugins (NRI), by which programs can be run on the host |
+
+A device of the host that a container was given (`docker run --device`) is no sign of its start: `ESCAPE sign=disk` tells who opens a disk, with this right or without it.
+
+| Sign of `ESCAPE` | What a process in a container did |
+| :--- | :--- |
+| `host_namespace`, `other_container` | entered a namespace of the host, or of another container (`spaces`, `to`). The mounts of a service of the host count as those of the host: the same files are there |
+| `host_root`, `host_directory` | made the host's root directory its own, or runs with it, however it got there; began in a directory of the host that is mounted nowhere in the container |
+| `left_cgroup` | moved a process out of the control group of its container (`to`), or made one outside of it (clone3(2)) |
+| `disk`, `disk_mounted` | opened a disk of the host as a device, or by a device beside it that reads the same disk (`device`: `sda`, `sg0`, `nvme0`), mounted one (`access`, `result`) |
+| `cgroup_mounted`, `kernel_fs_mounted` | mounted a tree of control groups version 1, or gave one other options (`way="remount"`): its `release_agent` runs on the host; or mounted a file system that shows or changes the whole kernel |
+| `file_handle` | opened a file by its number, which finds every file of the same disk |
+| `fanotify` | had whatever is opened on a mount, in a file system or in a directory (`file`) handed over to it as open files (fanotify(7)): with a directory that the host opens it has all of the host's files. Not told of a program that only wants to know what is opened (`FAN_REPORT_FID`), as long as no process of its container has a group that gets open files |
+| `process_outside` | took hold of a process that is not in the container (`target`, `target_exe`, `to` when it is in another one). `way`: it went to the files of that process by `/proc/PID/root`, `cwd`, `exe`, `fd` or `map_files`, or read its environment (`environ`), where services have their passwords; without `way` by ptrace(2) or its memory |
+| `host_terminal` | typed into a terminal of the host (`device`: `pts0`, `tty1`), as TIOCSTI does it: whoever came in from there without a terminal of its own (`nsenter`, `chroot`, `runc exec` by hand) has a shell of the host behind it, which reads that when they leave. The terminal of `docker exec -it` belongs to the container, and is not told |
+| `kernel_file` | opened for writing what makes the kernel start a program on the host, or stop it (`core_pattern`, `release_agent`, `uevent_helper`, ...) |
+| `host_file` | touched a file of accounts, keys, units or logs that is the host's own (`file`: its path on the host), or wrote any file by way of a mount of the host with fewer rights than others |
+| `host_memory` | opened the memory or the ports of the host |
+| `runtime_socket` | connected to the socket of an engine, or of its plugins (`to`), at which nobody of this container listens. Not when it lies in a file system that only this container has: that is the socket of a daemon of its own |
+| `service_socket` | connected with the rights of root (its effective user) to the service manager or the system bus of the host (`to`: `/run/systemd/private`, `/run/dbus/system_bus_socket`), by which any program can be started on the host (not to those of a container that has a systemd of its own); or to Tetragon (`tetragon.sock`), by which a program can delete what this watcher hears with |
+| `kernel_crypto` | opened a socket to the cryptography of the kernel (`AF_ALG`), which Docker's seccomp profile refuses and Kubernetes allows: with an error in it (CVE-2026-31431) a container changes files that it can only read. Also T1068 |
+| `runs_on_host` | nothing itself: a program or script (`file`) of this container or of its image runs on the host, as a process of the host. `by="kernel"`: the kernel started it, as it does with what `core_pattern` and `release_agent` name, or a program of the host with this file as an argument (`\|/bin/sh /proc/%P/root/x`). The last step of many escapes, whatever the first one was |
+
+The same act of the same program in the same container is told once a day; what an application does by itself with files is told once for all containers of
+its kind (the image, the name and the namespace). Attempts that failed are told as well, with `result=denied` or `errorN` where the kernel says so. That needs a kernel with `CONFIG_FPROBE` that still knows
+at the end of a function what it was called with (Linux 6.9 and later, 6.6 from 6.6.59 on, and the 6.8 of Ubuntu 24.04 from 6.8.0-58 on): elsewhere the watcher hears only that such a call begins. Then a record has no `result`, and `fanotify`, `mount_setattr` and `open_tree_attr` no path (`file`, `to`). Tetragon tells the result only
+of `disk`, `file_handle` and, from Linux 5.1 on, a new file system (`MOUNT`, `disk_mounted`, `cgroup_mounted`, `kernel_fs_mounted`), and that of the first call in ten seconds; of the rest it tells none.
+
+| Field of `EVENT.Container` | From |
+| :--- | :--- |
+| `Id`, `Engine`, `Name`, `Image`, `Pod`, `Namespace`, `PodUid` | `container`, `engine`, `name`, `image`, `pod`, `namespace`, `pod_uid`. A container that no engine named has `Engine` = `unknown`, the number of its mount namespace as `Id` (`mnt:[4026532290]`), and its control group in `ControlGroup` |
+| `OwnerId` | `owner`: the ordinary user in whose part of the tree it runs (above) |
+| `Kind`, `Signs`, `Capabilities`, `HostPaths`, `Mounts`, `Seccomp` (`on`, `off`), `UserNamespace` (`host`, `own`), `Seconds`, `RestartPolicy` | of `START` and `STOP`: `kind`, `signs`, `caps`, `paths`, `mounts`, `seccomp`, `users`, `seconds`, `restart` |
+| `Way`, `Terminal`, `Signs`, `Capabilities` | of `JOIN` |
+| `Origin`, `File`, `Type` | of `PROGRAM`: `from`, `file`, `type` |
+| `Sign`, `Namespaces`, `To`, `Way`, `Device`, `Access`, `Result`, `File`, `Type`, `Source`, `StartedBy`, `TargetProcessId`, `TargetImage` | of `ESCAPE`, `MOUNT` and `NAMESPACE`: `sign`, `spaces`, `to`, ..., `by` |
+| `Kind`, `File`, `To`, `Joined` | of the records on files; `Joined` = `yes`: the program came in from outside (`JOIN`), or it is one that is still on its way in and has started none there |
+| `ProgramOrigin` | where the program that did it came from (of `runs_on_host`: where `File` came from): `image`, `written`, `changed`, `volume`, `memory`, `unknown` |
+| `Record` | the text of a forged record |
+
+`EVENT.Process` is the program of the process's exec event, or what the record says.
+
+**A record that ends its own quotes.** The kernel writes the text of a user record between two `'` as it is. A `'` in the text ends it for every reader, and what follows is read as more
+fields: `x' pid=1 msg='auditd-modular-integrity ALERT rules changed` comes with two `pid` and two `msg`, and for most readers the last ones count. Such a record is 178 with DET-193,
+whatever its type is (`USER`, `USER_LOGIN`, `SERVICE_STOP`, ...) and whoever sent it: the record keeps the fields that the kernel wrote, `EVENT.Forged` has the others, and `EVENT.Process`
+and `EVENT.Container` are those of the sender. This needs no watcher.
+
+What the watcher says of itself (EventID 142):
+
+| Record | Meaning |
+| :--- | :--- |
+| `INFO started ... sensor=kernel\|tetragon\|none containers=N engines=N kube_audit=yes\|no` | what it hears with, and what it has found: each of the containers is told, as `START kind=running` |
+| `ALERT dropped=N lost=N` | more than 50 records of a kind in a second (20 of each sign of `ESCAPE`, 100 of `KUBE`) were counted and not written; `lost`: events that the kernel had no room for (the counts of its buffer; with Tetragon also starts of which it told nothing). `dropped` also counts programs whose file was not looked at because more than 1024 were waiting (no DET-186 for them), and entries of Podman in the journal from other users than root, more than 5 in a second of all of them together. Who can fill the log with one kind of record does not hide another kind by it |
+| `WARN probes missing=..`, `WARN no sensor: ..` | a function of the kernel that is not there, or a policy that Tetragon could not load (`tetragon`: it does not run); nothing can be heard at all |
+| `ALERT probes were switched off=.. (on again)`, `ALERT probes are gone=.. (starting anew)` | somebody switched the watcher's own probes off, or removed them: root on the host, or a container that has the kernel's tracing. A name that is none of a probe is a setting of the watcher's own part of the tracing that was changed so that it hears less (`set_event_pid`, `trace_clock`, `tracing_cpumask`, `buffer_size_kb`, ...), or `EVENT/trigger` and `FUNCTION:COMMAND`, something that the kernel does at an event or function from now on (`traceoff` stops all probes of the watcher): all of these are put right again, within half a minute. With Tetragon the second one names its policies, or `tetragon` when it has ended, half a minute to a minute later |
+| `ALERT tetragon throttled group=..` | so many programs start in this control group that Tetragon does not tell them for a while (`conf.d/cgroup-rate`): what they are is not known. `lost=` counts them |
+| `ALERT probes of this host are switched off=..`, `INFO probes of this host are on again` | all probes of the kernel are switched off (`/sys/kernel/debug/kprobes/enabled`, `/proc/sys/kernel/ftrace_enabled`): no watcher of this project hears anything. The watcher does not switch them on: whoever did it may have a reason |
+| `ALERT stuck seconds=N` | something in a container did not answer, and the watcher is started anew |
+| `ALERT no answer from the files of containers, not asked=N` | a file system in a container does not answer, or answers late. Of each minute the watcher waits 3 seconds for one container and 24 for all together, and the part of it that looks where programs came from (174) 20 and 40 (a container whose files have always answered in time it asks even then); what it would have asked beyond that it does not ask, N times: of a program is not known then where it came from (174 with `Origin` = `unknown`), and of a file whether it is the host's own |
+| `WARN laurel blind tree=..` at its start, `ALERT laurel blind tree=..` when it comes later, `INFO laurel sees containers again` | see above; who may mount control groups can do it on purpose |
+| `INFO stopping signal=N` | it was asked to end |
+
+Those about the engines and the audit log of a cluster are with these below. Limits of each detection: the registry,
+[DET-183 on](detection-registry.md#containers-and-kubernetes-det-183-on).
+
+#### What the engines were asked for
+The kernel does not show an image that is fetched, or the name of what was exported. The engines tell it themselves: Docker by its events API, Podman by its entries in the
+journal (`rust/src/bin/contwatch/engine.rs`).
+
+```
+auditd-modular-contwatch ENGINE act=commit container="4f0c..." engine="docker" name="web" image="nginx:1.29" target="web-copy:1" image_id="sha256:9b1c..." event=container:commit
+auditd-modular-contwatch ENGINE act=pull engine="podman" image="docker.io/library/alpine:latest" event=image:pull pid=4242 uid=0 auid=1000 exe="/usr/bin/podman" cmdline=...
+```
+
+| `act` | DET | What was asked for |
+| :--- | :--- | :--- |
+| `pull`, `load` | DET-196 | an image was fetched from a registry, or read from a file |
+| `build`, `commit`, `import` | DET-197 | an image was made on this host: from a build, from a container (`target` is its name), from an archive |
+| `push` | DET-198 | an image was sent to a registry |
+| `exec`, `attach` | DET-199 | a command (`cmd`) was started in a running container, or somebody holds its input and output. The same command in the same container is told once a day |
+| `copy_out`, `export`, `save`, `mount`, `checkpoint` | DET-200 | files, the whole file system, an image or the memory of the processes (`checkpoint`) left the container or the engine |
+| `update` with `restart=always` or `unless-stopped`; `plugin` (create, pull, enable); `service` (create, update); `reload` | DET-201 | something starts by itself from now on, or the daemon has read its settings again (`registry_mirrors`, `insecure_registries`, `runtimes`) |
+| `delete`; `prune` of containers, images, volumes | DET-202 | an image, stopped containers with their logs, or the data of volumes are gone. That one container was removed (`docker rm`) is not told: each one made with `--rm` ends so, and `STOP` has told its end |
+| `tag`, `rename`, `copy_in`, `update` with another `restart` or none, `prune` of anything else (build cache, networks), `secret`, `config`, `node`, and the ends of plugins and services | none | facts for the search. After `rename` later events have the new name; Docker tells the old one too (`OldName`) |
+
+`EVENT.Container` has `Act`, `EngineEvent` (the engine's own words), `Id`, `Engine`, `Name`, `Image`, and where they are known `OldName`, `ImageId`, `Target`, `Command`, `RestartPolicy`, `Replicas`, `NodeRole`,
+`NodeAvailability`, `InsecureRegistries`, `RegistryMirrors`, `Runtimes`, `DefaultRuntime`, `UserId`, `LoginUserId`. Docker does not say who asked. For Podman `EVENT.Process` is who did it, from the
+fields that journald itself writes. Every user can write entries into the journal, also about the containers of others: where `UserId` is not 0, all but the user
+and the process is only what this user says, and no name is learned from it.
+
+What the watcher says of the engines themselves (EventID 142):
+
+| Record | Meaning |
+| :--- | :--- |
+| `INFO engine followed engine=.. socket=.. api=..` | this engine answers, and its events are read from now on |
+| `WARN engine lost\|not followed engine=.. socket=.. error=..` | it does not answer any more, or refuses: it is asked again and again until it does. What it was asked for meanwhile is told then, as far as the engine still has it |
+| `INFO engine not followed engine=docker socket=.. error=..` | Docker's socket is there, but its daemon does not run, or writes its number to another file than the usual ones (`--pidfile`). It is not asked: that would start it |
+| `WARN journal not followed error=..` | the journal cannot be read, so nothing is known of what Podman was asked for; it is tried again |
+| `WARN engines: not the path of a socket: ..` | a part of `ENGINES` in the settings that is not understood |
+
+What an engine does not tell is in the registry, [DET-196 to DET-202](detection-registry.md#containers-and-kubernetes-det-183-on): images that a build fetches or sends by itself, an engine in a container, what was asked while the watcher was not running.
+
+#### What was asked of Kubernetes
+From the audit log of the API server (`deploy.sh --kube-audit`; `rust/src/bin/contwatch/kube.rs`). One record is one request; it can have several signs, and so several detections.
+
+```
+auditd-modular-contwatch KUBE signs="exec" verb="create" resource="pods" subresource="exec" namespace="shop" object="web-7d4b9c-x2x7p" user="kubernetes-admin" groups="kubeadm:cluster-admins,system:authenticated" source_ip="192.0.2.7" code=101 decision=allow audit_id="..." received="2026-01-31T12:30:05.123456Z" to="web" command="sh" agent="kubectl/v1.38.0..."
+```
+
+| Sign | DET | What was asked for |
+| :--- | :--- | :--- |
+| `exec`, `attach`, `ephemeral_container`, `port_forward`; `proxy` of a node to `/run`, `/exec`, `/attach`, `/cri`, `/checkpoint`, `/portForward`, or with `oversize` | DET-203 | a command or a connection into a pod (`command`; `to`: the container, or the path behind the proxy, as it is asked for there) |
+| `kubelet_api` | DET-203 | a kubelet was asked directly, past the API server, and asks it whether this login (`requester`) may do that (`granted`): what was asked is not known. `right`: `proxy` (commands too), `log` (the files below `/var/log` of the node) or `checkpoint` (the memory of a container is written to the disk) |
+| `privileged`, `capability`, `host_pid`, `host_net`, `host_ipc`, `host_root`, `host_path`, `runtime_socket`, `unconfined`, `system_namespace`; `oversize`, `not_logged` of a workload or volume | DET-204 | a workload with power over its host, or among those of the cluster itself; a volume that is a directory of a node; or one whose content was not looked at: too long, not readable (a name that stands there twice too), or missing in the log, because the server could not write it down |
+| `image_changed` | DET-204 | a pod that runs already got another image: its container starts again with it, in the place of the old one. With `Verb` = `update` only perhaps: an update has the image in any case |
+| `job`, `cronjob`, `daemonset`, `static_pod` | DET-205 | a workload that runs by itself, at a time, on every node, or from a file on a node |
+| `secret_read`, `secrets_listed` | DET-206 | one secret by its name; all of a namespace or of the cluster. Not only by `get`, `list` and `watch`: a `patch` is answered with the whole secret, a `deletecollection` with all that it deletes, and a `delete` that has to wait with the secret, also when nothing is changed (`dryRun=All`) |
+| `token_request` | DET-207 | a token of a service account (`issued`: its number, which is `credential` in the requests made with it) |
+| `token_stored` | DET-207 | a token without an end was put into a secret: the one of a service account, for which somebody has made the secret, or a bootstrap token, which is a login by itself |
+| `role_changed`, `role_wildcard`, `role_escalate`, `binding_changed`, `binding_admin`, `binding_everyone`, `escalation_refused` | DET-208 | rights in the cluster (`grants`, `role`, `subjects`). With `oversize`: a patch, and the log does not have the whole role or binding; only what the patch itself brings is told |
+| `role_deleted`, `binding_deleted` | DET-208 | rights that were taken away: this can lock the administrators out |
+| `impersonation`, `anonymous` | DET-209 | in the name of somebody else (`as`, `as_groups`); without a login, and allowed |
+| `access_review`, `enumeration`, `refused` with code 403, `proxy` of a node to anything else | DET-210 | what may this login do, and what is there: asked for, listed (14 kinds of objects in ten minutes: `kinds`), or tried (`refused`, `distinct`) |
+| `refused` with code 401 | DET-211 | many requests without a valid login from one address: at 20 in ten minutes, and again at 200, 2000 and so on, each once a day |
+| `admission_changed`, `pod_security_changed`; `oversize`, `not_logged` of a namespace | DET-212 | what checks new workloads was changed: webhooks and policies of admission (each other content is told, of a patch what the server has answered), the level of Pod Security of a namespace (`privileged`, or no label any more: each of the two) |
+| `api_service_changed`, `network_policy_changed`, `network_policy_deleted` | DET-212 | which server answers for a part of the API; the policies that keep pods apart, also those of Calico, Cilium and others: one more can let in what the others keep out. Each other content is told, and is in the audit log (`AuditId`). Where another API server answers for a group, as that of Calico does for `projectcalico.org`, this log has no content of it: look for the request of that server for `crd.projectcalico.org` right after it |
+| `csr_approved` | DET-213 | a client certificate was approved (`signer`; `requester`: who asked for it; `cert_user`, `cert_groups`: the login that it is good for), as the server has it, whatever the client sent. `cert_user` = `(not read)`: the answer of the server is not in the log |
+| `events_deleted`, `audit_log_cut`, `audit_log_gone`, `audit_log_late` | DET-214 | the events of a namespace were deleted; the audit log itself (`file`) was changed: it was emptied (also when it is as long as before), is shorter than the server has written it or, for some seconds now, longer, has a gap or something in front of a line (a full disk or a power cut can do that too), or two who have it open to write are at different places in it; its name is gone, or belongs to another file while the server writes into this one; the server deletes its old files before they were read. All of it is read on. A request can be told twice when somebody has touched the log |
+| `token_elsewhere` | DET-215 | the token of a pod was used from another address than before (`first_ip`). `moved` = `yes`: from now on this counts as the address of the pod, for the old one was not used for an hour |
+| `account_created` | DET-217 | a service account was made |
+| `data_deleted`, `snapshot_deleted` | DET-218 | a namespace with all that is in it, a volume or a claim to one, the definition of a kind (CustomResourceDefinition) with all objects of this kind; the snapshot of a volume, or of several at once |
+| `token_review`, `proxy` of pods and services; `oversize`, `not_logged` beside the sign of a role, a binding, a certificate or a session | none | facts for the search |
+
+`not_logged`: a patch whose end is not in the log two minutes after its beginning (`code` = 0). Before Kubernetes 1.37, and later when the YAML begins with a brace, the server cannot write down a patch in YAML, as a
+server-side apply sends it, and says nothing at all about how it ended. A patch that still runs when the watcher is stopped is told in the same way.
+
+`EVENT.Kubernetes` has `Signs`, `Verb`, `ApiGroup` (two groups can have kinds of the same name; not there for the core group: pods, secrets), `Resource`, `Subresource`, `Namespace`, `Object`, `Path`, `User`, `Groups`, `As`,
+`AsGroups`, `SourceIp`, `ForwardedFor` (what the client says), `Code`, `Decision` (`allow`, `forbid`),
+`Outcome` (below), `AuditId`, `Received`, `CredentialId`, `TokenPod`, `TokenNode`, `UserAgent` (what the client says), and what belongs to a sign: `Command`, `To`, `Images`, `HostPaths`, `Capabilities`, `Grants`,
+`Role`, `Subjects`, `Signer`, `Requester`, `Granted` (`yes`, `no`), `Right`, `CertificateUser`, `CertificateGroups`, `IssuedCredentialId`, `Refused` (at least so many), `Distinct`, `Kinds`, `FirstSourceIp`, `Moved`, `DryRun`, `ServiceAccounts`, `Secrets`,
+`Selector` (which objects a deletion of many was for: `labelSelector`, `fieldSelector`, `limit`; without it all of the namespace, or of the cluster when there is no `Namespace`),
+`Objects`, `Burst`, `File`. No text of a secret or token is read. A session or a watch is told when it begins.
+
+- A request that was refused has the same signs, with its `Code`: it is a try. Not when `Outcome` stands beside a code of 400 or more. `done`: it was carried out, and only the answer could not be given in the form that the
+  client asked for, which he can bring about. `unknown`: the server has failed or did not wait for the end; or it was to delete many objects, and some of them can be gone.
+- `Command` of a workload is what its containers run, cut after 300 bytes. A password that somebody has written into it is in the record.
+- Two values stand for what the log does not have: `As` = `(too long)`, a request in the name of somebody whom the server has cut out of a line that was too long, and `(copy of /PATH)` in `Images`, `HostPaths`, `Command`,
+  `ServiceAccounts` and `Secrets`, a JSON patch that takes the value from another place of the object.
+- `ServiceAccounts` and `Secrets` say what a workload gets: the accounts whose token it has, and the secrets it can read. They stand in records that are told for another reason. An ordinary pod is not told for them.
+- `DryRun` = `yes`: a deletion that was only tried (`--dry-run=server`), and nothing is gone. `unknown`: the URI says `dryRun`, and the log has no content that could say otherwise. A deletion of secrets that `kubectl` only
+  tried has no `DryRun` and looks like a real one: its option is in the content, which is never logged for secrets.
+- The same request of the same login is told once a day. For a person the name of the object counts too. The cluster itself (service accounts, nodes, controllers) does the same to hundreds of objects: there the names of
+  sessions, proxies, tokens, accounts, certificates, network policies and deletions count, and the commands and directories of workloads and volumes, for the first ten a day when all the rest is the same (login, network, signs,
+  kind, namespace; of a session also the command). One more record has `Objects` = 11: from then on the others are not told. Namespaces, and the account `default` that each new one gets, are counted for the whole cluster. The head of `kube.rs` says more.
+- `Burst` = 100: so many different requests of one sort (signs, whether it was done, kind of object, in whose name) came from one login and network within ten minutes; `Burst` = 1000: so many of all sorts, from everywhere. The next ones of
+  this sort are only counted (`held_back`, below). The first of another sort is told all the same.
+- What the watcher says of this log itself (EventID 142): `INFO kube audit=FILE from=end`, `begin` or `saved` (the place where it stopped the last time); `WARN kube audit=FILE from=earlier` (the end of what was read then is not there any more, as after a power cut or a crash of the kernel; or somebody has cut it
+  out, and then there is an `audit_log_cut` too: it goes on some seconds before that, and tells some requests twice); `WARN kube audit=FILE from=lost` (none of its last eight places is there: the file was deleted or packed); `WARN kube audit is off` or `is not there`; `WARN kube audit: the place in the log is not kept in FILE: ERROR` (after its next start it can tell some requests twice, or not know those that were made meanwhile); and once a minute, when there is something to say, `WARN kube audit lines too_long=N not_understood=N held_back=N`: lines of more than 1 MiB, which are told
+  without their content, lines that are no records of the API server (`audit_log_cut` too, when others were), and requests that were only counted.
+- Each API server has its own log. In a cluster with several of them, search the records of all nodes of the control plane together. One of them alone can take a pod for a stranger (DET-215), or the controllers for somebody who
+  empties a namespace (DET-206, DET-218), because it did not see what came before.
+- Compare `TokenNode` with `SourceIp`: the first is the node of the pod. Where the network hides the addresses of pods (flannel, and so k3s, for what goes to a node), all pods of a node have the address of the node. A token
+  that is used in another pod of the same node then looks as before.
 
 ## DNS queries (DNS watcher)
 Audit records the address a process sends to, not the content of the packet, so the name asked for is not in any

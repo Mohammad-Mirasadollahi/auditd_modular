@@ -858,6 +858,36 @@ this watcher. The watcher itself:
   core when it looked at all of them each time.)
 - It needs 3 to 8 MB of memory, and 38 MB for a moment at the start (see above). Before 2026-12-23 it had 35 to 58 MB and reached its limit of 64 MB again and again.
 
+## Container watcher (EventIDs 171 to 178)
+Its probes sit on what every process of the host does too: opening a file, starting a program, giving a file another name. The kernel itself leaves out what is not of a container and has none of the names that
+matter, before anything is written. Lab (2026-12-25, two virtual CPUs, kernel 7.0, all other watchers running, no container), processor time of one call on the host, with the service stopped and running in turn (4 to 6 turns):
+
+| Call | Without | With |
+| :--- | ---: | ---: |
+| open and close of a file, for reading | 7.44 us | 8.07 us |
+| open and close of a file, for writing | 11.05 us | 11.65 us |
+| making and deleting a file | 55.4 us | 56.8 us |
+| `rename(2)` | 33.3 us | 35.0 us |
+
+So six tenths of a microsecond for each opened file: 10 000 a second cost 0.6 % of a core. `stat(2)` and the start of a program cost no more than they differ from turn to turn.
+- A file that is renamed or deleted is known by its name and those of its directories, and a name costs much more to read than a number: with all names in each probe a rename cost 10.6 us more, and making and
+  deleting a file 3.8 us. Now a function probe compares how the names begin, as numbers, and an event probe on it reads the rest of the few that can be meant (`two()` in `rust/src/bin/contwatch/kernel.rs`).
+- The watcher itself uses 1.0 to 1.2 s of processor time for its start, in which the kernel checks each probe, holds 3.5 MB of memory and 8.5 MB at most. A hundred containers, started one after the other within 11
+  seconds by the runtime of the tests, cost it 0.15 s of processor time, and it held 4.6 MB then.
+- Half an hour beside other work of the host (builds, tests, scripts), with a new container each minute: 0.61 s of processor time after the start, 0.03 % of a core. Its memory grew from 3.2 to 3.9 MB (6 MB
+  resident), and no event was lost. It told the start, the end and the one program of its own of each of the 30 containers, and nothing about anything else on the host.
+
+The audit log of an API server costs processor time only where one is: 300 000 requests of an invented cluster (50 nodes, 100 service accounts, 370 MB, a tenth of it workloads with their content) were read
+in 4.6 s of processor time, 80 MB for each second, and with 4.4 MB of memory at most (release build, in the sandbox of the unit, with `journalctl` for Podman beside it). 250 records came out of them. Where
+the server writes is asked of the kernel at each look, once a second: 40 us. While it is not known who writes, the open files of all processes are looked through, at most every ten seconds and only when
+something was written: 13 ms on this host with 243 processes and 1060 open files. Beside a real API server in an emulated machine ([what has been tried](container-roadmap.md#what-has-been-tried-and-what-has-not))
+the watcher held 5 MB resident, and 11 MB for a moment. **Not measured yet**: a host on which many containers work for days, a busy engine, and the real log of a cluster, whose size depends on what runs there.
+
+**Tetragon** (v1.8.0 with our 15 policies, for kernels before 6.6) was only tried in an emulated machine with one container after the other, on Linux 4.18, 5.15 and 6.1: it held 107 to 160 MB, 186 MB at most, and
+its tables in the kernel some 125 MB more, 8 to 9 MB for each policy. Loading the policies took 12 to 24 minutes in that machine, which is about thirty times
+slower than the host of the other numbers: half a minute to a minute, reckoned; until then the containers are not heard. What it costs a busy host was not measured. The limits of memory in
+`containers/tetragon/auditd-modular-tetragon.service` (2 GB, and 1.5 GB for the runtime of Go to keep to) leave room for a host with many containers, and are estimates.
+
 ## Run it
 ```sh
 python3 tests/perf/stress.py --list                         # scenarios and modules

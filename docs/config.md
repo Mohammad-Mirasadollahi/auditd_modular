@@ -162,7 +162,8 @@ grep -m1 '"EventID":3,' /var/log/auditd-modular/audit.log | auditd-modular-enric
 ```
 
 `--explain --rule` prints a rule with `eventid` and the fields that identify the program (`exe`, user, parent) set
-to the event's values, ready to be narrowed down.
+to the event's values, ready to be narrowed down. For a record of the container watcher these are what was seen (`Act`, `Kind`, `Sign`, ...) and the program, for a request to a
+cluster the user, the verb, the resource, the namespace and the first of its signs; with an event of a container always the image and namespace, or the ID, too.
 
 Common fields (lab):
 
@@ -183,6 +184,39 @@ Records without a syscall have other shapes, depending on who wrote them (lab):
 | Written by the pipeline's programs (process watcher `KILLED`, EventID 5; enricher, EventID 143) | `USER.msg`, a string: `auditd-modular-procwatch KILLED pid=... comm="sleep" cmdline=73...` (a command line with a space is hex) |
 | Written through `auditctl -m` (integrity check, EventID 140) | `USER.msg.text` plus fields Laurel split off (`USER.msg.lost`, `USER.msg.exe`) |
 | Service start/stop (EventID 4) | `SERVICE_START.msg.unit`, `SERVICE_STOP.msg.unit` |
+
+**A program is a program of the host.** In a container `SYSCALL.exe` is the path in the container's own file system: whoever makes an image, or is root in a
+container, can put any program at `/usr/bin/dockerd`. So a rule with a condition on the program (each field `exe`, `EVENT.Process.Image`, `EVENT.Program.Path`, those of its
+parents, and the program in `EVENT.Terminal.Exe`, `EVENT.History.Program`, `EVENT.ChangedBy.Program`, `EVENT.Service.ParentProgram` and `EVENT.Sudo.Program`) never holds for an event of a container (one that has `SYSCALL.PID.container` or `EVENT.Container`), unless the rule has a condition on one of these fields itself:
+
+```toml
+[[exclude]]
+name = "health-check-of-web"
+eventid = [1]
+[exclude.match]
+"EVENT.Container.Image" = { is = "registry.example/shop/web:1.4" }
+"SYSCALL.exe" = { is = "/usr/bin/curl" }
+"SYSCALL.AUID" = { is = "unset" }           # not a user of the host who gives his own scope the name of this container (below)
+```
+
+| Container (EventIDs of processes, files and the container watcher) | Field |
+| :--- | :--- |
+| ID, engine | `EVENT.Container.Id`, `EVENT.Container.Engine` |
+| Name, image | `EVENT.Container.Name`, `EVENT.Container.Image` |
+| Pod, its namespace | `EVENT.Container.Pod`, `EVENT.Container.Namespace` |
+| ID as Laurel has it | `SYSCALL.PID.container.id` |
+
+Names and images are what the engine was told by whoever started the container: in a cluster the namespace says more than the name. An event is known to
+be of a container by the 64 hexadecimal digits in the name of its control group. What follows from that for rules of your own:
+- **Add `"SYSCALL.AUID" = { is = "unset" }` to an exclusion for a container** of Docker or of a cluster (EventIDs of processes, connections and files). A user of the
+  host can give a scope of his own the ID of any container (`systemd-run --user --scope`), and the IDs are readable by everybody. His events have `EVENT.Container.OwnerId` then, and no name
+  or image of the other one, but a condition on the ID holds for them. His processes have a login user, and what an engine started as a service has none. A container that somebody starts with `podman run` keeps the login user of this person
+  ([Podman and the audit user](https://opensource.com/article/18/10/podman-more-secure-way-run-containers)); one that systemd starts (a quadlet) has none.
+- LXC, systemd-nspawn, a container that was started by hand under a name of its own, and a `RUN` step of a build by BuildKit (its ID is shorter) have no such digits: a rule for a program
+  holds for them as for the host. On a host that builds images of others, tie a rule for a program to its service as well: `"SYSCALL.PID.systemd_service.0" = { is = "snapd" }`.
+- `conmon`, with which Podman and CRI-O watch a container from the host, has the digits in the name of its scope (`libpod-conmon-ID.scope`). So it, the runtime and the hooks that it
+  starts count as the container: a rule for a program does not hold for them, and an exclusion for the container hides them.
+- Who may use Docker's socket can call a container what he likes, also `k8s_POD_x`, like one that cri-dockerd makes for a pod.
 
 **The program is the file that runs, after symlinks.** `SYSCALL.exe` is the resolved path: `/usr/bin/python3` runs as
 `/usr/bin/python3.14`, and on Ubuntu 26.04 `chmod` runs as `/usr/lib/cargo/bin/coreutils/chmod` while `PATH.name` says
@@ -418,11 +452,33 @@ section of their own:
 | loopback addresses `127.0.0.1`, `::1` | Laurel `filter-sockaddr`, with `keep-first-per-process` | `builtin-loopback`: EventID 3 `EVENT.Network.DestinationIp`, EventID 125 `EVENT.Network.LocalIp`, `cidr` `127.0.0.1` and `::1`, `keep_first_per_process = true` | same addresses; `cidr` also matches `::ffff:127.0.0.1`, which Laurel's filter does not (section 7) |
 | trusted network programs (`auditd/network-trusted.conf`, 25 programs) | kernel `never` rules generated into `49-network-trusted.rules` | one rule per program, `builtin-net-NAME`: EventIDs 3 and 125, `SYSCALL.SYSCALL` in `connect`, `sendto`, `sendmsg`, `sendmmsg`, `socketcall`; `SYSCALL.exe` the program; `SYSCALL.AUID` = `unset`; `SYSCALL.UID` the listed user(s) | the same three conditions as the kernel rule (exactly this file, started by a service, as the listed user) and the same syscalls; snap revisions (`/snap/snapd/*/...`) are a `regex` on the revision number |
 
-Rules that were never kernel or Laurel filters (1.5.0): `builtin-cred-ssh`, `builtin-cred-kube`, `builtin-cred-git`, `builtin-cred-docker` (a credential file read by the
-program it belongs to, on that program's files only), `builtin-log-journal`, `builtin-log-login` (logs that are written in place, by their own program, DET-024), `builtin-cred-attributes` (only its attributes read) and `builtin-runtime-socket` (the container
-runtime on its own socket) for DET-099 and DET-102, `builtin-history-saved` (a shell that saves its own history, DET-060), and `builtin-discovery-*` (the programs whose work it is to read sudoers,
-the password policy, the authentication log, Wi-Fi, browser and history files) for DET-121 to DET-126 ([detection-registry.md](detection-registry.md)). `builtin-collection-*` does the same for DET-151 to DET-155: the mail service, mail programs on their own profile, the network
-services on `resolv.conf`, this project's own readers.
+Rules that were never kernel or Laurel filters (since 1.5.0; [detection-registry.md](detection-registry.md)):
+
+| Rules | What they leave out | Detection |
+| :--- | :--- | :--- |
+| `builtin-cred-ssh`, `builtin-cred-kube`, `builtin-cred-git`, `builtin-cred-docker` | a credential file read by the program it belongs to, on that program's files only | DET-099 |
+| `builtin-cred-kube-admin` | the access of a cluster's administrator (`/etc/kubernetes/admin.conf`, `/etc/rancher/k3s/k3s.yaml`, ...), read by `kubectl` or `helm` of somebody who has logged in | DET-099 |
+| `builtin-cred-attributes` | only its attributes read | DET-099 |
+| `builtin-cred-cluster`, `builtin-cred-control-plane` | the services of a Kubernetes control plane on its keys, access files and store: as services of the host, or in their pods by the program of the service itself (`etcd`, not `etcdctl`) | DET-099 |
+| `builtin-cred-public` | certificates without their keys, read by anyone: called `.crt` or `.pub`, and readable for everybody, which a key behind a link of such a name is not, unless root has changed its mode first | DET-099 |
+| `builtin-runtime-socket`, `builtin-runtime-socket-bundled`, `builtin-runtime-socket-cluster` | the container runtime on its own socket; this project's container watcher, which asks Docker and Podman | DET-102 |
+| `builtin-cluster-own-files` | what k3s, RKE2 and k0s write themselves at each start | DET-194, DET-195 |
+| `builtin-log-journal`, `builtin-log-login` | logs that are written in place, by their own program | DET-024 |
+| `builtin-log-pods` | the kubelet that turns over the output of its pods, Docker's snap that of its containers, and the API server of k3s, k0s and MicroK8s its audit log, each as its own service | DET-024 |
+| `builtin-history-saved` | a shell that saves its own history | DET-060 |
+| `builtin-discovery-*` | the programs whose work it is to read sudoers, the password policy, the authentication log, Wi-Fi, browser and history files | DET-121 to DET-126 |
+| `builtin-collection-*` | the mail service, mail programs on their own profile, the network services on `resolv.conf`, this project's own readers | DET-151 to DET-155 |
+
+The rules for the services of a cluster name the program and its service together (`SYSCALL.PID.systemd_service.0`, the first service of the path: below its group root can make others of any name),
+because k3s and k0s are also a `kubectl` and a `ctr`: where k3s was installed under another name (`INSTALL_K3S_NAME`), its service `k3s-NAME` is not in them, and needs a rule of
+your own with this name.
+
+**After an update of this project**: a config file that you have edited is never changed. `deploy.sh --config` names the `builtin-*` rules of the new version that it does not have; compare
+the others with `auditd/config.example.toml` (since 1.5.0: `builtin-cred-kube` and `builtin-runtime-socket` know more programs, and the rules for a cluster are new).
+
+**Rules of your own that name a program** hold for the programs of the host only, since the version that knows containers (section 5). On a host with containers a rule that was made for a
+program in a container does nothing any more: its events are written again. Add `EVENT.Container.Image` or `EVENT.Container.Namespace`, and `"SYSCALL.AUID" = { is = "unset" }`, and try it with
+`--config-dry-run`. `--explain --rule` (section 5) writes these conditions by itself when the event is one of a container.
 
 What changes:
 
