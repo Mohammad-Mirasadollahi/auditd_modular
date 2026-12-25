@@ -37,6 +37,8 @@ copy_of() {  # version (and git commit) of a copy of the repository
   c=""
   if [ -d "$1/.git" ] && command -v git >/dev/null; then
     c=$(git -C "$1" describe --tags --always --dirty 2>/dev/null) && c=" (git $c)"
+  elif [ -f "$1/offline/BUNDLE" ]; then   # unpacked from an archive of offline-bundle.sh
+    c=$(sed -n 's/^commit=\([0-9a-f]\{7\}\).*/ (git \1)/p' "$1/offline/BUNDLE")
   fi
   echo "$v$c"
 }

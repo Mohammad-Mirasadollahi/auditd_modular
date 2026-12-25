@@ -18,7 +18,9 @@ record_deploy() {
   [ "$APPLY" -eq 1 ] || { echo "DRY-RUN: record the deployed version in /etc/auditd-modular/deployed"; return 0; }
   v=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/rust/Cargo.toml" | head -n 1)
   c=""
-  if [ -d "$REPO/.git" ] && command -v git >/dev/null; then c=$(git -C "$REPO" describe --tags --always --dirty 2>/dev/null || true); fi
+  if [ -d "$REPO/.git" ] && command -v git >/dev/null; then c=$(git -C "$REPO" describe --tags --always --dirty 2>/dev/null || true)
+  # unpacked from an archive of offline-bundle.sh
+  elif [ -f "$REPO/offline/BUNDLE" ]; then c=$(sed -n 's/^commit=\([0-9a-f]\{7\}\).*/\1/p' "$REPO/offline/BUNDLE"); fi
   # in /etc/auditd-modular, readable by all: the enricher (user _laurel) writes it in its start record
   mkdir -p /etc/auditd-modular
   umask 022
