@@ -116,7 +116,7 @@ t110() { coll_start 110 || return
   coll server mysqld.sock & srv=$!
   # the rules of the generator, for directories of the test; first in the list, because the gate of 02-skip-unwatched.rules, made at
   # the deployment, does not know them
-  eval "$(sed -n '/^own() {/,/^}/p' "$REPO/scripts/gen-host-rules.sh")"
+  eval "$(sed -n '/^real() {/,/^}/p; /^own() {/,/^}/p' "$REPO/scripts/gen-host-rules.sh")"
   chmod 755 "$d"; mkdir "$d/db" "$d/git"; echo x > "$d/db/t"; echo x > "$d/git/t"; chown -R nobody "$d/db" "$d/git"; chmod 755 "$d/db" "$d/git"
   { own "$d/db" tactic_collection_database; own "$d/git" tactic_collection_repository; } > "$d/rules"
   # shellcheck disable=SC2086

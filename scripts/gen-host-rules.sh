@@ -2,7 +2,7 @@
 # Generate 32-persistence-host.rules: persistence and defense-evasion locations that depend on the host
 # (run ON the server as root). auditctl has no ~ and no wildcards, and a watch whose parent directory is missing
 # fails to load, so per-user files and optional components are written out per host. A watch is emitted only if
-# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126, DET-151..DET-155, DET-172, DET-177..DET-179 (docs/detection-registry.md); every block below names
+# the path or its parent exists. Registry: DET-013 (disks), DET-033..DET-061, DET-099, DET-102, DET-121..DET-126, DET-151..DET-155, DET-172, DET-177..DET-179, DET-194, DET-195 (docs/detection-registry.md); every block below names
 # the sources it is based on.
 #
 # Usage: sh scripts/gen-host-rules.sh            # print the rules
@@ -12,6 +12,10 @@
 set -u
 case "${1:-}" in ""|--apply) ;; *) echo "unknown option: $1 (gen-host-rules.sh [--apply])" >&2; exit 2 ;; esac
 OUT=/etc/audit/rules.d/32-persistence-host.rules
+# The kernel refuses a rule whose directory is not there. The directories of the engines in /run are gone after each start of the host, and the rules are
+# loaded before the engines start: systemd makes them first from this file (tmpfiles.d(5) https://man7.org/linux/man-pages/man5/tmpfiles.d.5.html;
+# auditd's units start after systemd-tmpfiles-setup.service)
+SOCKDIRS=/etc/tmpfiles.d/auditd-modular-sockets.conf
 
 w() { # w <path> <key>: a directory (trailing /) only if it exists; a file if it or its parent exists
   p=$1; k=$2
@@ -56,6 +60,49 @@ disc() { # disc <path> <key>: opens of a file, or of what is in a directory, for
   case "$1" in *[!A-Za-z0-9/._@+-]*) echo "# not watched (a character auditctl does not take): $(printf %s "$1" | tr -c 'A-Za-z0-9/._@+-' '?')"; return 0 ;; esac
   for a in b64 b32; do echo "-a always,exit -F arch=$a -S open,openat,openat2 -F $f=$1 -F perm=r -k $2"; done
 }
+have() { # have <program or path>...: one of these is on this host
+  for x; do case "$x" in /*) [ -e "$x" ] ;; *) command -v "$x" >/dev/null 2>&1 ;; esac && return 0; done
+  return 1
+}
+real() { # real <dir>: sets q to the directory itself, for the kernel does not follow a link that is the last part of a path (kernel/audit_tree.c, kern_path())
+  q=$1; [ ! -L "$1" ] || q=$(readlink -f "$1")
+  case "$q" in *[!A-Za-z0-9/._@+-]*) ;; /*/*) [ ! -d "$q" ] || return 0 ;; esac
+  [ ! -L "$1" ] || echo "# not watched: the link $1 leads to no directory that a rule can name"
+  return 1
+}
+creddir() { # creddir <dir>: the same for what is in a directory of keys (DET-099), at any depth
+  real "$1" || return 0
+  for a in b64 b32; do echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$q -F perm=r -k tactic_cred_files"; done
+}
+logs() { # logs <dir> [<program>]: logs deleted, cut or emptied by another program than the one that keeps them (DET-024), like module 35 for /var/log.
+  # Without a program, one that moves with each of its versions, the config file leaves it out (builtin-log-pods)
+  case "${2:-}" in *[!A-Za-z0-9/._@+-]*) return 0 ;; esac
+  [ -z "${2:-}" ] || [ -f "$2" ] || return 0
+  real "$1" || return 0
+  for a in b64 b32; do
+    echo "-a always,exit -F arch=$a -S unlink,unlinkat,truncate,ftruncate,creat -F dir=$q${2:+ -F exe!=$2} -k tactic_evasion_log_wipe"
+    echo "-a always,exit -F arch=$a -S openat -F a2&=0x200 -F dir=$q${2:+ -F exe!=$2} -k tactic_evasion_log_wipe"
+    echo "-a always,exit -F arch=$a -S open -F a1&=0x200 -F dir=$q${2:+ -F exe!=$2} -k tactic_evasion_log_wipe"
+  done
+}
+opt() { # opt "<names>": the value of an option of the dockerd that runs, "--data-root DIR" or "--data-root=DIR"
+  p=/proc/$(cat /run/docker.pid 2>/dev/null)/cmdline; [ -r "$p" ] || return 0
+  tr '\0' '\n' < "$p" | awk -v names="$1" 'BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    here { print; exit } $0 in want { here = 1; next } { i = index($0, "=") } i && substr($0, 1, i - 1) in want { print substr($0, i + 1); exit }'
+}
+sock() { # sock <socket>: connections to it (DET-102)
+  p=$(dirname "$1"); [ -d "$p" ] || return 0
+  # an empty directory that only our file for systemd has made: the engine was not started since, or is gone
+  [ -S "$1" ] || ! grep -qs "^d $p " "$SOCKDIRS" || [ -n "$(ls -A "$p")" ] || return 0
+  echo "-a always,exit -F arch=b64 -S connect -F path=$1 -k tactic_privesc_runtime_socket"
+  echo "-a always,exit -F arch=b32 -S connect -F path=$1 -k tactic_privesc_runtime_socket"
+  echo "-a always,exit -F arch=b32 -S socketcall -F a0=3 -F path=$1 -k tactic_privesc_runtime_socket"
+}
+sockdirs() { # sockdirs <rules>: the file SOCKDIRS for these rules: each directory in /run that a socket is in, and those above it, as they are now
+  sed -n 's|.* -F path=\(/run/.*\)/[^/]* -k tactic_privesc_runtime_socket$|\1|p' "$1" | sort -u | while read -r p; do
+    while [ "$p" != /run ]; do echo "$p"; p=${p%/*}; done
+  done | sort -u | while read -r p; do echo "d $p $(stat -c '%04a %u %g' "$p") -"; done
+}
 discs() { # discs <home>: browser profiles and shell histories of one home directory
   for p in "$1"/.mozilla/firefox/*/ "$1"/snap/firefox/common/.mozilla/firefox/*/; do
     [ -d "$p" ] && for f in places.sqlite logins.json key4.db; do disc "$p$f" tactic_discovery_browser; done
@@ -69,13 +116,16 @@ discs() { # discs <home>: browser profiles and shell histories of one home direc
 }
 own() { # own <dir> <key>: opens for reading in the data directory of a service (DET-151, DET-152) by another user, or from a login
   # session. The service itself matches neither rule and costs nothing: the kernel compares the user
-  [ -d "$1" ] && [ ! -L "$1" ] || return 0
-  case "$1" in *[!A-Za-z0-9/._@+-]*) return 0 ;; esac
-  u=$(stat -c %u "$1")
+  real "$1" || return 0
+  u=$(stat -c %u "$q")
   for a in b64 b32; do
-    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$1 -F perm=r -F uid!=$u -k $2"
-    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$1 -F perm=r -F uid=$u -F auid!=unset -k $2"
+    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$q -F perm=r -F uid!=$u -k $2"
+    echo "-a always,exit -F arch=$a -S open,openat,openat2 -F dir=$q -F perm=r -F uid=$u -F auid!=unset -k $2"
   done
+}
+store() { # store <dir>: the store of a cluster (DET-099). Where its service runs as root, root without a login session is not told from it by the kernel:
+  # every open counts, and the config file leaves the services out (builtin-cred-cluster, builtin-cred-control-plane)
+  if [ "$(stat -Lc %u "$1" 2>/dev/null)" = 0 ]; then creddir "$1"; else own "$1" tactic_cred_files; fi
 }
 mails() { # mails <home>: mailboxes (DET-153) and forwarding rules (DET-154) of one home directory
   for p in Maildir Mail mail .thunderbird snap/thunderbird/common/.thunderbird .local/share/evolution/mail .local/share/local-mail; do
@@ -285,7 +335,17 @@ src ".netrc https://everything.curl.dev/usingcurl/netrc.html ; .pgpass https://w
 src "docker login https://docs.docker.com/reference/cli/docker/login/ ; audit.rules(7) https://man7.org/linux/man-pages/man7/audit.rules.7.html"
 echo "# auditctl adds the other system calls of perm=r (getxattr, readlink: ls -l); the skip rule ends those, or the config file drops them."
 for f in /etc/ssh/ssh_host_*_key; do [ -f "$f" ] && cred "$f"; done
-for f in /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml; do cred "$f"; done
+echo "# a Kubernetes node: the administrator's access, the keys that every other identity of the cluster is signed with, the kubelet's own, and the store that has"
+echo "# all secrets as they are (https://kubernetes.io/docs/concepts/configuration/secret/)"
+src "kubeadm https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/ ; PKI https://kubernetes.io/docs/setup/best-practices/certificates/"
+src "k3s https://docs.k3s.io/cluster-access , https://github.com/k3s-io/k3s/blob/main/pkg/daemons/control/deps/deps.go , https://github.com/k3s-io/k3s/blob/main/pkg/agent/config/config.go ; RKE2 https://docs.rke2.io/cluster_access"
+src "k0s https://docs.k0sproject.io/stable/user-management/ , https://github.com/k0sproject/k0s/blob/main/pkg/config/cfgvars.go ; MicroK8s https://github.com/canonical/microk8s/tree/master/microk8s-resources/default-args"
+for f in admin.conf super-admin.conf controller-manager.conf scheduler.conf kubelet.conf bootstrap-kubelet.conf; do cred "/etc/kubernetes/$f"; done
+for f in /etc/rancher/k3s/k3s.yaml /etc/rancher/rke2/rke2.yaml /var/lib/rancher/k3s/server/token /var/lib/rancher/rke2/server/token /var/lib/k0s/kubelet.conf; do cred "$f"; done
+for p in /var/lib/rancher/k3s/agent /var/lib/rancher/rke2/agent; do for f in kubelet.kubeconfig client-kubelet.key serving-kubelet.key; do cred "$p/$f"; done; done
+for p in /etc/kubernetes/pki /var/lib/kubelet/pki /var/lib/k0s/kubelet/pki /var/lib/rancher/k3s/server/tls /var/lib/rancher/k3s/server/cred /var/lib/rancher/rke2/server/tls /var/lib/rancher/rke2/server/cred \
+         /var/lib/k0s/pki /var/snap/microk8s/current/certs /var/snap/microk8s/current/credentials; do creddir "$p"; done
+for p in /var/lib/etcd /var/lib/rancher/k3s/server/db /var/lib/rancher/rke2/server/db /var/lib/k0s/etcd /var/lib/k0s/db /var/snap/microk8s/current/var/kubernetes/backend; do store "$p"; done
 # a pod's token, when this runs in a pod: on a node the tokens are on a tmpfs of each pod, which a rule does not reach
 cred /var/run/secrets/kubernetes.io/serviceaccount/token
 echo "# root (/root)"
@@ -367,20 +427,74 @@ for p in /usr/lib/firmware /lib/firmware; do
 done
 [ -d /sys/firmware/efi/efivars ] && for a in b64 b32; do echo "-a always,exit -F arch=$a -F dir=/sys/firmware/efi/efivars -F perm=wa -k tactic_evasion_firmware"; done
 
-echo; echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
+echo; echo "# ---- Containers, pods and their engines (docs/container-roadmap.md)"
+echo "# DET-102 Container runtime sockets — T1611: who can write to one starts a container with the host's disk"
 src https://attack.mitre.org/techniques/T1611/
 src "Docker daemon attack surface https://docs.docker.com/engine/security/ ; containerd https://github.com/containerd/containerd/blob/main/docs/ops.md"
+src "Docker's own containerd https://github.com/moby/moby/blob/master/daemon/command/daemon.go ; the ones Kubernetes uses https://kubernetes.io/docs/setup/production-environment/container-runtimes/"
+src "k3s and RKE2 https://github.com/k3s-io/k3s/blob/master/pkg/agent/config/config_linux.go ; k0s https://github.com/k0sproject/k0s/blob/main/pkg/component/worker/containerd/utils_other.go"
+src "MicroK8s https://github.com/canonical/microk8s/blob/master/microk8s-resources/default-args/containerd ; Podman https://docs.podman.io/en/latest/markdown/podman-system-service.1.html"
+src "BuildKit https://github.com/moby/buildkit/blob/master/util/appdefaults/appdefaults_linux.go ; Incus https://linuxcontainers.org/incus/docs/main/explanation/security/"
+src "LXD https://github.com/canonical/lxd/blob/main/client/connection.go"
+src "NRI of containerd and CRI-O: a plugin gives containers hooks, programs that run with the engine's rights https://github.com/containerd/containerd/blob/main/docs/NRI.md"
+src "https://github.com/containerd/nri#security-considerations"
 src "connect(2) https://man7.org/linux/man-pages/man2/connect.2.html ; unix(7) https://man7.org/linux/man-pages/man7/unix.7.html"
-for k in /run/docker.sock /run/containerd/containerd.sock /run/k3s/containerd/containerd.sock /run/crio/crio.sock /run/podman/podman.sock; do
-  [ -d "$(dirname "$k")" ] || continue
-  echo "-a always,exit -F arch=b64 -S connect -F path=$k -k tactic_privesc_runtime_socket"
-  echo "-a always,exit -F arch=b32 -S connect -F path=$k -k tactic_privesc_runtime_socket"
-  echo "-a always,exit -F arch=b32 -S socketcall -F a0=3 -F path=$k -k tactic_privesc_runtime_socket"
+for k in /run/docker.sock /run/docker/containerd/containerd.sock /run/containerd/containerd.sock /run/k3s/containerd/containerd.sock /run/k3s/cri-dockerd/cri-dockerd.sock \
+         /run/k0s/containerd.sock /var/snap/microk8s/common/run/containerd.sock /run/crio/crio.sock /run/podman/podman.sock /run/buildkit/buildkitd.sock /run/nri/nri.sock \
+         /run/snap.docker/containerd/containerd.sock /run/incus/unix.socket /var/lib/incus/unix.socket /var/lib/lxd/unix.socket /var/snap/lxd/common/lxd/unix.socket; do sock "$k"; done
+[ -S /run/cri-dockerd.sock ] && sock /run/cri-dockerd.sock
+echo "# DET-194 Files from which containers are started without being asked for — T1543.005, T1610: static pods of the kubelet, manifests that k3s, RKE2 and k0s"
+echo "# put into the cluster, quadlets of Podman (the directories in /run, which are empty after a restart, are not watched). Before DET-195: the first rule that fits counts"
+src https://attack.mitre.org/techniques/T1543/005/
+src https://attack.mitre.org/techniques/T1610/
+src "static pods https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/ ; k3s https://docs.k3s.io/installation/packaged-components ; RKE2 https://docs.rke2.io/advanced"
+src "k0s https://docs.k0sproject.io/stable/manifests/ ; podman-systemd.unit(5) https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html"
+for p in /etc/kubernetes/manifests /var/lib/rancher/k3s/server/manifests /var/lib/rancher/k3s/agent/pod-manifests /var/lib/rancher/rke2/server/manifests /var/lib/rancher/rke2/agent/pod-manifests \
+         /var/lib/k0s/manifests /etc/containers/systemd /usr/share/containers/systemd; do w "$p/" tactic_persistence_container_manifest; done
+echo "# DET-195 Configuration of the engines and the kubelet, and the programs that they start as root: runtimes, hooks, plugins for networks, volumes and passwords — T1543.005"
+src https://attack.mitre.org/techniques/T1543/005/
+src "dockerd(8) (daemon.json) https://docs.docker.com/reference/cli/dockerd/ ; containerd https://github.com/containerd/containerd/blob/main/docs/man/containerd-config.toml.5.md"
+src "containerd looks for its runtimes in /opt/containerd first https://github.com/containerd/containerd/blob/main/plugins/services/opt/service.go ; Docker as a snap https://github.com/canonical/docker-snap"
+src "CRI-O https://github.com/cri-o/cri-o/blob/main/docs/crio.conf.d.5.md ; containers.conf(5) https://github.com/containers/common/blob/main/docs/containers.conf.5.md"
+src "hooks https://github.com/containers/common/blob/main/pkg/hooks/docs/oci-hooks.5.md ; CNI https://www.cni.dev/docs/spec/ ; NRI https://github.com/containerd/nri ; CDI https://github.com/cncf-tags/container-device-interface"
+src "where Podman looks for the programs of its networks https://github.com/containers/common/blob/main/pkg/config/default.go , https://github.com/containers/common/blob/main/pkg/config/config_linux.go"
+src "kubelet https://kubernetes.io/docs/tasks/administer-cluster/kubelet-config-file/ ; FlexVolume https://github.com/kubernetes/kubernetes/blob/master/pkg/volume/flexvolume/probe.go"
+src "programs that give the kubelet passwords for images https://kubernetes.io/docs/tasks/administer-cluster/kubelet-credential-provider/ , for k3s and RKE2 https://github.com/k3s-io/k3s/blob/main/pkg/cli/cmds/agent.go"
+src "k3s https://docs.k3s.io/installation/configuration , https://docs.k3s.io/advanced (containerd), https://github.com/k3s-io/k3s/blob/main/cmd/k3s/main.go (data) ; k0s https://docs.k0sproject.io/stable/configuration/"
+k=tactic_persistence_container_service
+for p in /etc/docker /etc/containerd /etc/crio /etc/containers /usr/share/containers /etc/cni/net.d /opt/cni/bin /usr/lib/cni /usr/libexec/cni /usr/libexec/podman /usr/lib/podman /etc/kubernetes /etc/rancher /etc/k0s \
+         /var/lib/k0s/bin /var/snap/microk8s/current/args /var/snap/docker/current/config; do w "$p/" $k; done
+for p in /var/lib/kubelet/config.yaml /var/lib/kubelet/kubeadm-flags.env /etc/default/kubelet /etc/sysconfig/kubelet /etc/default/docker /etc/sysconfig/docker; do
+  [ -e "$p" ] && w "$p" $k; done
+echo "# Where they look by themselves although it is usually not there: whoever makes it there has a program started as root. The first part that is missing is watched"
+have containerd /usr/local/bin/containerd && for p in /opt/containerd/bin /opt/containerd/lib; do wp "$p" $k; done
+have containerd /usr/local/bin/containerd crio /var/lib/rancher /var/lib/k0s && for p in /opt/nri/plugins /etc/nri/conf.d; do wp "$p" $k; done
+have containerd /usr/local/bin/containerd crio podman dockerd /var/lib/rancher /var/lib/k0s && wp /etc/cdi $k
+for d in /var/lib/rancher/k3s /var/lib/rancher/rke2; do
+  [ -d "$d" ] || continue
+  for f in data agent/containerd/bin agent/containerd/lib agent/etc/containerd agent/etc/cni agent/etc/kubelet.conf.d; do wp "$d/$f" $k; done
+  wp /var/lib/rancher/credentialprovider $k
 done
+[ -d /var/lib/kubelet ] && wp /usr/libexec/kubernetes/kubelet-plugins/volume/exec $k
+[ -d /var/lib/rancher/rke2 ] && wp /var/lib/kubelet/volumeplugins $k
+have podman && for p in /usr/local/libexec/podman /usr/local/lib/podman /usr/local/libexec/cni /usr/local/lib/cni; do wp "$p" $k; done
+echo "# DET-024 The output of the containers of Docker deleted by another program than dockerd — T1685.006 (that of pods is below /var/log: module 35)"
+src https://attack.mitre.org/techniques/T1685/006/
+src "json-file https://docs.docker.com/engine/logging/drivers/json-file/ ; audit.rules(7) (exe) https://man7.org/linux/man-pages/man7/audit.rules.7.html"
+# with "userns-remap" they are in a directory that is called by the numbers of the user and group: https://docs.docker.com/engine/security/userns-remap/
+root=$(opt "--data-root --graph -g"); conf=$(opt --config-file)
+[ -n "$root" ] || root=$(sed -n 's/.*"data-root"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${conf:-/etc/docker/daemon.json}" 2>/dev/null | head -1)
+root=${root:-/var/lib/docker}
+dockerd=$(readlink -f "$(command -v dockerd 2>/dev/null || echo /usr/bin/dockerd)")
+for p in "$root" "$root"/[0-9]*.[0-9]*; do logs "$p/containers" "$dockerd"; done
+logs /var/snap/docker/common/var-lib-docker/containers
+echo "# DET-024 The audit log of an API server that keeps it elsewhere — T1685.006: by whom, for the container watcher tells only that it was cut or taken away (DET-214)"
+src "k3s https://docs.k3s.io/security/hardening-guide ; RKE2 https://docs.rke2.io/security/hardening_guide ; MicroK8s: the place that deploy.sh --kube-audit proposes"
+for p in /var/lib/rancher/k3s/server/logs /var/lib/rancher/rke2/server/logs /var/snap/microk8s/common/var/log; do logs "$p"; done
 
 echo; echo "# Per-user files: accounts with a login shell and an existing home (root is in modules 26/30/31)."
 echo "# DET-043 shell rc — T1546.004; DET-044 SSH — T1098.004; DET-033 user units — T1543.002;"
-echo "# DET-039 autostart — T1547.013; DET-048 user D-Bus services; DET-046 user site-packages — T1546.018;"
+echo "# DET-039 autostart — T1547.013; DET-048 user D-Bus services; DET-046 user site-packages — T1546.018; DET-194 quadlets — T1543.005;"
 echo "# DET-060 shell and program history tampering — T1070.003 / T1690. Sources as in modules 26 and 31 and above:"
 src "bash(1) https://man7.org/linux/man-pages/man1/bash.1.html ; sshd_config(5) https://man7.org/linux/man-pages/man5/sshd_config.5.html"
 src "T1546.004 https://attack.mitre.org/techniques/T1546/004/ ; T1070.003 https://attack.mitre.org/techniques/T1070/003/"
@@ -396,6 +510,7 @@ while IFS=: read -r user home; do
     for f in authorized_keys authorized_keys2 rc environment; do w "$home/.ssh/$f" tactic_persistence_ssh; done
   else wp "$home/.ssh" tactic_persistence_ssh; fi
   for p in .config/systemd/user .local/share/systemd/user; do wp "$home/$p" tactic_persistence_systemd; done
+  [ -x /usr/bin/podman ] && wp "$home/.config/containers/systemd" tactic_persistence_container_manifest
   wp "$home/.config/autostart" tactic_persistence_autostart
   wp "$home/.local/share/dbus-1/services" tactic_persistence_dbus
   for p in "$home"/.local/lib/python3*/site-packages; do [ -d "$p" ] && w "$p/" tactic_persistence_python; done
@@ -418,7 +533,13 @@ dedup() { awk '/^-w / { if (seen[$2]++) next } { print }'; }
 
 if [ "${1:-}" = "--apply" ]; then
   [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
-  tmp=$(mktemp); gen | dedup > "$tmp"; install -m 0640 "$tmp" "$OUT"; rm -f "$tmp"
+  tmp=$(mktemp); gen | dedup > "$tmp"; install -m 0640 "$tmp" "$OUT"
+  sockdirs "$OUT" > "$tmp"
+  if [ -s "$tmp" ]; then
+    { echo "# Written by auditd-modular (scripts/gen-host-rules.sh): the rules on the sockets of container engines need these directories when the host starts"; cat "$tmp"; } > "$tmp.d"
+    install -m 0644 "$tmp.d" "$SOCKDIRS"
+  else rm -f "$SOCKDIRS"; fi
+  rm -f "$tmp" "$tmp.d"
   echo "wrote $OUT ($(grep -c '^-' "$OUT") rules). Load: augenrules --load (or reboot if enabled 2)."
 else
   gen | dedup
