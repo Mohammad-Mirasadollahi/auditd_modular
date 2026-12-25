@@ -68,7 +68,7 @@ def step_no_rules(d, inp):
 def step_rules(d, inp):
     print("== 2./3. rules from the events, decision checked line by line")
     base_fast, _ = run(d, "r-base-fast", ["--config", "none"], inp)
-    base_slow, _ = run(d, "r-base-slow", ["--slow", "--config", "none"], inp)
+    base_slow, _ = run(d, "r-base-slow", ["--slow", "--config", "none"], inp, keep=True)
     events = [e for e in (json.loads(x) for x in base_slow if x.startswith(b"{")) if "EVENT" in e]
     rules = build_rules(events)
     # a rule on events that carry the tamper key must not drop them: make one such event and a rule for it
@@ -99,7 +99,7 @@ def step_rules(d, inp):
         with open(tin, "a") as f:
             f.write(json.dumps(tam, separators=(",", ":")) + "\n")
         base_fast, _ = run(d, "r-base-fast2", ["--config", "none"], tin)
-        base_slow, _ = run(d, "r-base-slow2", ["--slow", "--config", "none"], tin)
+        base_slow, _ = run(d, "r-base-slow2", ["--slow", "--config", "none"], tin, keep=True)
         t_eid = json.loads(base_slow[-1])["EVENT"]["EventID"]
         rules[-1]["eventid"] = [t_eid]
     else:

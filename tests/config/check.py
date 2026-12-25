@@ -39,6 +39,11 @@ from checklib.step_shipped import step_shipped  # noqa: E402
 def main():
     if not os.access(BIN, os.X_OK):
         sys.exit("no binary %s (sh scripts/build.sh)" % BIN)
+    # two inputs and three outputs at a time, each some larger than the log; what the host writes meanwhile needs room too
+    size = sum(os.path.getsize(f) for f in (args[:1] or glob.glob("/var/log/laurel/audit.log*")))
+    need, free = 8 * size + (512 << 20), shutil.disk_usage("/var/tmp").free
+    if free < need:
+        sys.exit("/var/tmp has %d MB free, this check wants %d MB there" % (free >> 20, need >> 20))
     d = tempfile.mkdtemp(prefix="auditd-modular-config.", dir="/var/tmp")
     try:
         inp = d + "/in.log"
