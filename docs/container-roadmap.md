@@ -137,7 +137,7 @@ The published escapes differ in the error they use. What they do in the end does
 | K9 | False records written by a container in the name of this project | they are in the log as what they are: EventID 178 | the enricher looks at who sent a record, whatever its form, and the watcher tells of the sending (DET-193); `--cap-drop=AUDIT_WRITE`. One in the name of another program (`sshd`) has only its `EVENT.Container` to tell it from a true one |
 | K10 | A file under another name than the usual one (a copy of the token) | the read of the copy is not told | the read that made the copy is |
 | K11 | A flood of acts, to hide one among them | the same is told once; what the watcher loses is counted (of what Tetragon loses, the programs that start). The API server can delete its log before it is read here: that is told, and not what was in it | `ALERT dropped=N lost=N`; each sign of a way out has a share of its own; `audit_log_late` |
-| K12 | A file system of the attacker's that never answers (FUSE) | the watcher waits | it looks with a time limit, waits 3 seconds of a minute at most for one container and 24 for all (20 and 40 to find out where programs came from; a container that has always answered in time is asked even then, and the first twentieth of a second of each answer is not counted), and says what it has not asked (`ALERT no answer`); a program is told then, with `Origin` = `unknown`; it starts anew when it hangs (`ALERT stuck`) |
+| K12 | A file system of the attacker's that never answers (FUSE) | the watcher waits | it looks with a time limit, waits 3 seconds of a minute at most for one container and 24 for all (20 and 40 to find out where programs came from; a container that has always answered in time is asked even then, and the first twentieth of a second of each answer is not counted, unless that would make more than 9 and 40 seconds), and says what it has not asked (`ALERT no answer`); a program is told then, with `Origin` = `unknown`; it starts anew when it hangs (`ALERT stuck`) |
 | K13 | The kubelet instead of the API server | not in the audit log of the cluster | DET-185 on the node, DET-216 where it came from, `kubelet_api` |
 | K14 | A patch, or another content, in a form that the API server cannot write down | its content is missing | `not_logged`, `oversize` |
 | K15 | A stolen token used in the same pod, for the usual | nothing | what it reads is told once a day (DET-206) |
@@ -167,6 +167,9 @@ The published escapes differ in the error they use. What they do in the end does
 | K39 | The audit log is emptied or made longer, or a line is cut out of it or spoilt, while the API server goes on writing | `audit_log_cut`, and it is read on | the kernel says where all those go on who have the log open. All that is in it is read once, whoever has written it, and what is written over is read again; the first and the last bytes that were read are compared, not the length (DET-214). The same for Tetragon's log (`lost=`). Tried with a log that others change at random, for hours. Not seen: what is done to a line within the second before it is read, when another whole one takes its place, or it is cut out where the server appends or begins the next file just then |
 | K40 | Many failed logins from one address after the first twenty | told again when there are 200, 2000 and so on within ten minutes | DET-211. Whoever stays below 200 in each ten minutes is told once a day, with `Refused` = 20, and whoever stays below 20 not at all: count the lines with code 401 in the audit log |
 | K41 | Something else in the place of a log or of a file with the number of a daemon (a pipe, a link to a device), or a process that calls gigabytes of its memory its arguments | nothing changes | tested; nobody waits for a pipe, and of the arguments a megabyte is read |
+| K42 | Something else in the place of a program or a script when it is looked at: the file of the image put back, a link, a directory, a pipe, a mount or a root directory that only this process has (`unshare(2)`, `chroot(2)`) | it is told, as `changed`, `written`, `volume`, `memory` or `unknown` | tested; it is looked for through somebody who has the mounts and the root directory that the process had when it started, and what is there is compared with the file of the image by its content. What is left: the [limits](detection-registry.md#containers-and-kubernetes-det-183-on) of DET-186 |
+| K43 | A mount on `/`, or another root directory for the first program or for all (`pivot_root(2)`), so that the list of the mounts does not begin with the image any more | nothing changes | tested; the file system that was the root directory when the first program started is kept. A start of which only a part of the mounts is known says so (`mounts=unknown`) |
+| K44 | So many mounts, processes with mounts of their own, or lines in a file that is read (`package.json`), that the watcher has no time or memory for them; or the kernel's lock for all lists of mounts is kept busy, which an ordinary user can do | what is left out is said: `mounts=unknown`, `Origin` = `unknown`, `ALERT no answer` | tested; each list, file and comparison has a limit of its time and its size, and all together have one for each minute |
 
 ## What a host sensor cannot see
 - **gVisor and Kata Containers**: the host sees the sandbox, its memory and its packets, no program and no file of the workload. Use what the sandbox itself offers
@@ -185,7 +188,7 @@ and an audit log is written, all after the documentation and the source of Docke
 
 The rest ran in an emulated machine (QEMU without the help of the processor, some thirty times slower than the host), which had the kernel of a distribution and nothing else but the watcher and what was tried.
 
-**Real engines and a real API server**, on Linux 7.0:
+**Real engines and a real API server**, on Linux 7.0 (with builds of the watcher from before the last repairs):
 
 | What | What was done with it | What was told |
 | :--- | :--- | :--- |
@@ -196,17 +199,18 @@ The rest ran in an emulated machine (QEMU without the help of the processor, som
 They made four false records that no container of the test had made, and one wrong label. For example runc starts itself from an overlay of its own, which can have the number that the overlay of an ended container
 had before. All five are put right, and each has a test.
 
-**The tests of what the kernel tells** (116 to 119, 104 checks) on other kernels:
+**The tests of what the kernel tells** (116 to 119, 116 checks) on other kernels:
 
 | Kernel | What hears | Passed | Not possible with it |
 | :--- | :--- | :--- | :--- |
-| Linux 7.0, 6.12 (Debian 13), 6.8 (Ubuntu 24.04) | probes | 97, 96, 96 | before 6.15 there is no `open_tree_attr` |
-| Linux 6.6 of Azure Linux 3 and of Alpine, built without `CONFIG_FPROBE` | probes, with fewer facts | 95, 94 | `result`, and the path of `fanotify`, `mount_setattr` and `open_tree_attr` (one check) |
-| Linux 6.1 (Debian 12), 5.15 (Ubuntu 22.04), 4.18 (AlmaLinux 8, as RHEL 8) | Tetragon v1.8.0 with our policies | 84, 83, 82 | 12 of the checks ([With Tetragon](detection-registry.md#containers-and-kubernetes-det-183-on)), one more when its line is read too late, and one more before 5.4 |
+| Linux 7.0, 6.12 (Debian 13), 6.8 (Ubuntu 24.04) | probes | 109, 108, 108 | before 6.15 there is no `open_tree_attr` |
+| Linux 6.6 of Azure Linux 3 and of Alpine, built without `CONFIG_FPROBE` | probes, with fewer facts | 107, 106 | `result`, and the path of `fanotify`, `mount_setattr` and `open_tree_attr` (one check) |
+| Linux 6.1 (Debian 12), 5.15 (Ubuntu 22.04), 4.18 (AlmaLinux 8, as RHEL 8) | Tetragon v1.8.0 with our policies | 95, 94, 92 | 13 or 14 of the checks, one of them only when its line is read too late ([With Tetragon](detection-registry.md#containers-and-kubernetes-det-183-on)), and one more before 5.4 |
 
 What failed there failed for want of something in that machine: it has no audit daemon (five checks look at what the enricher makes of the records of others: DET-216, forged records, `EVENT.Container` of an ordinary
-event), its `/var/tmp` lies in memory, it has no SCSI device, and ext4 is no part of two of the kernels. On 6.1 and 4.18 test 117 ran
-once more with the kernel's module for FUSE, which the machine did not have in the first run. So "Lab tested" means Linux 7.0 only.
+event), its `/var/tmp` lies in memory, it has no SCSI device, and ext4 is no part of two of the kernels. (6.1 and 4.18 were given
+the kernel's module for FUSE.) What the first runs with Tetragon showed besides, a program below another root directory and a file of a container that the host runs by its descriptor, was a fault of the watcher
+and is put right. On Alpine's 6.6 a script that leaves a directory in its place was told as `unknown` in one of two runs, and not as `changed`: the watcher looked just when neither was there. So "Lab tested" means Linux 7.0 only.
 
 Left to try on a host with room for it:
 - Docker and containerd as a distribution installs them, with images from a registry; Podman, CRI-O, nerdctl, LXC and systemd-nspawn at all (DET-183 to DET-202). What the kernel tells is `Lab tested` with the containers
