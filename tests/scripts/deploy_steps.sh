@@ -181,4 +181,19 @@ deploy 0 --all; quiet "another version of our audit policy"
 deploy 0 --all; says "cp $P $H/etc/kubernetes/audit-policy.yaml"; says "kube-apiserver.yaml out of that directory"; quiet "/etc/k0s/"; quiet "restart k0scontroller"; quiet "microk8s stop"; [ "$(cat "$H/etc/kubernetes/audit-policy.yaml")" = "$before" ]; res $? "  and it is not changed"
 cat "$H/etc/kubernetes/audit-policy.yaml" > "$H/etc/k0s/auditd-modular-audit-policy.yaml"; deploy 0 --all; says "cp $P $H/etc/k0s/auditd-modular-audit-policy.yaml"; says "then: systemctl restart k0scontroller"
 deploy 0 --kube-audit; says "another version of our audit policy"; deploy 0 --containers; quiet "another version of our audit policy"
+# ---- loading the rules (load.sh, and load_rules of watch.sh): the old skip file can name directories that are gone, and then only the second load is right
+printf '#!/bin/sh\nrc=$(head -n 1 "%s"); sed -i 1d "%s"; exit "$rc"\n' "$W/loads" "$W/loads" > "$W/bin/augenrules"
+printf '#!/bin/sh\ncase "$1" in --apply) cat "%s"; [ -s "%s" ] ;; esac\n' "$W/skip" "$W/skip" > "$S/scripts/gen-skip-rules.sh"
+for f in auditctl pkill sleep; do printf '#!/bin/sh\n' > "$W/bin/$f"; done
+chmod 755 "$W/bin/augenrules" "$W/bin/auditctl" "$W/bin/pkill" "$W/bin/sleep"; mkdir -p "$H/usr/local/sbin" "$H/etc/audit/rules.d" "$W/backup"
+# loads <expected status> <what the skip script says> <status of each load>...
+loads() {
+  want=$1; echo "$2" > "$W/skip"; [ -n "$2" ] || : > "$W/skip"; shift 2
+  for how in '. "$REPO/scripts/deploy/load.sh"' load_rules; do
+    printf '%s\n' "$@" > "$W/loads"
+    (set -eu; PATH=$W/bin:$PATH; REPO=$S; APPLY=1; BACKUP=$W/backup; enabled=1; DO_INTEG=0; . "$S/scripts/deploy/watch.sh"; eval "$how") > "$OUT" 2>&1; rc=$?
+    [ "$rc" -eq "$want" ] && [ ! -s "$W/loads" ]; res $? "loads $* (${how##*/}): status $want"
+  done
+}
+loads 0 unchanged 0; loads 0 changed 1 0; loads 1 unchanged 1; loads 1 changed 0 1; loads 1 changed 1 1; loads 1 "" 0
 exit $FAIL

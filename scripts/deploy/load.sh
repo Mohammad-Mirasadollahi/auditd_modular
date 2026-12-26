@@ -13,8 +13,10 @@ if [ "$APPLY" -eq 1 ]; then
   [ -f /etc/audit/rules.d/02-skip-unwatched.rules ] && cp -p /etc/audit/rules.d/02-skip-unwatched.rules "$BACKUP/"
   sk=$(/usr/local/sbin/auditd-modular-skip-rules --apply) || { echo "ERROR: auditd-modular-skip-rules --apply failed" >&2; LOADFAIL=1; }
   if [ "$sk" = changed ]; then
+    # all rules once more: only this load counts. The one before it fails when the old skip file names directories that
+    # are gone, as after an engine or Kubernetes was removed
     echo "== Skip rule for unwatched syscalls changed: loading again"
-    load_quiet || LOADFAIL=1
+    LOADFAIL=0; load_quiet || LOADFAIL=1
   fi
   /usr/local/sbin/auditd-modular-skip-rules --check || LOADFAIL=1
   pkill -HUP -x auditd || true

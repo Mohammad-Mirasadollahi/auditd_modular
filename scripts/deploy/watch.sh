@@ -39,7 +39,7 @@ load_rules() {  # rules.d, then the skip rule and the read gate from the rules l
   sk=$(/usr/local/sbin/auditd-modular-skip-rules --apply) || { echo "ERROR: auditd-modular-skip-rules --apply failed" >&2; lrc=1; }
   if [ "$sk" = changed ]; then
     echo "skip rule and read gate regenerated: loading again"
-    load_quiet || lrc=1
+    lrc=0; load_quiet || lrc=1   # all rules once more: only this load counts (load.sh)
   fi
   /usr/local/sbin/auditd-modular-skip-rules --check || lrc=1
   return "$lrc"
