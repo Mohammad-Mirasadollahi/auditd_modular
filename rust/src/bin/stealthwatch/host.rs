@@ -23,10 +23,12 @@ use crate::output::{by, Told};
 use crate::OWN;
 
 /// (function, what is called, its module) of tracing/enabled_functions. The kernel's own users (kprobes, BPF, livepatch) have no
-/// "[module]" after the callback; the function traced may be a module's own and has it before the count.
+/// "[module]" after the callback; the function traced may be a module's own and has it before the count. "tramp: ADDRESS (callback)": the address is that of a piece of code that ftrace
+/// has made itself. It can lie where a module had the code of its start, which is freed after that, and then has the name of that module.
 fn hooks(t: &str) -> Vec<(String, String, String)> {
     t.lines().filter_map(|l| {
         let (function, rest) = l.split_once(" (")?;
+        let rest = rest.split_once("tramp: ").and_then(|(_, r)| r.split_once(" (")).map_or(rest, |r| r.1);
         let module = rest.match_indices('[').filter_map(|(i, _)| Some((i, rest[i + 1..].split_once(']')?.0))).find(|m| m.1 != "bpf" && !m.1.is_empty() && !m.1.contains(' '))?;
         let by = rest[..module.0].trim_end().rsplit(|c| matches!(c, ' ' | '>' | '(' | '\t')).next().unwrap_or("");
         Some((function.split(' ').next()?.to_string(), by.to_string(), module.1.to_string()))
@@ -169,6 +171,10 @@ mod tests {
         // lab, kernel 7.0; the third line as a module's callback is printed (%pS)
         let t = "mm_access (1) R         \ttramp: 0xffffffffc05dc000 (kprobe_ftrace_handler+0x0/0x1e0) ->kprobe_ftrace_handler+0x0/0x1e0\nkvm_x [kvm] (1) \ttramp: 0xffffffffc05f7000 (fprobe_ftrace_entry+0x0/0x240) ->fprobe_ftrace_entry+0x0/0x240\n__x64_sys_getdents64 (1) R I M \ttramp: 0xffffffffc0c5d000 (hook_thunk+0x0/0x60 [evil]) ->ftrace_ops_assist_func+0x0/0xf0\n";
         assert_eq!(hooks(t), [("__x64_sys_getdents64".to_string(), "hook_thunk+0x0/0x60".to_string(), "evil".to_string())]);
+        // ftrace's own code where a module had that of its start: made after what was told in a virtual machine with floppy(4). And the same with a callback of a module
+        let own = "udpv6_sendmsg (1) R \ttramp: do_floppy_init+0x5e0/0x9e0 [floppy] (kprobe_ftrace_handler+0x0/0x1e0) ->kprobe_ftrace_handler+0x0/0x1e0\n";
+        assert_eq!(hooks(own), []);
+        assert_eq!(hooks(&own.replace("kprobe_ftrace_handler+0x0/0x1e0", "hook_thunk+0x0/0x60 [evil]"))[0], ("udpv6_sendmsg".to_string(), "hook_thunk+0x0/0x60".to_string(), "evil".to_string()));
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<HashSet<_>>();
         assert_eq!(unlisted(&s(&["a", "b"]), &s(&["a", "c"])), [("b".to_string(), "proc"), ("c".to_string(), "sysfs")]);
         assert_eq!(in_proc("xfs 100 1 - Live 0x0\nkvm 2 0 - Live 0x0\n"), s(&["xfs", "kvm"]));
