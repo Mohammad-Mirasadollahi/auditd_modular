@@ -28,9 +28,10 @@ ct_id() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }  # as an engine
 ct_image() { # ct_image <NAME>: the layers of a container, with accounts of its own; its first program is NAME/l/run.sh, from standard input
   mkdir -p "$d/$1/l/etc" "$d/$1/l/tmp" "$d/$1/l/var/log" "$d/$1/l/run" "$d/$1/l/root/.ssh" "$d/$1/u" "$d/$1/w" "$d/$1/m"; chmod 1777 "$d/$1/l/tmp"
   echo 'root:x:0:0:root:/root:/bin/bash' > "$d/$1/l/etc/passwd"; echo 'root:*:1::::::' > "$d/$1/l/etc/shadow"; cp "$T" "$d/$1/l/tool"; cat > "$d/$1/l/run.sh"; }
+ct_with() { # ct_with <DIR> <PROGRAM> <NAME>: puts it there, with its libraries, for one that has this as its root directory
+  mkdir -p "$1"; cp -L "$2" "$1/$3"; for i in $(ldd "$2" | sed -n 's|^[^/]*\(/[^ ]*\) (.*|\1|p'); do mkdir -p "$1${i%/*}"; cp -L "$i" "$1$i"; done; }
 ct_bare() { # ct_bare <NAME> <ID> [options of the runtime]: with nothing but our own program and its libraries; it holds for three seconds
-  n=$1; shift; mkdir -p "$d/$n/l/proc" "$d/$n/l/dev" "$d/$n/l/etc" "$d/$n/u" "$d/$n/w" "$d/$n/m"; cp "$T" "$d/$n/l/tool"
-  for i in $(ldd "$T" | sed -n 's|^[^/]*\(/[^ ]*\) (.*|\1|p'); do mkdir -p "$d/$n/l${i%/*}"; cp -L "$i" "$d/$n/l$i"; done
+  n=$1; shift; mkdir -p "$d/$n/l/proc" "$d/$n/l/dev" "$d/$n/l/etc" "$d/$n/u" "$d/$n/w" "$d/$n/m"; ct_with "$d/$n/l" "$T" tool
   systemd-run -q --collect --pipe --wait -p Delegate=yes --unit="acc-$TAG-$n" "$T" run "$1" "$d/$n" --own-root $(shift; echo "$@") -- /tool act hold 3 > "$d/$n.out" 2>&1 < /dev/null; }
 ct_run() { # ct_run <NAME> <ID> [options of the runtime]: started by the service manager, as an engine is; without a login
   n=$1; shift; systemd-run -q --collect --pipe --wait -p Delegate=yes --unit="acc-$TAG-$n" "$T" run "$1" "$d/$n" $(shift; echo "$@") -- /usr/bin/bash /run.sh > "$d/$n.out" 2>&1 < /dev/null; }
@@ -51,6 +52,7 @@ def skip(name, why): print("SKIP  #%%s %%s: %%s" %% (n, name, why))
 UNTOLD = """
 DET-184 it says so, and is known from then on
 DET-186 one that puts that of the image back, with its directory
+DET-186 ... of a process that ends at once
 DET-187 by the device beside it
 DET-187 environment of a process of the host
 DET-187 what is opened in a directory of the host handed over
@@ -89,15 +91,17 @@ t116() { ct_start 116 || return
   A=$(ct_id); B=$(ct_id); X=$(ct_id); r=$(ct_id); o=$(ct_id); h=$(ct_id); w=$(ct_id); c=$(ct_id); l=$(ct_id); mkdir "$d/w"; cp "$T" "$d/hook"
   printf 'cat /etc/hostname > /dev/null\n/tool act hold 6\n' | ct_image a; echo '/tool act hold 1' | ct_image b; echo '/tool act hold 3' | ct_image x; echo '/tool act hold 3' | ct_image y
   ct_bare c "$c" & ct_bare l "$l" --layer /etc:/x &
-  echo 'exec /tool act later 6 read /etc/shadow' | ct_image r; echo '/tool act hold 12' | ct_image o; echo 'exec /tool act thread /tool act later 1 read /etc/shadow' | ct_image h
+  echo 'exec /tool act later 6 read /etc/shadow' | ct_image r; echo 'exec /tool act jail /tmp 12' | ct_image o; echo 'exec /tool act thread /tool act later 1 read /etc/shadow' | ct_image h
   ct_run a "$A" & ct_run b "$B" --privileged --host-pid --host-net --bind /:/host & ct_run x "$X" --group "$TAG" & ct_run r "$r" --host-pid --restored & ct_run h "$h" &
   systemd-run -q --collect --pipe --wait -p Delegate=yes --unit="acc-$TAG-y" "$T" run "$X" "$d/y" --group "" -- /usr/bin/bash /run.sh > /dev/null 2>&1 < /dev/null &
   systemd-run -q --collect --pipe --wait -p Delegate=yes --unit="acc-$TAG-w" "$T" run "$w" "$d/w" --host-pid --host-root --hook "$d/hook" -- "$T" act hold 2 > /dev/null 2>&1 < /dev/null &
   systemd-run -q --collect --wait --unit="acc-$TAG-z" unshare --mount --pid --fork --mount-proc /usr/bin/sleep 2 > /dev/null 2>&1 < /dev/null &
   p=$(ct_pid a); "$T" exec "$p" -- /usr/bin/id > /dev/null; "$T" join "$p" -- /usr/bin/id -u > /dev/null; "$T" power "$p" -- /usr/bin/id -n -u > /dev/null
   cp "$(command -v nsenter)" "$d/kworker"; "$d/kworker" -t "$p" -m -p -- /usr/bin/id -g > /dev/null
-  wait; ct_run o "$o" & ct_pid o > /dev/null; sleep 2; [ -z "$ct_try" ] || { systemctl restart auditd-modular-contwatch-try; ct_ready; }; sleep 2; wait; sleep 1
-  ct_check 116 19 <<P
+  # with the disk of the host, which the list of its mounts does not show any more when the watcher begins: only its engine has written it down
+  mkdir -p "$d/bundle/$o"; echo '{"mounts": [{"type": "bind", "source": "/", "destination": "/host", "options": ["rbind"]}]}' > "$d/bundle/$o/config.json"
+  wait; ct_run o "$o" --bind /:/host --bundle "$d/bundle/$o" & ct_pid o > /dev/null; sleep 2; [ -z "$ct_try" ] || { systemctl restart auditd-modular-contwatch-try; ct_ready; }; sleep 2; wait; sleep 1
+  ct_check 116 20 <<P
 S = lambda i: set(C(i[0]).get("Signs", [])) if i else set()
 g = cw("START", "$c"); P("container started", g, 171, "DET-183", "T1610")
 report("DET-183 has its engine and no signs", g, bool(g) and C(g[0]).get("Engine") == "docker" and not S(g) and C(g[0]).get("UserNamespace") == "host")
@@ -119,8 +123,10 @@ g = cw("JOIN", "$h") + cw("START", "$h"); report("DET-185 not for a program that
 g = cw("START", "$r"); P("container whose processes were made from files", g, 171, "DET-184" if S(g) else "DET-183", "T1610", *(["T1611"] if S(g) else []))
 report("DET-184 it says so, and is known from then on", g, bool(g) and C(g[0]).get("Kind") == "restored" and "host_pid" in S(g) and len(cw("FILE_READ", "$r", Kind="hashes")) == 1)
 g = cw("START", "$o"); ran = [e for e in g if C(e).get("Kind") == "running"]
-if "$ct_try": report("DET-183 one that ran before the watcher", g, len(g) == 2 and len(ran) == 1 and C(ran[0]).get("Seconds", 0) >= 2 and len(cw("STOP", "$o")) == 1)
-else: skip("DET-183 one that ran before the watcher", "the watcher of this host is not started anew")
+if "$ct_try":
+    report("DET-183 one that ran before the watcher", g, len(g) == 2 and len(ran) == 1 and C(ran[0]).get("Seconds", 0) >= 2 and len(cw("STOP", "$o")) == 1)
+    report("DET-184 ... with another root directory by now", ran, len(ran) == 1 and S(ran) >= {"host_root"} and C(ran[0]).get("HostPaths") == ["/"] and "Mounts" not in C(ran[0]))
+else: [skip(what, "the watcher of this host is not started anew") for what in ("DET-183 one that ran before the watcher", "DET-184 ... with another root directory by now")]
 g = [e for e in evs if eid(e) == 1 and C(e).get("Id") == A and argv(e).endswith("/tool act hold 6")]; report("EVENT.Container of an ordinary event", g, bool(g) and "DET-001" in dets(g[0]))
 P
 }
@@ -132,8 +138,23 @@ t117() { ct_start 117 || return
   ct_image b <<'R'
 mkdir /ov; /tool act mount /ov tmpfs none; mkdir /ov/l /ov/u /ov/w /ov/m; cp /tool /ov/l/low; /tool act overlay /ov; cp /tool /ov/m/up; /ov/m/low act hold 0; /ov/m/up act hold 0
 mkdir /fs; /tool act serve /fs /tool
+# another root directory over its own, which it does not notice (the watcher reads the list of the mounts not more often than each second); and another file over one of the image, for one process only
+/tool act mount / tmpfs none; /tool act hold 2; cp /tool /tmp/after; /tmp/after act hold 0
+printf '#!/bin/sh\n/tool act hold 1\n' > /tmp/other.sh; unshare -m sh -c 'mount --bind /tmp/other.sh /image.sh; sh /image.sh'
+# ... that deletes itself, and one from a file system that says nothing about it to anybody else
+printf '#!/bin/sh\nrm -- "$0"\n/tool act hold 1\n' > /tmp/own.sh; unshare -m sh -c '/tool act mount /srv tmpfs none; cp /tmp/own.sh /srv/own.sh; sh /srv/own.sh'
+unshare -m sh -c 'chmod 755 /tmp/other.sh; /tool act serve /opt /tmp/other.sh alone'
+# below another root directory: one that goes on, and one that has ended before anybody can look; and one that leaves a directory in its place
+cp /tmp/other.sh /own/stays.sh; printf ':\n' > /own/ends.sh; chroot /own /sh /stays.sh; chroot /own /sh /ends.sh
+printf 'rm -- "$0"; mkdir "$0"\n/tool act hold 1\n' > /turns.sh; sh /turns.sh
+# a directory with a program in it, once of the image
+mkdir /tmp/pack; echo 'import time; time.sleep(1)' > /tmp/pack/__main__.py; python3 -I /tmp/pack; python3 -I /pack
+# in memory that all of the container has, by a process with mounts of its own, which nobody has any more when it has ended
+printf ':\n' > /ov/ends.sh; unshare -m sh /ov/ends.sh
 /tool act hold 1
 R
+  mkdir -p "$d/b/l/srv" "$d/b/l/opt" "$d/b/l/pack"; for i in image.sh srv/own.sh opt/x stays.sh ends.sh turns.sh; do printf '#!/bin/sh\necho of the image\n' > "$d/b/l/$i"; done
+  echo 'import time; time.sleep(1)' > "$d/b/l/pack/__main__.py"; ct_with "$d/b/l/own" "$T" tool; ct_with "$d/b/l/own" "$(command -v sh)" sh
   ct_image a <<'R'
 cp /usr/bin/true /tmp/dropped; /tmp/dropped; chmod 700 /image.sh; /image.sh
 cp /tool /other; /other act hold 0
@@ -148,7 +169,7 @@ R
   mkdir -p "$d/a/l/app/bin"; echo 'of the image' > "$d/a/l/app/bin/x"; chmod 755 "$d/a/l/app/bin/x"
   printf '#!/bin/sh\necho of the image\n' > "$d/a/l/image.sh"; chmod 755 "$d/a/l/image.sh"; echo 'of the image' > "$d/a/l/other"; chmod 755 "$d/a/l/other"
   ct_run b "$B" --privileged & ct_run a "$A" --bind "$v:/vol" --bind "$d/mem:/mem"; rm -rf "$v"; wait; sleep 2
-  ct_check 117 16 <<'P'
+  ct_check 117 26 <<'P'
 g = lambda **w: cw("PROGRAM", A, **w)
 P("written into the container", g(File="/tmp/dropped", Origin="written", Type="elf"), 174, "DET-186", "T1105")
 P("script written into the container", g(File="/tmp/s.sh", Origin="written", Type="script"), 174, "DET-186", "T1105")
@@ -159,10 +180,20 @@ P("in a file system in memory", g(File="/mem/tool", Origin="memory"), 174, "DET-
 # (by what it was started, when it has ended before the line of Tetragon is read)
 m = [e for e in g(Origin="memory") if "memfd" in C(e).get("File", "") or SENSOR == "tetragon" and "/fd/" in C(e).get("File", "")]; P("without a file", m, 174, "DET-186", "T1620")
 P("one that deletes itself", g(File="/tmp/brief", Origin="written"), 174, "DET-186", "T1105")
-# (what kind of file it was is read from the file, which can be gone before the line of Tetragon is read)
-P("a script that deletes itself", g(File="/tmp/brief.sh", Origin="written", **({} if SENSOR == "tetragon" else {"Type": "script"})), 174, "DET-186", "T1105")
+P("a script that deletes itself", g(File="/tmp/brief.sh", Origin="written", Type="script"), 174, "DET-186", "T1105")
 P("one that was deleted before it began", g(File="/tmp/held", Origin="written"), 174, "DET-186", "T1105"); P("by a link", g(File="/tmp/far", Origin="written"), 174, "DET-186", "T1105")
 for f in "up", "low": P("on an overlay of its own, " + f, cw("PROGRAM", B, File="/ov/m/" + f), 174, "DET-186", "T1105")
+P("written after a mount on the root directory", cw("PROGRAM", B, File="/tmp/after", Origin="written"), 174, "DET-186", "T1105")
+P("a script over that of the image, for one process only", cw("PROGRAM", B, File="/image.sh", Origin="changed", Type="script"), 174, "DET-186", "T1105", "T1554")
+P("... that deletes itself", cw("PROGRAM", B, File="/srv/own.sh", Origin="memory", Type="script"), 174, "DET-186", "T1620")
+P("... on a file system that lets nobody else look", cw("PROGRAM", B, File="/opt/x", Origin="volume", Type="script"), 174, "DET-186", "T1105")
+P("a script below another root directory", cw("PROGRAM", B, File="/own/stays.sh", Origin="written", Type="script"), 174, "DET-186", "T1105")
+# (nobody can say which one it was when the process has ended before the watcher looks)
+P("... of a process that ends at once", [e for e in cw("PROGRAM", B) if (C(e).get("File"), C(e).get("Origin")) in (("/own/ends.sh", "written"), ("/ends.sh", "unknown"))], 174, "DET-186", "T1105")
+P("... with mounts of its own", cw("PROGRAM", B, File="/ov/ends.sh", Origin="memory", Type="script"), 174, "DET-186", "T1620")
+P("... that leaves a directory in its place", cw("PROGRAM", B, File="/turns.sh", Origin="changed", Type="script"), 174, "DET-186", "T1105", "T1554")
+P("a directory with a program in it", cw("PROGRAM", B, File="/tmp/pack/__main__.py", Origin="written", Type="script"), 174, "DET-186", "T1105")
+bad = [e for e in cw("PROGRAM", B) if C(e).get("File", "").startswith(("/pack", "/own/")) and C(e)["File"] not in ("/own/stays.sh", "/own/ends.sh")]; report("DET-186 not for a directory of the image, nor for its shell below another root directory", bad, not bad)
 P("one that puts that of the image back, with its directory", g(File="/app/bin/x", Origin="changed"), 174, "DET-186", "T1105", "T1554")
 # (it is gone before the line of Tetragon is read)
 P("from a file system that says it is old", cw("PROGRAM", B, File="/fs/x", **({} if SENSOR == "tetragon" else {"Origin": "volume"})), 174, "DET-186", "T1105")
@@ -173,13 +204,14 @@ P
 # 118: ways out of a container, each by a program of our own
 t118() { ct_start 118 || return
   A=$(ct_id); B=$(ct_id); X=$(ct_id); sleep 60 & hp=$!; mkdir "$d/sock"; echo x > "$d/left"
-  "$T" act listen "$d/sock/docker.sock" 20 > /dev/null & lp=$!
+  "$T" act listen "$d/sock/docker.sock" 40 > /dev/null & lp=$!
   # a service of the host with mounts of its own
   systemd-run -q --collect --unit="acc-$TAG-s" -p PrivateTmp=yes /usr/bin/sleep 40; sp=$(systemctl show -p MainPID --value "acc-$TAG-s")
   disk=$(python3 -I -c 'import os; n = os.stat("/").st_dev; print("/dev/block/%d:%d" % (os.major(n), os.minor(n)))'); [ -b "$disk" ] || disk=$(ls /dev/sd? /dev/vd? /dev/nvme?n1 2> /dev/null | head -1)
-  echo '/tool act hold 9' | ct_image b; ct_run b "$B" & p=$(ct_pid b)
-  # on the host, as a process of the host: a program of a container, and one of the host
-  "/proc/$p/root/tool" act hold 0 > /dev/null; "$T" act hold 0 > /dev/null
+  # (it mounts on its own root directory, which hides that from who only looks at the list of the mounts)
+  echo 'cp /tool /own; /tool act mount / tmpfs none; /tool act hold 2; /tool act hold 9' | ct_image b; ct_run b "$B" --privileged & p=$(ct_pid b)
+  # on the host, as a process of the host: a program of a container, by its process and later one by a descriptor, whose path says nothing; and one of the host
+  "/proc/$p/root/tool" act hold 0 > /dev/null; "$T" act hold 0 > /dev/null; { sleep 4; exec 8< "/proc/$p/root/own"; /proc/self/fd/8 act hold 1 > /dev/null; } &
   # a terminal of the host that nobody reads from
   python3 -I -c 'import os, time; m, s = os.openpty(); print(os.ttyname(s), flush=True); time.sleep(60)' > "$d/tty" & yp=$!
   i=0; until [ -s "$d/tty" ] || [ $i -ge 50 ]; do i=$((i + 1)); sleep 0.2; done; tty=$(cat "$d/tty")
@@ -220,7 +252,7 @@ R
   ct_run x "$X" --bind "$d/sock/docker.sock:/innocent" --bind /run/dbus/system_bus_socket:/harmless --bind /run/systemd/private:/quiet --leak "$d/left" --outside
   kill $hp $lp $yp 2> /dev/null; systemctl stop "acc-$TAG-s"; wait; sleep 1
   ! grep "acc-$TAG" /proc/self/cgroup || { echo "FAIL  #118 a tree of control groups is left: mount it with -t cgroup -o none,name=... and unmount it"; FAIL=$((FAIL + 1)); }
-  ct_check 118 45 <<P
+  ct_check 118 46 <<P
 X = "$X"
 # With CONFIG_FPROBE Linux 6.9, 6.6.59, and the 6.8.0-58 of Ubuntu 24.04, tell how a call ended, and the path that it was given; another kernel only that it began (docs/event-ids.md)
 ends = any("Result" in C(e) for e in cw("ESCAPE", A, Sign="disk")); old = "this kernel does not tell the path"
@@ -249,10 +281,12 @@ E("the host's own shadow file", e_("host_file", File="/etc/shadow", Access="read
 E("memory of the host", e_("host_memory"))
 g = e_("left_cgroup"); E("out of its control group", [e for e in g if C(e).get("To", "").endswith("-a.service")]); E("made outside of its control group", [e for e in g if C(e).get("To", "").endswith("-b.service")])
 P("socket to the cryptography of the kernel", e_("kernel_crypto"), 175, "DET-187", "T1611", "T1068")
-E("program of an image started by the kernel on the host", e_("runs_on_host", StartedBy="kernel", File=D + "/a/l/tool"))
-E("script of a container started by the kernel with a program of the host", e_("runs_on_host", StartedBy="kernel", File=D + "/a/u/agent.sh"))
-E("program of a container run on the host, by its root directory", e_("runs_on_host", B, File="/proc/$p/root/tool"))
-g = cw("ESCAPE", Sign="runs_on_host"); report("DET-187 not for a program of the host", g, len(g) == 3)
+E("program of an image started by the kernel on the host", e_("runs_on_host", StartedBy="kernel", File=D + "/a/l/tool", ProgramOrigin="image"))
+E("script of a container started by the kernel with a program of the host", e_("runs_on_host", StartedBy="kernel", File=D + "/a/u/agent.sh", ProgramOrigin="written"))
+E("program of a container run on the host, by its root directory", e_("runs_on_host", B, File="/proc/$p/root/tool", ProgramOrigin="image"))
+# (with Tetragon only while it runs, and by the name that it has in the container)
+E("... by a descriptor, after a mount on the root directory of the container", e_("runs_on_host", B, **({"File": "/own"} if SENSOR == "tetragon" else {"File": "/proc/self/fd/8", "ProgramOrigin": "written"})))
+g = cw("ESCAPE", Sign="runs_on_host"); report("DET-187 not for a program of the host", g, len(g) == 4)
 E("after its control group was removed", e_("host_file", File="/etc/gshadow", Access="read")); g = cw("START", A)
 new = [e for e in cw("START", Engine="unknown") if "acc-$TAG-a." in C(e).get("ControlGroup", "")]; report("DET-184 and it is no other container", g + new, len(g) == 1 and not new)
 g = e_("runtime_socket", X); E("socket of an engine under another name", g); report("DET-187 not for that of a daemon of its own", g, len(g) == 1 and C(g[0]).get("To") == "$d/sock/docker.sock")

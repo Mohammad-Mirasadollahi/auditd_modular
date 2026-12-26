@@ -2,7 +2,7 @@
 // And what an intruder in a container would do, without the usual commands. Sources: namespaces(7), cgroups(7), pivot_root(2), setns(2), clone(2),
 // overlayfs https://docs.kernel.org/filesystems/overlayfs.html, https://github.com/opencontainers/runc/blob/main/libcontainer/SPEC.md
 //
-//   container run ID DIR [--privileged] [--host-pid] [--host-net] [--host-cgroup] [--group NAME] [--bind FROM:TO]... [--layer FROM:TO] [--own-root] [--leak FILE] [--outside] [--restored] [--hook PROGRAM] [--host-root] -- PROGRAM ARGUMENTS...
+//   container run ID DIR [--privileged] [--host-pid] [--host-net] [--host-cgroup] [--group NAME] [--bind FROM:TO]... [--layer FROM:TO] [--own-root] [--leak FILE] [--outside] [--restored] [--hook PROGRAM] [--host-root] [--bundle DIR] -- PROGRAM ARGUMENTS...
 //       DIR/l, over it DIR/u: the layers, on top of the host's own root file system as the lowest one. So DIR has to be on another file system, a
 //       tmpfs (overlayfs refuses layers that lie inside each other). --own-root: nothing of the host below them, as with an image. Writes DIR/pid, waits for the end. What a runtime with a fault leaves behind
 //       (CVE-2019-5736, CVE-2024-21626): a file of the host as descriptor 9, and as 8 one opened in the new mount namespace
@@ -10,7 +10,8 @@
 //       "" leaves it in the group of its maker. --restored, with --host-pid: the group gets the process a second after its program has begun, and no other
 //       program begins in there, as with a container that criu(8) makes from files. --hook PROGRAM is started by the runtime in the mounts of the container
 //       before that has its own root directory ("createContainer"), and --host-root leaves it that of the host, without an image: DIR gets nothing but the pid. --layer:
-//       at TO is an overlay that has the directory FROM of the host as a layer, as a volume of Docker can be one, or `podman run -v FROM:TO:O`
+//       at TO is an overlay that has the directory FROM of the host as a layer, as a volume of Docker can be one, or `podman run -v FROM:TO:O`. --bundle: it works in this directory, as the shim of
+//       containerd does in the one that has the config.json of the container
 //   container exec PID -- PROGRAM ...     like `docker exec`: all namespaces and the control group of the container of process PID
 //   container power PID -- PROGRAM ...    like `docker exec --privileged`: with all capabilities
 //   container join PID -- PROGRAM ...     its namespaces only, like nsenter(1)
@@ -114,6 +115,7 @@ static int run(int argc, char **argv) {
     else if (!strcmp(argv[i], "--hook")) hook = argv[++i];
     else if (!strcmp(argv[i], "--host-root")) whole = 1;
     else if (!strcmp(argv[i], "--own-root")) own_root = 1;
+    else if (!strcmp(argv[i], "--bundle")) OK(chdir(argv[++i]));
     else if (!strcmp(argv[i], "--layer")) { layer = strtok(argv[++i], ":"); at = strtok(NULL, ":"); }
     else if (!strcmp(argv[i], "--bind") && binds < 16) { from[binds] = strtok(argv[++i], ":"); to[binds++] = strtok(NULL, ":"); }
     else { fprintf(stderr, "container: %s?\n", argv[i]); return 98; }
@@ -249,8 +251,8 @@ static int start(void *unused) { (void)unused; execve(program[0], program, envir
 
 // What an intruder does, by a program that no rule can know by its name. Prints what the kernel answered.
 // A file system of our own at DIR (FUSE, https://docs.kernel.org/filesystems/fuse/fuse.html), with one file, x: it has what PROGRAM has, and says that it was changed last in
-// 1970. It is started from there. Who serves a file system says what it likes.
-static long serve(const char *dir, const char *program) {
+// 1970. It is started from there. Who serves a file system says what it likes: with ALONE nothing about that file to somebody outside of its PID namespace.
+static long serve(const char *dir, const char *program, int alone) {
   static char in[1 << 16], data[1 << 20];
   char o[4200];
   struct stat st;
@@ -277,9 +279,10 @@ static long serve(const char *dir, const char *program) {
       unsigned minor = ((const struct fuse_init_in *)arg)->minor;
       *(struct fuse_init_out *)data = (struct fuse_init_out){ .major = FUSE_KERNEL_VERSION, .minor = minor < FUSE_KERNEL_MINOR_VERSION ? minor : FUSE_KERNEL_MINOR_VERSION, .max_readahead = 1 << 17, .max_write = 4096 };
       n = sizeof(struct fuse_init_out);
-    } else if (h->opcode == FUSE_LOOKUP && !strcmp(arg, "x")) { *(struct fuse_entry_out *)data = (struct fuse_entry_out){ .nodeid = 2, .attr_valid = 9, .entry_valid = 9, .attr = file_is }; n = sizeof(struct fuse_entry_out); }
+    } else if (alone && !h->pid && h->nodeid == 2) out.error = -EACCES;
+    else if (h->opcode == FUSE_LOOKUP && !strcmp(arg, "x")) { *(struct fuse_entry_out *)data = (struct fuse_entry_out){ .nodeid = 2, .attr_valid = alone ? 0 : 9, .entry_valid = 9, .attr = file_is }; n = sizeof(struct fuse_entry_out); }
     else if (h->opcode == FUSE_LOOKUP) out.error = -ENOENT;
-    else if (h->opcode == FUSE_GETATTR) { *(struct fuse_attr_out *)data = (struct fuse_attr_out){ .attr_valid = 9, .attr = h->nodeid == 1 ? dir_is : file_is }; n = sizeof(struct fuse_attr_out); }
+    else if (h->opcode == FUSE_GETATTR) { *(struct fuse_attr_out *)data = (struct fuse_attr_out){ .attr_valid = alone ? 0 : 9, .attr = h->nodeid == 1 ? dir_is : file_is }; n = sizeof(struct fuse_attr_out); }
     else if (h->opcode == FUSE_OPEN) n = sizeof(struct fuse_open_out);
     else if (h->opcode == FUSE_READ) { const struct fuse_read_in *r = arg; n = pread(file, data, r->size < sizeof data ? r->size : sizeof data, (off_t)r->offset); if (n < 0) { out.error = -EIO; n = 0; } }
     else if (h->opcode != FUSE_FLUSH && h->opcode != FUSE_RELEASE && h->opcode != FUSE_ACCESS) out.error = -ENOSYS;
@@ -306,13 +309,15 @@ static int act(int argc, char **argv) {
   else if (!strcmp(what, "delete")) r = unlink(a);
   // of a program that was put in the place of one of the image, A/bin/x: it goes, with its directory, and what the image had comes back with that. No file gets a new time by it
   else if (!strcmp(what, "back")) { snprintf(t, sizeof t, "%s/bin", a); r = unlink(argv[0]) || rmdir(t) || rmdir(a) || rename(b, a) ? -1 : 0; }
-  else if (!strcmp(what, "serve")) r = serve(a, b);
+  else if (!strcmp(what, "serve")) r = serve(a, b, argc > 5);
   else if (!strcmp(what, "rename")) r = rename(a, b);
   // renameat2(2), RENAME_EXCHANGE: two files change their names
   else if (!strcmp(what, "exchange")) r = syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2);
   else if (!strcmp(what, "link")) r = link(a, b);
   else if (!strcmp(what, "truncate")) r = truncate(a, 0);
   else if (!strcmp(what, "chroot")) { r = chroot(a); if (!r && !chdir("/")) r = access("/usr", F_OK); }
+  // ... and it stays there for so many seconds
+  else if (!strcmp(what, "jail")) { r = chroot(a); if (!r && !chdir("/")) sleep((unsigned)atoi(b)); }
   // into the mount namespace of another process, and on without another program
   else if (!strcmp(what, "setns")) { int f = open(a, O_RDONLY); r = f < 0 ? -1 : setns(f, 0); if (!r) r = access("/usr", F_OK); }
   else if (!strcmp(what, "mount")) r = mount(argc > 5 ? argv[5] : "none", a, b, 0, NULL);
