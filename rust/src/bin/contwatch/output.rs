@@ -97,6 +97,10 @@ impl Told {
         self.0.has(key)
     }
 
+    pub(crate) fn not_yet(&mut self, key: impl Hash) {
+        self.0.not_yet(key)
+    }
+
     /// Tells it, when the same was not told in the last day. What had no room is told the next time.
     pub(crate) fn once(&mut self, key: impl Hash, text: impl FnOnce() -> String) {
         self.write(key, text, report);

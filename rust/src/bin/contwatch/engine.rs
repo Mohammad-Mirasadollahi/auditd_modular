@@ -218,6 +218,7 @@ struct Event {
     more: String,
     /// who it was, as journald knows him
     by: String,
+    uid: u32,
 }
 
 impl Event {
@@ -254,12 +255,15 @@ impl Event {
         // journald leaves it out when there is none, and also when the process had ended before it looked; then it knows no program either
         let auid = id("_AUDIT_LOGINUID").filter(|n| *n != u32::MAX).map_or(if exe.is_empty() { "unknown" } else { "unset" }.into(), |n| n.to_string());
         let by = format!(" pid={} uid={} auid={}{}{}", id("_PID").unwrap_or(0), uid, auid, field("exe", &exe, MAX_NAME), field("cmdline", &journal_text(line, "_CMDLINE"), usize::MAX));
-        (!e.action.is_empty()).then_some((Event { by, ..e }, uid))
+        (!e.action.is_empty()).then_some((Event { by, uid, ..e }, uid))
     }
 
     /// The record. None: not one that is told.
     fn record(&self, engine: &str, told: &mut Told) -> Option<String> {
         let act = act(&self.kind, &self.action)?;
+        if engine == "podman" && self.kind == "image" && !self.fetched(act, told) {
+            return None;
+        }
         let cut = |s: &str| String::from_utf8_lossy(&s.as_bytes()[..s.len().min(MAX_NAME)]).into_owned();
         let mut out = format!("ENGINE act={} ", act);
         if self.kind == "container" && !self.id.is_empty() {
@@ -290,6 +294,27 @@ impl Event {
             }
         }
         Some(format!("{}{}{} event={}:{}{}", out, field("cmd", &self.cmd, usize::MAX), self.more, self.kind_text(), self.action, self.by))
+    }
+
+    /// Podman says "pull" each time that a container is started from an image, also when nothing is fetched because the image is there
+    /// (https://github.com/containers/container-libs/blob/main/common/libimage/pull.go, Pull()). Then the same image under the same name is told once a day for each user, and
+    /// again after it was deleted. An image without an ID is always told.
+    fn fetched(&self, act: &str, told: &mut Told) -> bool {
+        let Some(id) = [&self.id, &self.name].into_iter().find(|s| digest(s)).map(|s| s.strip_prefix("sha256:").unwrap_or(s)) else { return true };
+        let (made, there) = (("image made", self.uid, id), ("image", self.uid, id));
+        match act {
+            "delete" => {
+                told.not_yet(made);
+                told.not_yet(there);
+            }
+            "build" | "load" | "import" => drop(told.first(made)),
+            "pull" => {
+                let (new, named) = (told.first(there), told.first(("image named", self.uid, id, &self.name)));
+                return !told.has(made) && (new || named);
+            }
+            _ => {}
+        }
+        true
     }
 
     /// act() let it pass, so it is one of the engines' own words; but "prune" goes with any type.
@@ -772,6 +797,15 @@ mod tests {
         assert_eq!(at(line("0", r#""PODMAN_EVENT":"create","PODMAN_TYPE":"secret""#), false, 1), format!(r#"ENGINE act=secret engine="podman" event=secret:create pid=4242 uid=0 auid=unset {}"#, by));
         // a build that failed has no image
         assert_eq!(at(line("0", r#""PODMAN_EVENT":"build","PODMAN_TYPE":"image""#), false, 1), "");
+        // each start of a container is a "pull" too: the same image is told again for another user, by another name, and when it was deleted
+        let named = |s: &str, name: &str| s.replace("library/alpine:latest", name);
+        assert_eq!((at(line("0", &pull), false, 1), at(line("1000", &pull), false, 1).is_empty(), at(line("0", &named(&pull, "x:1")), false, 1).is_empty()), (String::new(), false, false));
+        assert!(!at(line("0", &pull.replace("pull", "remove")), false, 1).is_empty() && !at(line("0", &pull), false, 1).is_empty() && at(line("0", &pull), false, 1).is_empty());
+        assert!(at(line("1000", &pull), false, 1).is_empty());
+        // ... and one that was made here was not fetched
+        let made = "7".repeat(64);
+        let (build, built) = (format!(r#""PODMAN_EVENT":"build","PODMAN_TYPE":"image","PODMAN_NAME":"{}","PODMAN_ID":"""#, made), pull.replace(&IMAGE[7..], &made));
+        assert!(at(line("0", &build), false, 1).contains("act=build") && at(line("0", &built), false, 1).is_empty() && !at(line("1000", &built), false, 1).is_empty());
         let gone = line("0", r#""PODMAN_EVENT":"pull","PODMAN_TYPE":"image""#).replace("_EXE", "X").replace("_CMDLINE", "Y");
         assert_eq!(at(gone, false, 1), r#"ENGINE act=pull engine="podman" event=image:pull pid=4242 uid=0 auid=unknown"#);
         // a command with a control character
