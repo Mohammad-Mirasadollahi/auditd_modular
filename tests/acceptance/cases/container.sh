@@ -196,7 +196,8 @@ P("a directory with a program in it", cw("PROGRAM", B, File="/tmp/pack/__main__.
 bad = [e for e in cw("PROGRAM", B) if C(e).get("File", "").startswith(("/pack", "/own/")) and C(e)["File"] not in ("/own/stays.sh", "/own/ends.sh")]; report("DET-186 not for a directory of the image, nor for its shell below another root directory", bad, not bad)
 P("one that puts that of the image back, with its directory", g(File="/app/bin/x", Origin="changed"), 174, "DET-186", "T1105", "T1554")
 # (it is gone before the line of Tetragon is read)
-P("from a file system that says it is old", cw("PROGRAM", B, File="/fs/x", **({} if SENSOR == "tetragon" else {"Origin": "volume"})), 174, "DET-186", "T1105")
+odd = [e for e in cw("PROGRAM", B) if C(e).get("File") in ("/fs/x", "/x") and e["EVENT"]["Process"]["Image"] == "/fs/x"] if SENSOR == "tetragon" else cw("PROGRAM", B, File="/fs/x", Origin="volume")
+P("from a file system that says it is old", odd, 174, "DET-186", "T1105")
 bad = [e for e in g() if C(e).get("File") in ("/tool", "/image.sh", "/run.sh", "/usr/bin/bash", "/usr/bin/true")]; report("DET-186 not for programs of the image", bad, not bad and bool(g()))
 P
 }
@@ -297,7 +298,7 @@ report("DET-216 kubelet, etcd and engine asked over the network, each once", g, 
 P("mount in a container", cw("MOUNT", A, Type="tmpfs"), 115, "DET-191", "T1611"); P("mount by the newer calls", cw("MOUNT", A, Type="bind", To="/mnt"), 115, "DET-191", "T1611")
 P("other rights for a mount", cw("MOUNT", A, Type="remount"), 115, "DET-191", "T1611")
 for name, to, why in (("by the entry of 32 bits", "/srv", "" if os.uname().machine == "x86_64" else "only on x86_64"),
-                      ("by open_tree_attr", "/media", "" if tuple(int(x) for x in os.uname().release.split(".")[:2]) >= (6, 15) else "from Linux 6.15 on")):
+                      ("by open_tree_attr", "/media", "from Linux 6.15 on" if tuple(int(x) for x in os.uname().release.split(".")[:2]) < (6, 15) else "not told with Tetragon" if SENSOR == "tetragon" else "")):
     g = cw("MOUNT", A, Type="remount", To=to); why = why or ("" if ends else old)
     if why: skip("DET-191 " + name, why)
     else: report("DET-191 " + name, g, len(g) == 1)
