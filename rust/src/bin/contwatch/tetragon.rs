@@ -518,11 +518,7 @@ fn quiet(link: &str) -> Option<Quiet> {
 /// ... and the kind of its file system (0: neither overlay nor tmpfs; None: it is not known), by these mounts. stat(2) has another number for a file of btrfs, or of an overlay.
 fn on_mounts((id, file, changed): Quiet, mounts: &[Mount]) -> (Id, Option<u64>, i64) {
     let mount = mounts.iter().find(|m| Some(m.id) == id);
-    let magic = mount.map(|m| match &m.kind[..] {
-        "overlay" => OVERLAY,
-        "tmpfs" => TMPFS,
-        _ => 0,
-    });
+    let magic = mount.map(Mount::magic);
     ((mount.map_or(file.0, |m| m.dev), file.1), if id.is_none() { Some(0) } else { magic }, changed)
 }
 
@@ -649,6 +645,8 @@ fn seen(b: &mut Began, is: &mut Is, p: &Value) -> Option<Vec<u8>> {
     is.magic = magic.unwrap_or(if gone && path.starts_with(b"/memfd:") { TMPFS } else { OVERLAY });
     // in which layer it lies the kernel does not say: watch.rs looks
     (is.changed, is.upper) = (changed, is.magic == OVERLAY);
+    // who has another root directory (chroot(2)), or runs what he has opened elsewhere, does not have the mount of the file in his list (show_mountinfo(), fs/proc_namespace.c)
+    is.mount = file.filter(|_| magic.is_none() && is.upper).and_then(|q| q.0).unwrap_or(0);
     group
 }
 
@@ -1817,6 +1815,27 @@ mod tests {
         assert_eq!(p(own), (own.into(), true, kind("/proc/self/exe"), Is { called: words(own.as_bytes()), ..Is::default() }.name()));
         assert_eq!(p(&format!("{}/{}", UNKNOWN, name)), (own.into(), true, kind("/proc/self/exe"), String::new()));
         assert_eq!((p("/tmp/other"), p(&format!("{}/other", UNKNOWN))), (("/tmp/other".into(), false, OVERLAY, "/tmp/other".into()), ("other".into(), false, 0, String::new())));
+    }
+
+    /// Who has another root directory has only the mounts below that in his list.
+    #[test]
+    fn a_mount_outside_of_the_root_directory() {
+        let d = std::env::temp_dir().join(format!("amod-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let of = |pid: i32| {
+            let line = serde_json::json!({"process": {"pid": pid, "cwd": "/", "binary": "/x", "arguments": shown(&small("/proc/self/cmdline").unwrap()), "ns": {"mnt": {"inum": crate::table::spaces_of(pid).mnt}, "pid": {"inum": 9}}}, "parent": {"pid": 1}});
+            let (mut b, mut is) = told(5, &line);
+            seen(&mut b, &mut is, &line["process"]);
+            assert_ne!(b.then.unwrap().file, (0, 0));
+            (is.mount, is.magic == OVERLAY)
+        };
+        let me = std::process::id() as i32;
+        let id = quiet("/proc/self/exe").unwrap().0.unwrap();
+        assert_eq!(of(me).0, 0);
+        if let Some(there) = crate::image::below_root(d.to_str().unwrap(), of) {
+            assert_eq!(there, (id, true));
+        }
+        std::fs::remove_dir(&d).unwrap();
     }
 
     /// A program in memory that runs, or a deleted one. What its line says of its arguments is what it wants: its own number says whether it is that one.

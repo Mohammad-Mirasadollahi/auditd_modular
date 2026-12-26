@@ -59,6 +59,17 @@ pub(crate) struct Mount {
     options: String,
 }
 
+impl Mount {
+    /// As statfs(2) has it; 0: neither overlay nor tmpfs.
+    pub(crate) fn magic(&self) -> u64 {
+        match &self.kind[..] {
+            "overlay" => OVERLAY,
+            "tmpfs" => TMPFS,
+            _ => 0,
+        }
+    }
+}
+
 /// The mounts of a container, the later ones last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct View {
@@ -717,6 +728,11 @@ impl View {
     /// Those that are there, and the root directory that was there first.
     fn all(&self) -> impl Iterator<Item = &Mount> {
         self.mounts.iter().chain(&self.root)
+    }
+
+    /// The mount with this number.
+    pub(crate) fn numbered(&self, id: u64) -> Option<&Mount> {
+        self.all().find(|m| m.id == id)
     }
 
     /// Is the file system with this number an overlay that is mounted in there?

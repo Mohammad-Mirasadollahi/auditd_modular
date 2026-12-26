@@ -1090,6 +1090,11 @@ impl Table {
         !self.numbers && dev != 0 && self.containers.values().any(|c| c.view.as_ref().map_or(false, |v| v.overlay() == dev))
     }
 
+    /// The file system that the mount with this number belongs to, and its kind, by the lists of the containers.
+    pub(crate) fn mount_at(&self, id: u64) -> Option<(u32, u64)> {
+        self.containers.values().find_map(|c| c.view.as_ref()?.numbered(id)).map(|m| (m.dev, m.magic()))
+    }
+
     /// Is the number of its overlay its own? runc(8) makes an overlay for its own program each time it runs (sealedOverlayfs(),
     /// https://github.com/opencontainers/runc/blob/v1.6.1/libcontainer/exeseal/overlayfs_linux.go), so the next health check of another container can have the number of one that
     /// has just ended. A sensor that does not tell of new file systems (Tetragon; a kernel without results) is not enough: somebody must have it mounted.

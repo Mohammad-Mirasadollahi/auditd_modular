@@ -182,6 +182,9 @@ pub(crate) struct Is {
     pub(crate) own: u64,
     /// when the program file was changed last, in nanoseconds of the time of the day; 0: not known
     pub(crate) changed: i64,
+    /// the number of the mount that its program file lies on, when the list of the process does not have that one: then nobody has said which file system it is. 0: it is known, or not even this.
+    /// Only Tetragon's side has it
+    pub(crate) mount: u64,
     /// its root directory; (0, 0): not known
     pub(crate) root: Id,
     /// the mount namespace of the process that made it; 0: not known
@@ -588,7 +591,7 @@ fn is(m: &[u64]) -> Is {
     Is { group: n(0), spaces: Spaces::of(|i| n(i + 1)), users: n(7) as u32, bound: n(8), seccomp: n(9) as u32, terminal: n(10) != 0, init: n(11) & INIT != 0, magic: n(12), upper: n(12) == OVERLAY && n(13) != 0, known: true,
          // the highest bit of the nanoseconds is a mark of the kernel's own (I_CTIME_QUERIED, include/linux/fs.h, since 6.13)
          changed: (n(14) as i64).saturating_mul(1_000_000_000).saturating_add(if n(14) == 0 { 0 } else { n(15) as i64 & 0x7fff_ffff }), root: (n(16) as u32, n(17)), maker_mnt: n(18) as u32, by_kernel: n(19) & KTHREAD != 0, was: n(20) as i32,
-         own: if n(12) == OVERLAY && n(13) != 0 { n(21) } else { 0 }, called: std::array::from_fn(|i| n(22 + i)), unlinked: false }
+         own: if n(12) == OVERLAY && n(13) != 0 { n(21) } else { 0 }, called: std::array::from_fn(|i| n(22 + i)), unlinked: false, mount: 0 }
 }
 
 /// What the start of a program tells of its process besides. `own`: the size of struct inode, behind which overlayfs has the file of the layer that is written to
