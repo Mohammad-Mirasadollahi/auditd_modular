@@ -250,11 +250,11 @@ pub(crate) fn posture(is: &Is, host: &Spaces, all: u64, view: Option<&View>, giv
             _ => false,
         };
     }
-    // what each container has its own of; the host's, when they share the namespace that it shows
+    // what each container has its own of; the host's, when they share the namespace that it shows. At another place than its own it was given to it
     let signs = p.signs.clone();
     let shown = |m: &&Mount| match m.kind.as_str() {
-        "proc" => !signs.contains("host_pid"),
-        "sysfs" => !signs.contains("host_net"),
+        "proc" => !signs.contains("host_pid") || !below(&m.point, "/proc"),
+        "sysfs" => !signs.contains("host_net") || !below(&m.point, "/sys"),
         "mqueue" => !signs.contains("host_ipc"),
         "cgroup" | "cgroup2" | "devpts" => false,
         // its own root directory is none of the host. But that of the host can be an overlay as well: a system that keeps its disk as it is
@@ -425,6 +425,8 @@ mod tests {
         assert_eq!(of(Is { bound: USUAL_CAPS | 1 << 21, ..usual }, &[root]), t("capability", "sys_admin", ""));
         assert_eq!(of(Is { bound: USUAL_CAPS | 1 << 12, ..usual }, &[root]), t("", "net_admin", ""));
         assert_eq!(of(Is { spaces: Spaces { pid: 2, net: 3, ..own }, ..usual }, &[root, "11 10 0:21 / /proc rw - proc proc rw", "12 10 0:22 / /sys ro - sysfs sysfs ro"]).0, "host_net,host_pid");
+        // a DaemonSet that looks at its node: hostPID, and /proc of the node at a place of its own
+        assert_eq!(of(Is { spaces: Spaces { pid: 2, ..own }, ..usual }, &[root, "11 10 0:70 / /proc rw - proc proc rw", "12 10 0:21 / /host/proc ro - proc proc rw"]), t("host_path,host_pid", "", "/proc"));
         assert_eq!(of(usual, &[root, "12 10 8:2 / /host ro - ext4 /dev/sda2 rw"]), t("host_root", "", "/"));
         assert_eq!(of(usual, &[root, "12 10 0:20 /docker.sock /var/run/docker.sock rw - tmpfs tmpfs rw"]), t("runtime_socket", "", "/run/docker.sock"));
         assert_eq!(of(usual, &[root, "12 10 0:21 / /hostproc rw - proc proc rw"]), t("host_path", "", "/proc"));
