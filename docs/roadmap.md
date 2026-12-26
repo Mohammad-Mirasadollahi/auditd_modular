@@ -2,7 +2,7 @@
 
 What this project records compared with [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)
 for Windows, and what is left to do. EventID numbers and their meaning: [event-ids.md](event-ids.md). Known limits of
-the pipeline: [design.md](design.md#limitations). State of 1.5.0.
+the pipeline: [design.md](design.md#limitations). State of 1.6.0.
 
 ## Covered
 

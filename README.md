@@ -51,7 +51,7 @@ and unpack it to `/opt/auditd-modular`:
 cd /tmp
 REPO=https://github.com/Mohammad-Mirasadollahi/auditd_modular
 V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' $REPO/releases/latest); V=${V##*/v}
-echo "latest release: $V"                          # or set V yourself, e.g. V=1.5.0
+echo "latest release: $V"                          # or set V yourself, e.g. V=1.6.0
 curl -fsSLO $REPO/releases/download/v$V/auditd-modular-$V-x86_64-linux.tar.gz
 curl -fsSLO $REPO/releases/download/v$V/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS           # must print: OK

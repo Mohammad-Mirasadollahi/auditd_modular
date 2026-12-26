@@ -474,9 +474,9 @@ because k3s and k0s are also a `kubectl` and a `ctr`: where k3s was installed un
 your own with this name.
 
 **After an update of this project**: a config file that you have edited is never changed. `deploy.sh --config` names the `builtin-*` rules of the new version that it does not have; compare
-the others with `auditd/config.example.toml` (since 1.5.0: `builtin-cred-kube` and `builtin-runtime-socket` know more programs, and the rules for a cluster are new).
+the others with `auditd/config.example.toml` (new in 1.6.0: `builtin-cred-kube` and `builtin-runtime-socket` know more programs, and there are rules for a cluster).
 
-**Rules of your own that name a program** hold for the programs of the host only, since the version that knows containers (section 5). On a host with containers a rule that was made for a
+**Rules of your own that name a program** hold for the programs of the host only, since 1.6.0 (section 5). On a host with containers a rule that was made for a
 program in a container does nothing any more: its events are written again. Add `EVENT.Container.Image` or `EVENT.Container.Namespace`, and `"SYSCALL.AUID" = { is = "unset" }`, and try it with
 `--config-dry-run`. `--explain --rule` (section 5) writes these conditions by itself when the event is one of a container.
 
