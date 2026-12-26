@@ -512,8 +512,8 @@ MITRE ATT&CK matrix [Containers](https://attack.mitre.org/matrices/enterprise/co
 from the container watcher (`auditd-modular-contwatch`, `deploy.sh --containers`). It hears in the kernel what a process cannot avoid (Linux 6.6 with BTF; on an older kernel Tetragon with the
 policies in `containers/tetragon/`), and knows a container by its control group, its namespaces and its root directory, not by a command. *A program of the image* is one whose file lies in a layer of
 the image that the container has not changed. The kernel functions are inferred from the kernel source. The same act of the same program in the same container is told once a day. `Lab tested` below means
-with containers that the test makes itself (`tests/acceptance/container.c`), on Linux 7.0. The same tests on other kernels and with Tetragon ran in an emulated machine only, and so did Docker, runc, crun,
-containerd and the API server of Kubernetes ([what has been tried](container-roadmap.md#what-has-been-tried-and-what-has-not)); a pod of a real kubelet has not been tried yet. Fields: [event-ids.md](event-ids.md#containers-pods-and-their-engines-container-watcher).
+with containers that the test makes itself (`tests/acceptance/container.c`), on Linux 7.0. The same tests on other kernels ran in an emulated machine only. Docker, Podman, containerd, LXC, a k3s of one node and
+Tetragon were tried by hand on a real server ([what has been tried](container-roadmap.md#what-has-been-tried-and-what-has-not)); a cluster of several nodes has not been tried yet. Fields: [event-ids.md](event-ids.md#containers-pods-and-their-engines-container-watcher).
 
 Not covered at all: containers with a kernel of their own (gVisor, Kata Containers): the host's kernel does not see their system calls. A container with no name of an engine, in the
 PID namespace of the host, is not told from a service or a snap with mounts of its own. The rules of the other modules hear a container too, but `EVENT.Container` needs the ID that Laurel reads from the
@@ -594,7 +594,8 @@ with its code. The watcher excludes no login of the cluster itself, because it c
 to many objects, or with many commands or directories, the first ten a day (`Objects` = 11: from here on the others are not told; of sessions the first ten for each command). Of one sort of request 100 are told in ten minutes for each login, and 1000 of all sorts, then the
 first of each other sort (`Burst`). A code of 400 and more is a try, unless `Outcome` stands beside it: the server can have done it all the same ([event-ids.md](event-ids.md#what-was-asked-of-kubernetes)).
 Test 121 writes an audit log made after the documentation and source. The log of a real API server (1.38.0, with our policy) was tried in an emulated machine only: all signs but `audit_log_late`, `snapshot_deleted`
-and `token_review`. A whole cluster, with its controllers and kubelets, has not been tried yet.
+and `token_review`. A k3s of one node, with its controllers and kubelet, was tried by hand on a real server ([which signs it
+showed](container-roadmap.md#what-has-been-tried-and-what-has-not)); a cluster of several nodes has not been tried yet.
 
 Limits for all of them:
 - **Not in this log**: what is asked of a kubelet (port 10250) or of etcd directly. On k3s also what it answers on the same port before its API server is asked: `/v1-k3s/server-bootstrap` gives the keys of the cluster to
