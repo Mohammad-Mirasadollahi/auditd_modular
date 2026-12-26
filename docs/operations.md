@@ -485,7 +485,7 @@ Monitor, GKE in Cloud Audit Logs.
   seconds (nfs-subdir-external-provisioner 4.0, k3s up to 1.27 with several servers: some 100 MB). The API server keeps ten files of 100 MB with our settings: five days of such a cluster.
 - **A namespace that hangs in `Terminating`**, because nobody takes a finalizer away, is emptied again every eight seconds: some 360,000 lines and 430 MB a day, which push everything else out of the ten files. The
   watcher tells what is deleted there only once a day (DET-206, DET-208, DET-212, DET-214, DET-218). Look for such namespaces: `kubectl get namespaces --field-selector status.phase=Terminating`.
-- These numbers are reckoned from the sources of Kubernetes and from sample lines: no cluster was measured. Single lines on a real API server (1.38.0): 1.3 to 1.7 kB for a small workload that is made, 2 kB for a
+- These numbers are reckoned from the sources of Kubernetes and from sample lines. Measured was only a quiet k3s of one node with three pods: some 2 MB a day. Single lines on a real API server (1.38.0): 1.3 to 1.7 kB for a small workload that is made, 2 kB for a
   role or a binding, 1 kB for a session, 0.8 kB for what is read; a patch has a line of 0.6 kB more, written when the request comes in.
 - **Health checks without a login.** Where `--anonymous-auth=false` is set, as on k3s, each of them is a failed login and a line of 0.6 kB. A load balancer that asks every five seconds writes 10 MB a day, and is told
   once a day for each path (`refused`, DET-211). Let it look at the port only (TCP), or ask with a certificate.
