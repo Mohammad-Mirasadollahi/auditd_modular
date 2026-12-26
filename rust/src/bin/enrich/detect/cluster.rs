@@ -167,12 +167,14 @@ mod tests {
         let named = (json!(["cn=ops,ou=it", "system:authenticated"]), json!(["Group:a,User:b", "User:100%25,", "User:%252C"]));
         let of = |groups: &str, subjects: &str| lists(&format!("signs=\"binding_changed\" groups={} subjects={}", groups, subjects));
         let (groups, subjects) = ("cn=ops%2Cou=it,system:authenticated", "Group:a%2CUser:b,User:100%25%2C,User:%252C");
-        assert_eq!(of(&format!("\"{}\"", groups), &format!("\"{}\"", subjects)), named);
+        // in quotes, as Laurel writes the message
+        let quoted = |t: &str| format!("\"{}\"", auditd_modular::laurel_encode(t.as_bytes()));
+        assert_eq!(of(&quoted(groups), &quoted(subjects)), named);
         // the kernel's way of writing a text with odd characters: the same text in hexadecimal digits
         let hex = |t: &str| t.bytes().map(|b| format!("{:02X}", b)).collect::<String>();
         assert_eq!(of(&hex(groups), &hex(subjects)), named);
         // a command is one text, and no list
-        assert_eq!(told("signs=\"exec\" command=\"date +%2C\"").1["Command"], json!("date %2b%252C"));
+        assert_eq!(told("signs=\"exec\" command=\"date %2b%252C\"").1["Command"], json!("date %2b%252C"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! EVENT (EVENT.Container), with the detection and the techniques of each. What Kubernetes tells is in cluster.rs.
 
 use serde_json::{Map, Value};
-use auditd_modular::laurel_encode;
+use auditd_modular::{laurel_decode, laurel_encode};
 use super::Finding;
 
 /// How the records of the container watcher begin
@@ -100,15 +100,16 @@ fn words(m: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// A value as Laurel writes text. The watcher writes it as the kernel does: in quotes, or as hexadecimal digits when it has odd characters.
+/// A value as Laurel writes text. The watcher writes it as the kernel does: in quotes, or as hexadecimal digits when it has odd characters. In quotes Laurel has written "+" and "%"
+/// its own way already.
 fn text(v: &str) -> String {
     if let Some(q) = v.strip_prefix('"') {
-        return laurel_encode(q.trim_end_matches('"').as_bytes());
+        return laurel_encode(&laurel_decode(q.trim_end_matches('"')));
     }
     if v.len() > 1 && v.len() % 2 == 0 && v.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
         return laurel_encode(&(0..v.len()).step_by(2).filter_map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect::<Vec<_>>());
     }
-    laurel_encode(v.as_bytes())
+    laurel_encode(&laurel_decode(v))
 }
 
 /// The object of a record: its words that have a field.
@@ -246,6 +247,8 @@ mod tests {
                                                                 "UserId": 0, "LoginUserId": 1000})));
         assert!(of("ENGINE act=pull engine=\"podman\" event=image:pull pid=42 uid=0 auid=unset").2.get("LoginUserId").is_none());
         assert_eq!(of("ENGINE act=commit container=\"ab\" engine=\"docker\" name=\"web\" image=\"alpine\" target=\"mine:1\" image_id=\"sha256:1\" event=container:commit").2["Target"], "mine:1");
+        // "+" and "%" as Laurel has written them, once and not twice
+        assert_eq!(of("ENGINE act=pull engine=\"docker\" image=\"g%2b%2b:1%25\"").2["Image"], "g%2b%2b:1%25");
         let is = |act: &str, more: &str| { let x = of(&format!("ENGINE act={} engine=\"docker\" {}", act, more)); (x.0, x.1) };
         assert_eq!((is("pull", "image=\"a\"").0, is("build", "").0, is("push", "").1, is("save", "").1, is("delete", "").1), ("DET-196", "DET-197", vec!["T1525"], vec!["T1005"], vec!["T1070"]));
         // what counts is what is asked for, and of what

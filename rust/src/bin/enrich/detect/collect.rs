@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 use super::{record_field, Finding};
-use auditd_modular::laurel_encode;
+use auditd_modular::{laurel_decode, laurel_encode};
 
 pub(crate) const FIRST_ID: i64 = 160;
 pub(crate) const LAST_ID: i64 = 165;
@@ -51,7 +51,7 @@ pub(super) fn collect(m: &str) -> Option<Finding> {
         if let Some(v) = record_field(m, k).filter(|v| !v.is_empty() && v != "unknown") {
             // a path with a space or an odd character is written as hexadecimal; every other one begins with "/" or "@"
             let hex = name == "Object" && v.len() % 2 == 0 && v.bytes().all(|b| b.is_ascii_hexdigit());
-            let raw = if hex { (0..v.len()).step_by(2).filter_map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect() } else { v.into_bytes() };
+            let raw = if hex { (0..v.len()).step_by(2).filter_map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect() } else { laurel_decode(&v) };
             o.insert(name.into(), Value::from(laurel_encode(&raw)));
         }
     }
@@ -83,6 +83,8 @@ mod tests {
         assert_eq!((c("MOUNT_READ kind=removable by=process files=1").det, c("MOUNT_READ kind=network by=process files=100").det), ("DET-145", "DET-144"));
         assert_eq!(c("SERVER_CONNECT what=sound socket=\"/run/user/1/pulse/native\"").techniques, Some(vec!["T1123"]));
         assert_eq!(c("DATABASE_CONNECT kind=postgresql raddr=192.0.2.7 rport=5432").objects[0].1["Port"], json!(5432));
+        // "+" and "%" as Laurel has written them, once and not twice
+        assert_eq!(c("ARCHIVE_WRITTEN format=gzip file=\"/x/a%2bb%25\" on=local").objects[0].1["Object"], "/x/a%2bb%25");
         assert!(collect("auditd-modular-collectwatch INFO stopping").is_none());
     }
 }

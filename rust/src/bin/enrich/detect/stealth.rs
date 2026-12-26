@@ -53,14 +53,15 @@ const SECURITY: &[&str] = &["/usr/sbin/auditd", "/sbin/auditd", "/usr/local/sbin
                             "/opt/splunkforwarder/", "/opt/sentinelone/", "/usr/sbin/suricata", "/usr/bin/suricata", "/usr/sbin/snort", "/opt/zeek/", "/usr/sbin/usbguard-daemon", "/usr/sbin/fapolicyd",
                             "/usr/sbin/aide", "/usr/bin/aide", "/usr/bin/tetragon"];
 
-/// The text of a field as Laurel writes text: a path with a space or an odd character comes as hexadecimal, every other one has quotes.
+/// The text of a field as Laurel writes text: a path with a space or an odd character comes as hexadecimal, every other one has quotes. In those Laurel has written "+" and "%" its
+/// own way already.
 fn plain(m: &str, k: &str) -> Option<String> {
     let v = m.split(' ').find_map(|w| w.strip_prefix(k)?.strip_prefix('='))?;
     let raw = match v.strip_prefix('"') {
-        Some(q) => q.trim_end_matches('"').as_bytes().to_vec(),
+        Some(q) => laurel_decode(q.trim_end_matches('"')),
         None if v.len() > 1 && v.len() % 2 == 0 && !matches!(k, "seen" | "socket" | "ports" | "raddr" | "device" | "how") && v.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) =>
             (0..v.len()).step_by(2).filter_map(|i| u8::from_str_radix(&v[i..i + 2], 16).ok()).collect(),
-        None => v.as_bytes().to_vec(),
+        None => laurel_decode(v),
     };
     (!raw.is_empty()).then(|| laurel_encode(&raw))
 }
@@ -136,6 +137,8 @@ mod tests {
     #[test]
     fn records() {
         let s = |t: &str| stealth(&format!("auditd-modular-stealthwatch {}", t));
+        // "+" and "%" as Laurel has written them, once and not twice
+        assert_eq!(s("KERNEL_HOOK function=\"x\" by=\"thunk%2b0x0/0x60\" module=\"evil\"")[0].objects[0].1["Callback"], "thunk%2b0x0/0x60");
         let f = s("PROGRAM signs=renamed_copy,first_in_path,installed_name,made_decoded kind=file file=2F746D702F612062 original=\"/usr/bin/nc\" maker=\"/usr/bin/base64\" maker_pid=7 program=foreign pid=4 exe=\"/tmp/x\"");
         assert_eq!(f.iter().map(|x| x.det).collect::<Vec<_>>(), ["DET-157", "DET-156", "DET-160"]);
         assert_eq!(f[1].techniques, Some(vec!["T1574.007", "T1036.005"]));
