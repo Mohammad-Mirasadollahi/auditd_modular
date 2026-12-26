@@ -9,6 +9,7 @@
 //! Podman: "libpod", "libpod-payload" https://github.com/containers/podman/blob/main/libpod/container_internal_linux.go (getOCICgroupPath); without
 //! systemd a pod has a group of its own above them, /libpod_parent/ID (libpod/runtime_pod_linux.go);
 //! BuildKit: .../buildkit/ID https://github.com/moby/buildkit/blob/master/executor/oci/spec.go;
+//! Buildah, also in `podman build`: crun-buildah-buildahN.scope, /buildah-buildahN https://github.com/containers/buildah/blob/v1.42.1/run_linux.go (Run());
 //! nerdctl and ctr: nerdctl-ID.scope, /NAMESPACE/ID https://github.com/containerd/nerdctl/blob/main/pkg/cmd/container/run_cgroup_linux.go,
 //! https://github.com/containerd/containerd/blob/main/pkg/oci/spec.go; a kubelet and a runtime that do not agree who makes the groups: SLICE:PREFIX:ID
 //! (inferred from the same getCgroupsPath and https://github.com/opencontainers/cgroups/blob/main/fs2/defaultpath.go);
@@ -58,6 +59,8 @@ const DOCKER: &[&str] = &["/var/lib/docker", "/var/snap/docker/common/var-lib-do
 pub const DOCKER_PID: &[&str] = &["/run/docker.pid", "/var/run/docker.pid", "/run/snap.docker/docker.pid"];
 /// BuildKit's own directory: runc-overlayfs and the like are in it (https://github.com/moby/buildkit/blob/master/executor/runcexecutor/executor.go)
 const BUILDKIT: &str = "/var/lib/buildkit";
+/// Where Buildah makes the directory of each step, buildahN with a config.json (internal/tmpdir/tmpdir.go; TMPDIR can name another place, then the step is an ordinary container)
+const BUILDAH: &str = "/var/tmp";
 /// What they write for a container that runs: https://github.com/lxc/incus/blob/main/internal/server/instance/drivers/driver_lxc.go, and the same of LXD
 const LXC: &[(&str, &str)] = &[("/run/incus", "incus"), ("/var/log/lxd", "lxd"), ("/var/snap/lxd/common/lxd/logs", "lxd")];
 
@@ -81,6 +84,11 @@ fn hex(s: &str) -> bool {
 /// An ID as BuildKit makes them for the steps of a build (identity.NewID(): 25 digits to the base 36)
 fn step(s: &str) -> bool {
     s.len() == 25 && s.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+}
+
+/// The directory of a step of Buildah, from the name of its container: "buildah-buildahN" (define.Package + "-" + filepath.Base(path))
+fn buildah(id: &str) -> Option<&str> {
+    id.strip_prefix("buildah-").filter(|d| d.strip_prefix("buildah").map_or(false, |n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// systemd writes a "-" in a name as "\x2d" (systemd.unit(5), "String escaping for inclusion in unit names")
@@ -163,6 +171,10 @@ fn of_engine(part: &str, before: &str) -> Option<(String, &'static str)> {
         (Some(id), Some(prefix), Some(_)) => (prefix, id, true),
         _ => p.rsplit_once('-').map_or(("", p, scope), |(a, b)| (a, b, scope)),
     };
+    let name = p.strip_prefix("runc-").or_else(|| p.strip_prefix("crun-")).filter(|_| scope);
+    if let Some(n) = name.or(Some(p)).filter(|n| buildah(n).is_some()) {
+        return Some((n.to_string(), "buildah"));
+    }
     let engine = match prefix {
         "docker" => "docker",
         "cri-containerd" => "containerd",
@@ -185,7 +197,7 @@ fn of_engine(part: &str, before: &str) -> Option<(String, &'static str)> {
         return Some((id.to_string(), "buildkit"));
     }
     // started by hand: any name will do
-    p.strip_prefix("runc-").or_else(|| p.strip_prefix("crun-")).filter(|n| scope && !n.is_empty()).map(|n| (n.to_string(), "runc"))
+    name.filter(|n| !n.is_empty()).map(|n| (n.to_string(), "runc"))
 }
 
 /// A container that is known by a name: of LXC, libvirt or systemd-nspawn.
@@ -523,6 +535,11 @@ fn builds(id: &str, docker_roots: &[PathBuf], own: &Path) -> bool {
     docker_roots.iter().map(|r| r.join("buildkit/executor")).chain(own).chain(states("buildkit")).any(|d| d.join(id).join("config.json").exists())
 }
 
+/// Does Buildah run a step with this ID now, for root or for the user whose container it is? Everybody may write to that directory, but nobody in the name of another.
+fn builds_there(id: &str, owner: Option<u32>, tmp: &Path) -> bool {
+    buildah(id).and_then(|d| std::fs::symlink_metadata(tmp.join(d).join("config.json")).ok()).map_or(false, |m| m.is_file() && m.uid() == owner.unwrap_or(0))
+}
+
 /// The directory of a bundle and what its config.json says.
 pub struct Bundle {
     pub dir: PathBuf,
@@ -572,6 +589,9 @@ fn bundle_with(id: &str, maker: Option<i32>, owner: Option<u32>, want: &'static 
 
 /// What the engines of this host know of a container.
 pub fn about(id: &str, maker: Option<i32>, owner: Option<u32>) -> Option<About> {
+    if builds_there(id, owner, Path::new(BUILDAH)) {
+        return Some(About { engine: "buildah", build: true, ..About::default() });
+    }
     if owner.is_some() {
         let b = bundle(id, maker, owner)?;
         return storage(&b).and_then(|d| podman(d, id)).or_else(|| noted(&b));
@@ -633,6 +653,12 @@ mod tests {
         is(&format!("/libpod_parent/{}/libpod-ID/container", "f".repeat(64)), "ID", "podman", &format!("/libpod_parent/{}/libpod-ID", "f".repeat(64)), "");
         is("/docker/buildkit/0123456789abcdefghijklmno", "0123456789abcdefghijklmno", "buildkit", "/docker/buildkit/0123456789abcdefghijklmno", "");
         is("/system.slice/docker-0123456789abcdefghijklmno.scope", "0123456789abcdefghijklmno", "buildkit", "/system.slice/docker-0123456789abcdefghijklmno.scope", "");
+        for s in ["/system.slice/crun-buildah-buildah1256417173.scope/container", "/system.slice/runc-buildah-buildah1256417173.scope", "/buildah-buildah1256417173",
+                  "/user.slice/user-1000.slice/user@1000.service/user.slice/crun-buildah-buildah1256417173.scope"] {
+            is(s, "buildah-buildah1256417173", "buildah", s.trim_end_matches("/container"), "");
+        }
+        is("/system.slice/runc-buildah-buildah.scope", "buildah-buildah", "runc", "/system.slice/runc-buildah-buildah.scope", "");
+        assert_eq!([p("/buildah-buildah1x"), p("/buildah-x1"), p("/system.slice/buildah-1.service")], [None, None, None]);
         // a kubelet with systemd, a runtime without it; a kubelet that has a group above its own
         is(&format!("/system.slice/containerd.service/{}:cri-containerd:ID", &slice[41..]), "ID", "containerd", &format!("/system.slice/containerd.service/{}:cri-containerd:ID", &slice[41..]), uid);
         is(&format!("/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-pod{}.slice/cri-containerd-ID.scope", uid.replace('-', "_")), "ID", "containerd",
@@ -793,6 +819,11 @@ mod tests {
         assert!(builds(at, &[d.join("docker")], &d.join("kit")) && !builds(at, &[d.join("other")], &d.join("kit")));
         put(&format!("kit/runc-overlayfs/executor/{}/config.json", at), "{}");
         assert!(builds(at, &[], &d.join("kit")) && !builds("f123456789abcdefghijklmno", &[], &d.join("kit")));
+        // ... and by that of Buildah, which belongs to him whose container it is
+        put("buildah77/config.json", "{}");
+        let me = std::fs::metadata(&d).unwrap().uid();
+        assert!(builds_there("buildah-buildah77", Some(me), &d) && builds_there("buildah-buildah77", None, &d) == (me == 0) && !builds_there("buildah-buildah77", Some(me + 1), &d));
+        assert!(!builds_there("buildah-buildah78", Some(me), &d) && !builds_there("buildah77", Some(me), &d) && !builds_there("buildah-buildah77/../buildah77", Some(me), &d));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
