@@ -336,6 +336,7 @@ impl Table {
 
     /// Its first program runs. `at`, `clock`: when, as in Container.
     pub(crate) fn begins(&mut self, k: Key, at: u64, clock: i64, pid: i32, spaces: Spaces, bound: u64, root: Id) {
+        self.claims(k, spaces.mnt);
         if let Some(c) = self.containers.get_mut(&k) {
             if c.started.is_none() {
                 self.idle -= 1;
@@ -343,6 +344,19 @@ impl Table {
             (c.started, c.known, c.first, c.spaces, c.bound, c.root, c.waits) = (Some((at, clock)), at, pid, spaces, bound, root, false);
             begins_anew(spaces.mnt);
         }
+    }
+
+    /// The first program of a container has these mounts. The number can still be that of a container before it: the end of a process is noted some time after it, and the next
+    /// namespace has got its number by then. When none of that one's processes is there with these mounts, they are this one's.
+    fn claims(&mut self, k: Key, mnt: u32) {
+        let Some(was) = self.of_space(mnt).filter(|o| *o != k) else { return };
+        let its = |t: &Task| t.of == was && t.mnt == mnt;
+        if self.tasks.iter().any(|(p, t)| its(t) && mnt_of(*p) == mnt) {
+            return;
+        }
+        self.tasks.values_mut().filter(|t| its(t)).for_each(|t| t.mnt = 0);
+        let tasks = self.tasks.values().filter(|t| !t.enters && t.mnt == mnt).count();
+        self.spaces.insert(mnt, Space { of: k, tasks });
     }
 
     /// Something in a container has mounted a file system. Not the runtime, which makes it ready before the first program runs. `dev`: its number, which Tetragon and a kernel
@@ -1479,6 +1493,34 @@ mod tests {
         t.runs(100, k, 72, false);
         t.gone(100);
         assert!(t.spaces.is_empty());
+    }
+
+    /// The end of a process comes later than the start of the next container, which has got the number of its mounts.
+    #[test]
+    fn the_number_of_the_container_before() {
+        let two = |old: i32, mnt| {
+            let mut t = Table::empty(HOST);
+            let mut k = [0; 2];
+            for (i, id) in ["a", "b"].iter().enumerate() {
+                t.group(11 + i as u64, &format!("/docker/{}", id.repeat(64)), true, true, 1);
+                let pid = [old, 200][i];
+                k[i] = t.started(pid, 90, &is(11 + i as u64, mnt)).unwrap().0;
+                begin(&mut t, pid, k[i], mnt);
+            }
+            (t, k)
+        };
+        // nobody is told of the group of a program that somebody starts in the second one
+        let (mut t, [a, b]) = two(NONE, 70);
+        assert_eq!((t.of_space(70), t.started(300, 90, &is(0, 70))), (Some(b), Some((b, Came::Space))));
+        assert_eq!(t.task(NONE).unwrap().of, a);
+        t.gone(NONE);
+        assert_eq!(t.of_space(70), Some(b));
+        t.gone(200);
+        assert!(t.spaces.is_empty());
+        // one that is still there keeps its mounts
+        let me = std::process::id() as i32;
+        let (t, [a, _]) = two(me, mnt_of(me));
+        assert_eq!(t.of_space(mnt_of(me)), Some(a));
     }
 
     #[test]

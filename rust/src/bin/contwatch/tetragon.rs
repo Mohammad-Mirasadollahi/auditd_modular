@@ -666,6 +666,9 @@ struct Groups {
     next: u64,
     /// processes that were put into the group of a container from outside, and their children
     inside: HashMap<i32, u64>,
+    /// those of them that have ended: the line of a short program comes later, and of a group below that of the container (crun makes one) Tetragon does not know whose it is.
+    /// The last ones, and those before
+    left: [HashMap<i32, u64>; 2],
 }
 
 impl Groups {
@@ -714,14 +717,18 @@ impl Groups {
 
     /// Where a process is that started a program: by its /proc/PID/cgroup, or by the id that Tetragon gives. With the group of version 1, which
     /// table.rs has to be told of.
-    fn of(&mut self, cgroup: Option<&[u8]>, docker: &str) -> (u64, Option<String>) {
+    fn of(&mut self, cgroup: Option<&[u8]>, docker: &str, pid: i32) -> (u64, Option<String>) {
         let s = String::from_utf8_lossy(cgroup.unwrap_or(b"")).into_owned();
         let old = s.lines().filter(|l| !l.starts_with("0::")).filter_map(|l| l.splitn(3, ':').nth(2)).find(|p| place(p).is_some());
         let k = match (old, s.lines().find_map(|l| l.strip_prefix("0::"))) {
             (Some(path), _) => self.own(path),
             (None, Some(path)) => Some((self.one(path, 0), String::new())),
             // the process is gone
-            (None, None) => [false, true].iter().find_map(|one| self.known.get(&(*one, docker.to_string())).cloned()),
+            (None, None) => [false, true].iter().find_map(|one| self.known.get(&(*one, docker.to_string())).cloned()).or_else(|| {
+                let id = self.inside.get(&pid).or_else(|| self.left.iter().find_map(|l| l.get(&pid)))?;
+                // of version 1 table.rs has to be told the path, too
+                self.known.values().find(|k| k.0 == *id).cloned().or((id & OWN == 0).then(|| (*id, String::new())))
+            }),
         };
         k.map_or((0, None), |(id, path)| (id, (id & OWN != 0).then_some(path)))
     }
@@ -735,7 +742,19 @@ impl Groups {
         }
     }
 
+    fn ended(&mut self, pid: i32) {
+        let Some(id) = self.inside.remove(&pid) else { return };
+        if self.left[0].len() >= MANY {
+            self.left.swap(0, 1);
+            self.left[0].clear();
+        }
+        self.left[0].insert(pid, id);
+    }
+
     fn born(&mut self, new: i32, maker: i32) -> u64 {
+        for l in &mut self.left {
+            l.remove(&new);
+        }
         let of = self.inside.get(&maker).copied();
         match of.filter(|_| self.inside.len() < MANY) {
             Some(id) => self.inside.insert(new, id),
@@ -803,7 +822,7 @@ fn tracepoint(event: &str, f: &Format, e: &[u8], groups: &mut Groups) -> Option<
         }
         "sched/sched_process_exit" => {
             let tid = n("pid") as i32;
-            groups.inside.remove(&tid);
+            groups.ended(tid);
             What::Gone { tid }
         }
         "sched/sched_process_exec" => What::Untold,
@@ -1065,7 +1084,7 @@ impl Tetragon {
         // a thread of the kernel stays when the program that it started has ended
         let maker = b.then.as_ref().filter(|_| is.spaces.mnt == self.host.mnt).and_then(|t| small(&format!("/proc/{}/stat", t.ppid)));
         is.by_kernel = maker.and_then(|s| stat_field(&s, 9)).map_or(false, |flags| flags & KTHREAD != 0);
-        let (id, path) = self.groups.of(cgroup.as_deref(), text(&p["docker"]));
+        let (id, path) = self.groups.of(cgroup.as_deref(), text(&p["docker"]), b.pid);
         is.group = id;
         let tid = b.pid;
         // table.rs forgets the numbers of others when it looks through the tree. Who made the group is not known here
@@ -2210,18 +2229,34 @@ mod tests {
         let (path, below) = (format!("/docker/{}", ID64), format!("/docker/{}/init.scope", ID64));
         let k = (OWN | 1, path.clone());
         assert_eq!((g.own(&path), g.own(&below), g.own("/user.slice")), (Some(k.clone()), Some(k), None));
-        assert_eq!(g.of(None, docker), (OWN | 1, Some(path.clone())));
-        assert_eq!(g.of(Some(format!("12:pids:{}\n1:name=systemd:/x\n0::/\n", path).as_bytes()), ""), (OWN | 1, Some(path.clone())));
+        assert_eq!(g.of(None, docker, 1), (OWN | 1, Some(path.clone())));
+        assert_eq!(g.of(Some(format!("12:pids:{}\n1:name=systemd:/x\n0::/\n", path).as_bytes()), "", 1), (OWN | 1, Some(path.clone())));
         // version 2 in the same host: another number, and the first one stays
-        assert_eq!((g.one(&path, 77), g.one(&below, 78), g.of(None, docker).0), (77, 78, OWN | 1));
+        assert_eq!((g.one(&path, 77), g.one(&below, 78), g.of(None, docker, 1).0), (77, 78, OWN | 1));
         let mut g = Groups::default();
         g.one(&path, 77);
-        assert_eq!((g.of(None, docker), g.of(None, ""), g.of(Some(b"0::/user.slice\n"), docker)), ((77, None), (0, None), (0, None)));
+        assert_eq!((g.of(None, docker, 1), g.of(None, "", 1), g.of(Some(b"0::/user.slice\n"), docker, 1)), ((77, None), (0, None), (0, None)));
         // the runtime puts a process in, and its children are there as well
         g.moved(5, &path, 77);
         assert_eq!((g.born(6, 5), g.born(7, 6), g.born(8, 1)), (77, 77, 0));
         g.moved(6, "/user.slice", 3);
         assert_eq!((g.born(9, 6), g.born(10, 7)), (0, 77));
+        // crun(1) puts the first process into a group below that of the container. It has ended when its line comes, and Tetragon does not know its container
+        g.moved(20, &below, 78);
+        assert_eq!(g.of(None, "", 20), (78, None));
+        g.ended(20);
+        assert_eq!((g.of(None, "", 20), g.of(None, "", 21).0, g.of(Some(b"0::/user.slice\n"), "", 20).0), ((78, None), 0, 0));
+        // the next one with this number
+        assert_eq!((g.born(20, 1), g.of(None, "", 20).0), (0, 0));
+        let (own, _) = g.own(&path).unwrap();
+        g.moved(20, &path, own);
+        g.ended(20);
+        assert_eq!(g.of(None, "", 20), (own, Some(path.clone())));
+        (30..30 + 3 * MANY as i32).for_each(|i| {
+            g.moved(i, &below, 78);
+            g.ended(i);
+        });
+        assert!(g.left.iter().all(|l| l.len() <= MANY) && g.of(None, "", 29 + 3 * MANY as i32).0 == 78 && g.of(None, "", 30).0 == 0);
         // not without end
         for i in 0..MANY + 10 {
             g.own(&format!("/docker/{:08x}{:056x}", i, 0));
