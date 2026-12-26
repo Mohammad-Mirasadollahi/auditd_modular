@@ -99,6 +99,12 @@ impl Names {
             _ => format!(".../{}/{}/{}", self.up2, self.up, self.name),
         }
     }
+
+    /// What stays the same when the kubelet writes the files of a volume anew, each token of a pod some 48 minutes after the last one: always into a new directory that is called
+    /// by the time (pkg/volume/util/atomic_writer.go, newTimestampDir()).
+    pub(crate) fn steady(&self) -> [&str; 3] {
+        [&self.name, &self.up, &self.up2].map(|n| if fits("..2*", n) { ".." } else { n })
+    }
 }
 
 /// The name, the directory that it lies in ("": any; "a/b": the directory b in a), and what it is
@@ -351,6 +357,8 @@ mod tests {
         assert_eq!((k(Did::Write, "kubernetes/manifests/x.yaml", 0), k(Did::Write, "app/manifests/x.yaml", 0), k(Did::Write, "containers/systemd/x.container", 0)), (Some("manifest"), None, Some("unit")));
         assert_eq!((k(Did::Write, "sys/kernel/core_pattern", PROC), k(Did::Write, "a/src/core_pattern", 0), k(Did::Write, "sys/kernel/modprobe", SYSFS)), (Some("kernel"), None, None));
         assert_eq!((k(Did::Delete, "var/log/nginx.1", 0), k(Did::Delete, "root/.bash_history", 0), k(Did::Cut, "a/tmp/x", 0)), (Some("log"), Some("history"), None));
+        let named = |up: &str| Names { name: "token".into(), up: up.into(), up2: "/".into() };
+        assert_eq!((named("..2026_01_31_10_11").steady(), named("..2026_01_31_10_59").steady() == named("a").steady(), named("a").steady()), (["token", "..", "/"], false, ["token", "a", "/"]));
         assert!(fits("*.service", "a.service") && !fits("*.service", ".servic") && fits("..2*", "..2026") && fits("*", ""));
         assert_eq!((names("etc/shadow").path(), names("x").path(), names("root/.ssh/id_rsa").path(), Names { name: "/a/b".into(), ..Names::default() }.path()),
                    ("/etc/shadow".into(), "/x".into(), ".../root/.ssh/id_rsa".into(), "/a/b".into()));

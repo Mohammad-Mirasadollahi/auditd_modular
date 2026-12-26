@@ -1033,7 +1033,7 @@ impl Watch {
                 let joined = task.joined || task.enters;
                 let same = if joined { number((&who.id, p.same())) } else { number((who.work(), &p.exe)) };
                 let table = &self.table;
-                self.told.once((what, same, &file, &to), || {
+                self.told.once((what, same, file.steady(), to.steady()), || {
                     let to = if to.name.is_empty() { String::new() } else { format!(" to={}", text(to.path().as_bytes())) };
                     by(what, &who, &format!("kind={} file={}{} joined={} program={}", kind.name(), text(path.as_bytes()), to, if joined { "yes" } else { "no" }, origin_in(table, k, &p).name()), &p)
                 });
