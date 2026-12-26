@@ -84,7 +84,7 @@
     },
     {
      "name": "DET-200",
-     "value": "Files taken out of a container or engine (Sources verified)"
+     "value": "Files taken out of a container or engine (Lab tested (#121; by hand: Docker 29.1.3 without `checkpoint`, Podman 5.7.0))"
     }
    ],
    "links": [
@@ -978,7 +978,7 @@
    "metadata": [
     {
      "name": "DET-205",
-     "value": "Workload that runs by itself (Sources verified)"
+     "value": "Workload that runs by itself (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -1285,19 +1285,19 @@
     },
     {
      "name": "DET-196",
-     "value": "Image fetched or loaded (Sources verified)"
+     "value": "Image fetched or loaded (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-197",
-     "value": "Image made on this host (Sources verified)"
+     "value": "Image made on this host (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-199",
-     "value": "Command or terminal in a container asked for (Sources verified)"
+     "value": "Command or terminal in a container asked for (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-203",
-     "value": "Command or connection into a pod (Sources verified)"
+     "value": "Command or connection into a pod (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -1363,7 +1363,7 @@
     },
     {
      "name": "DET-210",
-     "value": "Cluster looked over (Sources verified)"
+     "value": "Cluster looked over (Lab tested (by hand: k3s 1.37.4: `access_review`, `proxy`))"
     }
    ],
    "links": [
@@ -1451,7 +1451,7 @@
     },
     {
      "name": "DET-202",
-     "value": "Images, stopped containers or volumes deleted (Sources verified)"
+     "value": "Images, stopped containers or volumes deleted (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-214",
@@ -1724,7 +1724,7 @@
     },
     {
      "name": "DET-209",
-     "value": "In the name of another, or without a login (Sources verified)"
+     "value": "In the name of another, or without a login (Lab tested (by hand: k3s 1.37.4: `impersonation`))"
     }
    ],
    "links": [
@@ -1751,11 +1751,11 @@
     },
     {
      "name": "DET-208",
-     "value": "Rights in the cluster changed (Sources verified)"
+     "value": "Rights in the cluster changed (Lab tested (by hand: k3s 1.37.4: `role_changed`, `binding_changed`))"
     },
     {
      "name": "DET-209",
-     "value": "In the name of another, or without a login (Sources verified)"
+     "value": "In the name of another, or without a login (Lab tested (by hand: k3s 1.37.4: `impersonation`))"
     }
    ],
    "links": [
@@ -1959,7 +1959,7 @@
     },
     {
      "name": "DET-207",
-     "value": "Token of a service account asked for, or kept in a secret (Sources verified)"
+     "value": "Token of a service account asked for, or kept in a secret (Lab tested (by hand: k3s 1.37.4; not `token_stored`))"
     },
     {
      "name": "DET-213",
@@ -2009,7 +2009,7 @@
    "metadata": [
     {
      "name": "DET-208",
-     "value": "Rights in the cluster changed (Sources verified)"
+     "value": "Rights in the cluster changed (Lab tested (by hand: k3s 1.37.4: `role_changed`, `binding_changed`))"
     }
    ],
    "links": [
@@ -2318,7 +2318,7 @@
    "metadata": [
     {
      "name": "DET-209",
-     "value": "In the name of another, or without a login (Sources verified)"
+     "value": "In the name of another, or without a login (Lab tested (by hand: k3s 1.37.4: `impersonation`))"
     }
    ],
    "links": [
@@ -2373,7 +2373,7 @@
     },
     {
      "name": "DET-217",
-     "value": "Service account made (Sources verified)"
+     "value": "Service account made (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -2458,7 +2458,7 @@
    "metadata": [
     {
      "name": "DET-196",
-     "value": "Image fetched or loaded (Sources verified)"
+     "value": "Image fetched or loaded (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     }
    ],
    "links": [
@@ -2714,11 +2714,11 @@
     },
     {
      "name": "DET-202",
-     "value": "Images, stopped containers or volumes deleted (Sources verified)"
+     "value": "Images, stopped containers or volumes deleted (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-218",
-     "value": "Data of a cluster deleted (Sources verified)"
+     "value": "Data of a cluster deleted (Lab tested (by hand: k3s 1.37.4; not a snapshot))"
     }
    ],
    "links": [
@@ -2760,7 +2760,7 @@
     },
     {
      "name": "DET-218",
-     "value": "Data of a cluster deleted (Sources verified)"
+     "value": "Data of a cluster deleted (Lab tested (by hand: k3s 1.37.4; not a snapshot))"
     }
    ],
    "links": [
@@ -2984,7 +2984,7 @@
    "metadata": [
     {
      "name": "DET-198",
-     "value": "Image sent to a registry (Sources verified)"
+     "value": "Image sent to a registry (Lab tested (#121; by hand: Docker 29.1.3))"
     }
    ],
    "links": [
@@ -3026,7 +3026,7 @@
     },
     {
      "name": "DET-207",
-     "value": "Token of a service account asked for, or kept in a secret (Sources verified)"
+     "value": "Token of a service account asked for, or kept in a secret (Lab tested (by hand: k3s 1.37.4; not `token_stored`))"
     },
     {
      "name": "DET-215",
@@ -3049,7 +3049,7 @@
    "metadata": [
     {
      "name": "DET-208",
-     "value": "Rights in the cluster changed (Sources verified)"
+     "value": "Rights in the cluster changed (Lab tested (by hand: k3s 1.37.4: `role_changed`, `binding_changed`))"
     }
    ],
    "links": [
@@ -3181,11 +3181,11 @@
     },
     {
      "name": "DET-201",
-     "value": "Something starts by itself from now on (Sources verified)"
+     "value": "Something starts by itself from now on (Lab tested (#121; by hand: `update` and `reload` of Docker 29.1.3; not `plugin` and `service`))"
     },
     {
      "name": "DET-205",
-     "value": "Workload that runs by itself (Sources verified)"
+     "value": "Workload that runs by itself (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -3585,7 +3585,7 @@
     },
     {
      "name": "DET-206",
-     "value": "Secrets of the cluster read (Sources verified)"
+     "value": "Secrets of the cluster read (Lab tested (by hand: k3s 1.37.4))"
     },
     {
      "name": "DET-216",
@@ -4092,7 +4092,7 @@
    "metadata": [
     {
      "name": "DET-203",
-     "value": "Command or connection into a pod (Sources verified)"
+     "value": "Command or connection into a pod (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -4193,11 +4193,11 @@
     },
     {
      "name": "DET-199",
-     "value": "Command or terminal in a container asked for (Sources verified)"
+     "value": "Command or terminal in a container asked for (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     },
     {
      "name": "DET-203",
-     "value": "Command or connection into a pod (Sources verified)"
+     "value": "Command or connection into a pod (Lab tested (by hand: k3s 1.37.4))"
     },
     {
      "name": "DET-216",
@@ -4236,19 +4236,19 @@
     },
     {
      "name": "DET-201",
-     "value": "Something starts by itself from now on (Sources verified)"
+     "value": "Something starts by itself from now on (Lab tested (#121; by hand: `update` and `reload` of Docker 29.1.3; not `plugin` and `service`))"
     },
     {
      "name": "DET-203",
-     "value": "Command or connection into a pod (Sources verified)"
+     "value": "Command or connection into a pod (Lab tested (by hand: k3s 1.37.4))"
     },
     {
      "name": "DET-204",
-     "value": "Workload with power over its host asked for (Sources verified)"
+     "value": "Workload with power over its host asked for (Lab tested (by hand: k3s 1.37.4))"
     },
     {
      "name": "DET-205",
-     "value": "Workload that runs by itself (Sources verified)"
+     "value": "Workload that runs by itself (Lab tested (by hand: k3s 1.37.4))"
     },
     {
      "name": "DET-216",
@@ -4311,7 +4311,7 @@
     },
     {
      "name": "DET-204",
-     "value": "Workload with power over its host asked for (Sources verified)"
+     "value": "Workload with power over its host asked for (Lab tested (by hand: k3s 1.37.4))"
     }
    ],
    "links": [
@@ -4330,11 +4330,11 @@
    "metadata": [
     {
      "name": "DET-192",
-     "value": "Image built on this host (Sources verified)"
+     "value": "Image built on this host (Lab tested (by hand: Docker 29.1.3 with BuildKit, Podman 5.7.0, buildah 1.42.1))"
     },
     {
      "name": "DET-197",
-     "value": "Image made on this host (Sources verified)"
+     "value": "Image made on this host (Lab tested (#121; by hand: Docker 29.1.3, Podman 5.7.0))"
     }
    ],
    "links": [
@@ -4357,7 +4357,7 @@
     },
     {
      "name": "DET-210",
-     "value": "Cluster looked over (Sources verified)"
+     "value": "Cluster looked over (Lab tested (by hand: k3s 1.37.4: `access_review`, `proxy`))"
     },
     {
      "name": "DET-216",
@@ -4634,7 +4634,7 @@
     },
     {
      "name": "DET-212",
-     "value": "What checks new workloads was changed (Sources verified)"
+     "value": "What checks new workloads was changed (Lab tested (by hand: k3s 1.37.4: the policies of the network))"
     }
    ],
    "links": [
@@ -4715,7 +4715,7 @@
     },
     {
      "name": "DET-212",
-     "value": "What checks new workloads was changed (Sources verified)"
+     "value": "What checks new workloads was changed (Lab tested (by hand: k3s 1.37.4: the policies of the network))"
     }
    ],
    "links": [

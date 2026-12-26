@@ -111,7 +111,10 @@ the end. After changing a file in the unpacked directory use `scripts/deploy.sh`
   `auditctl --signal TERM`, then `systemctl start auditd`. Where SELinux is enforcing, Laurel needs its policy from `contrib/selinux` of
   [its sources](https://github.com/threathunters-io/laurel/blob/v0.8.2/INSTALL.md), which is not in the bundle.
 - When a package of the target is **newer** than the bundle's, apt refuses: make the bundle again on an up-to-date machine.
-- Tried so far: the scripts with made-up packages and archives, no installation on a second server.
+- On a server without auditd before, `deploy.sh` says `Job for auditd-modular-enrich.service failed`: there is no log of Laurel yet. The enricher is started again and again, and runs from the
+  `systemctl restart auditd` on that is left to do by hand.
+- Tried so far: a new Ubuntu 26.04 with 122 packages and no network interface, in an emulated machine: `--packages --all --containers` as a dry run (nothing was changed), with `--apply`, and a second time. Laurel and all
+  services ran, the integrity check was right, and no event was lost. Not tried: the package source for dnf (RHEL and relatives) on such a system, and `--tetragon`.
 
 ## 3. Test
 `tests/acceptance/run.sh` runs non-destructive tests (invalid arguments, dot-files that consumers ignore, the

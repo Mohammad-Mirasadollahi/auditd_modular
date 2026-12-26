@@ -183,8 +183,22 @@ The published escapes differ in the error they use. What they do in the end does
 
 ## What has been tried, and what has not
 Tried on the main server (Linux 7.0) with containers that the test makes itself, without an engine (`tests/acceptance/container.c`, tests 116 to 120): what the watcher hears in the kernel, each act with a program
-written for it. Of engines and clusters only the way into the log was tried there (test 121): a program of the test answers on a socket as Docker's daemon does, an entry of the journal looks like one of Podman,
+written for it. Of engines and clusters test 121 tries the way into the log: a program of the test answers on a socket as Docker's daemon does, an entry of the journal looks like one of Podman,
 and an audit log is written, all after the documentation and the source of Docker, Podman and Kubernetes. "Lab tested" means this server and nothing else.
+
+**Real engines and a cluster on the same server** (Linux 7.0, Ubuntu 26.04, beside all the other modules), used by hand, with images from the registries. No event of the audit system was lost, and no container was told that
+was none:
+
+| What | What was done with it | What was told |
+| :--- | :--- | :--- |
+| Docker 29.1.3 as Ubuntu installs it, with containerd 2.2.2, runc 1.4.0 and BuildKit | containers open to the host in each way, sessions, programs brought in, files, builds, images fetched, stored, sent and deleted; Docker and the watcher started anew | all of it, each act with name and image. Not tried: `plugin`, `service`, `checkpoint` |
+| Podman 5.7.0 with crun 1.21 and runc, buildah 1.42.1, for root and for an ordinary user | containers, pods, `play kube`, sessions, builds, health checks, images, `checkpoint` and `restore` with runc and criu 4.2 | all of it (what criu makes again as `kind=restored`) but `podman cp`, for which Podman has no event. Two faults, put right: a `pull` was told at every `podman run`, and the steps of a build were told as ordinary containers |
+| `ctr` and nerdctl 2.4.5 with containerd, LXC 6.0.6, systemd-nspawn 259 | containers, sessions, ends | all of it. nerdctl leaves only the digest of the image where the watcher reads it: `Image` is that. LXC for root gives its containers strong capabilities, so each start has `signs` |
+| k3s 1.37.4, one node, with `--kube-audit` as documented | deployments, jobs, a DaemonSet, a static pod, secrets, accounts, roles and bindings, tokens, `kubectl exec`, `attach`, `cp`, `port-forward`, `debug`, `--as`, `auth can-i`, network policies, volumes, a namespace deleted; k3s and the watcher started anew | each container with its pod and namespace; the signs of DET-203 to DET-210, DET-212, DET-217 and DET-218 that belong to these acts. `kubectl logs` has none, by design. Two faults, put right: `HostPaths` left out `/proc` of the node when a pod has `hostPID`, and a token that the kubelet had renewed was told as a new file |
+| Tetragon v1.8.0 as the sensor, on this kernel (which does not need it), with the cluster, Docker and Podman above | deployments, `kubectl exec`, containers and sessions of some milliseconds, builds, `checkpoint` and `restore`, for about an hour; the tests of the containers | what the kernel's own probes tell, but the [known limits](detection-registry.md#containers-and-kubernetes-det-183-on). Three faults, put right: a container of crun that ended at once was not told; a session of some milliseconds was told for the container before, which had had the same number of its mounts; and what criu starts to restore a container was told as starts of a privileged one, and the restored one as privileged too. Tetragon had 320 MB of memory |
+
+What the cluster itself does is told too, once a day: the tokens of its controllers (32 in the first hour), the kubelet and the control plane that watch secrets, and on k3s the helper pod that makes a local volume in a directory of
+the node. A quiet k3s of one node with three pods wrote 15 kB of audit log in nine minutes, some 2 MB a day; a start of k3s writes 150 kB.
 
 The rest ran in an emulated machine (QEMU without the help of the processor, some thirty times slower than the host), which had the kernel of a distribution and nothing else but the watcher and what was tried.
 
@@ -212,16 +226,13 @@ event), its `/var/tmp` lies in memory, it has no SCSI device, and ext4 is no par
 the kernel's module for FUSE.) What the first runs with Tetragon showed besides, a program below another root directory and a file of a container that the host runs by its descriptor, was a fault of the watcher
 and is put right. On Alpine's 6.6 a script that leaves a directory in its place was told as `unknown` in one of two runs, and not as `changed`: the watcher looked just when neither was there. So "Lab tested" means Linux 7.0 only.
 
-Left to try on a host with room for it:
-- Docker and containerd as a distribution installs them, with images from a registry; Podman, CRI-O, nerdctl, LXC and systemd-nspawn at all (DET-183 to DET-202). What the kernel tells is `Lab tested` with the containers
-  of the test (DET-183 to DET-191, DET-193, DET-216), and so are the rules made for the host's files (DET-194, DET-195);
-- pods of a real kubelet and their names, k3s, RKE2, kubeadm, k0s and MicroK8s, and `--kube-audit` on their servers;
-- the audit log of a whole cluster: volume, what its own components do all day, what has to be left out by default (DET-203 to DET-218);
-- a container that criu restores, and NVIDIA's own hook;
-- Tetragon on a real host, with many containers and for days, and beside the other modules; RHEL 9 (Linux 5.14), and any machine with ARM processors;
-- the installation without a connection from a package made on another machine.
+Left to try:
+- CRI-O, a rootless Docker, a swarm and plugins of Docker, and NVIDIA's own hook;
+- RKE2, kubeadm, k0s and MicroK8s, a cluster of several nodes, and the volume of the audit log of a large one;
+- the signs of DET-211, DET-213, DET-214 and DET-215 on a whole cluster, and those of the others that the table above does not name;
+- Tetragon with many containers and for days, and on a real host whose kernel needs it; RHEL 9 (Linux 5.14), and any machine with ARM processors.
 
-Until then the rows of builds, engines and the cluster (DET-192, DET-196 to DET-215, DET-217, DET-218) say "Sources verified" in the registry and not "Lab tested": an emulated machine is not the lab.
+Until then DET-211 and DET-213 to DET-215 say "Sources verified" in the registry and not "Lab tested": an emulated machine is not the lab.
 
 ## Sources
 - MITRE ATT&CK v20.1, matrix [Containers](https://attack.mitre.org/matrices/enterprise/containers/), and the detection strategies named in the [registry](detection-registry.md#containers-and-kubernetes-det-183-on)

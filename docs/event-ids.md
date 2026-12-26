@@ -1101,7 +1101,7 @@ auditd-modular-contwatch ENGINE act=pull engine="podman" image="docker.io/librar
 
 | `act` | DET | What was asked for |
 | :--- | :--- | :--- |
-| `pull`, `load` | DET-196 | an image was fetched from a registry, or read from a file |
+| `pull`, `load` | DET-196 | an image was fetched from a registry, or read from a file. Podman says so at every `podman run`: the same image is told once a day for each user, and again after it was deleted |
 | `build`, `commit`, `import` | DET-197 | an image was made on this host: from a build, from a container (`target` is its name), from an archive |
 | `push` | DET-198 | an image was sent to a registry |
 | `exec`, `attach` | DET-199 | a command (`cmd`) was started in a running container, or somebody holds its input and output. The same command in the same container is told once a day |

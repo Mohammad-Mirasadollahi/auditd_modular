@@ -88,7 +88,7 @@ Built in 1.5.0 ([detection-registry.md](detection-registry.md), "Correlated even
 
 ## To do
 
-Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)), stealth ([stealth-roadmap.md](stealth-roadmap.md)), containers and Kubernetes ([container-roadmap.md](container-roadmap.md); to try with Podman, CRI-O and a whole cluster, and on a real host). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
+Built after its own plan: collection ([collection-roadmap.md](collection-roadmap.md)), stealth ([stealth-roadmap.md](stealth-roadmap.md)), containers and Kubernetes ([container-roadmap.md](container-roadmap.md); tried with Docker, Podman and k3s on a real host; to try with CRI-O and other clusters). Planned: exfiltration, open and stealthy, phases 2 to 5 (phase 1 is built; [exfiltration-roadmap.md](exfiltration-roadmap.md)). Left to test on a suitable host: DET-102 with a real Docker or containerd, DET-100
 with real servers, DET-108 and DET-169 against a kernel rootkit, DET-171 with KVM, DET-172 on a host with EFI.
 
 The limits that remain are written down where they apply: `SO_ATTACH_BPF` through `socketcall`
