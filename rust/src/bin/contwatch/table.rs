@@ -780,14 +780,14 @@ impl Table {
     /// it has still the root directory of the host, or of the service that the engine is; or one of these programs has made it. The first program of the container can have that
     /// root directory too (`podman run --rootfs /`), but its maker is outside. (0, 0): it was gone before anybody could look, and nobody knows where its maker was. Then it says
     /// nothing that it came by the group alone: crun(1) can make the first process directly in the group (CLONE_INTO_CGROUP, clone(2)) and in the mounts of the host, and that
-    /// is not told.
+    /// is not told. `early`: that its maker has run no program yet is told by itself.
     pub(crate) fn hooked(&self, pid: i32, came: Came, is: &Is) -> bool {
         let runs = || match is.root.1 {
             0 => came != Came::Group,
             _ if is.maker_mnt != 0 && is.maker_mnt != is.spaces.mnt => false,
             _ => is.root == self.root || self.sides.values().any(|s| s.1 == is.root),
         };
-        self.hooks.contains(&pid) || !is.init && came != Came::Space && runs()
+        self.hooks.contains(&pid) || is.early && is.root.1 == 0 || !is.init && came != Came::Space && runs()
     }
 
     /// Is this the root directory of a container that is still being made? Then who has it helps to make that one, whatever namespaces they have of their own: the older hook of NVIDIA's
@@ -1886,6 +1886,9 @@ mod tests {
         // made inside, by somebody who is not known, and outside: the first program of a container that has the root directory of the host
         assert_eq!((by(t.root, 70), by(t.root, 0), by(t.root, 1)), ([true, true, true, false], [true, true, true, false], [false; 4]));
         assert_eq!((by((0, 0), 1), by((50, 1), 70)), ([true, true, false, false], [false; 4]));
+        // criu(8) starts tar(1) from the first process of the container, which has run no program: of one that is gone only this is known
+        let early = |root| t.hooked(100, Came::Group, &Is { root, early: true, ..is(11, 70) });
+        assert_eq!((early((0, 0)), early((50, 1))), (true, false));
     }
 
     /// A container that no engine named is known by its mounts, also when somebody from the group of another one comes in; and one that has the root directory of the host

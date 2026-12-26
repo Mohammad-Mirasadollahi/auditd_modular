@@ -568,14 +568,17 @@ fn told(at: u64, exec: &Value) -> (Began, Is) {
     let dir = Some(text(&p["cwd"])).filter(|d| d.starts_with('/')).unwrap_or("").as_bytes().to_vec();
     let then = Then { ppid, uid: num(&p["uid"]) as u32, auid, ses: u32::MAX, comm: name.iter().take(15).copied().collect(), file: (0, 0), root: (0, 0), cwd: (0, 0), from: 0, args, cut, name, dir };
     let bound = permitted(p);
-    let init = p["in_init_tree"] == true && num(&p["ns"]["pid"]["inum"]) != num(&parent["ns"]["pid"]["inum"]);
+    // Of the maker the line has the namespaces of its last program. One that belongs to the first process of a PID namespace, and was still in that of the host then, is this first
+    // process, and has run no program in there: criu(8) makes a container like that, and starts tar(1) from it for each tmpfs. So this one is not the first
+    let early = parent["in_init_tree"] == true && parent["ns"]["pid"]["is_host"] == true && num(&parent["pid"]) != num(&p["pid"]);
+    let init = !early && p["in_init_tree"] == true && num(&p["ns"]["pid"]["inum"]) != num(&parent["ns"]["pid"]["inum"]);
     // whether a filter is there is not told: a container that has not all rights has one, unless somebody took it away
     let seccomp = if bound & 1 << 21 != 0 { 0 } else { 2 };
     let unlinked = unlinked(p).is_some();
     // started by its descriptor and without a name: a file that was only in memory, or, seldom, one that was deleted before
     let (magic, upper, changed) = if unlinked && by_descriptor(text(&p["binary"])) { (TMPFS, false, i64::MAX) } else { (OVERLAY, true, 0) };
     let called = if path.starts_with(UNKNOWN.as_bytes()) { Default::default() } else { words(&path) };
-    let is = Is { spaces: spaces(p), users: (p["ns"]["user"]["is_host"] != true) as u32, bound, seccomp, init, magic, upper, changed, maker_mnt: spaces(parent).mnt, by_kernel: num(&parent["pid"]) == KTHREADD, called, unlinked, ..Is::default() };
+    let is = Is { spaces: spaces(p), users: (p["ns"]["user"]["is_host"] != true) as u32, bound, seccomp, init, early, magic, upper, changed, maker_mnt: spaces(parent).mnt, by_kernel: num(&parent["pid"]) == KTHREADD, called, unlinked, ..Is::default() };
     (Began { at, pid, path, then: Some(then) }, is)
 }
 
@@ -1736,6 +1739,15 @@ mod tests {
         assert_eq!((&t.args[..], &t.comm[..], t.cut, t.file, &t.dir[..]), (&b"/usr/bin/whoami\0--version\0a b\0\0"[..], &b"whoami"[..], false, (0, 0), &b"/"[..]));
         assert_eq!(is, Is { group: 0, called: words(b"/usr/bin/whoami"), spaces: Spaces { mnt: 4026532500, pid: 4026532503, net: 4026532505, ipc: 4026532502, uts: 4026532501, cgroup: 4026532504 }, users: 0, bound: 1 | 1 << 1 | 1 << 21, seccomp: 0, terminal: false,
                             init: true, magic: OVERLAY, upper: true, changed: 0, root: (0, 0), maker_mnt: 0, by_kernel: false, ..Is::default() });
+        // by the first process of a container, as criu(8) has made it; by one of a container in a container; by an engine
+        let by = |of: &str| {
+            let mut e: Value = serde_json::from_str(EXEC).unwrap();
+            e["process_exec"]["parent"] = serde_json::from_str(of).unwrap();
+            let is = told(1, &e["process_exec"]).1;
+            (is.early, is.init)
+        };
+        assert_eq!((by(r#"{"pid":7,"in_init_tree":true,"ns":{"pid":{"inum":4026531836,"is_host":true}}}"#), by(r#"{"pid":7,"in_init_tree":true,"ns":{"pid":{"inum":4026532999}}}"#),
+                    by(r#"{"pid":7,"in_init_tree":false,"ns":{"pid":{"inum":4026531836,"is_host":true}}}"#)), ((true, false), (false, true), (false, true)));
         // started by the same process
         let same = events(&[&EXEC.replace("43872", "4194305")]).0;
         assert!(matches!(&same[0].1, What::Ran(b) if b.0.then.as_ref().unwrap().ppid == 0));

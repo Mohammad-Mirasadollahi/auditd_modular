@@ -189,6 +189,8 @@ pub(crate) struct Is {
     pub(crate) root: Id,
     /// the mount namespace of the process that made it; 0: not known
     pub(crate) maker_mnt: u32,
+    /// made by the first process of a PID namespace before that one has run any program. Only Tetragon's side has it, for a process that is gone
+    pub(crate) early: bool,
     /// the kernel itself started it
     pub(crate) by_kernel: bool,
     /// the number of the thread that started it. When it was not the first one of its process it has that one's number from now on, and nothing tells its
@@ -591,7 +593,7 @@ fn is(m: &[u64]) -> Is {
     Is { group: n(0), spaces: Spaces::of(|i| n(i + 1)), users: n(7) as u32, bound: n(8), seccomp: n(9) as u32, terminal: n(10) != 0, init: n(11) & INIT != 0, magic: n(12), upper: n(12) == OVERLAY && n(13) != 0, known: true,
          // the highest bit of the nanoseconds is a mark of the kernel's own (I_CTIME_QUERIED, include/linux/fs.h, since 6.13)
          changed: (n(14) as i64).saturating_mul(1_000_000_000).saturating_add(if n(14) == 0 { 0 } else { n(15) as i64 & 0x7fff_ffff }), root: (n(16) as u32, n(17)), maker_mnt: n(18) as u32, by_kernel: n(19) & KTHREAD != 0, was: n(20) as i32,
-         own: if n(12) == OVERLAY && n(13) != 0 { n(21) } else { 0 }, called: std::array::from_fn(|i| n(22 + i)), unlinked: false, mount: 0 }
+         own: if n(12) == OVERLAY && n(13) != 0 { n(21) } else { 0 }, called: std::array::from_fn(|i| n(22 + i)), unlinked: false, mount: 0, early: false }
 }
 
 /// What the start of a program tells of its process besides. `own`: the size of struct inode, behind which overlayfs has the file of the layer that is written to

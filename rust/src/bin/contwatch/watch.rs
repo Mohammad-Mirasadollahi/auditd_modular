@@ -116,6 +116,8 @@ pub(crate) struct Watch {
 const FEW: usize = 20;
 /// So long the first program is waited for in one of them in which nothing but something like the runtime was seen
 const WAITS: Duration = Duration::from_secs(60);
+/// So long after it was found by what it does one that is being restored gets its rights
+const SETTLES: Duration = Duration::from_secs(1);
 
 /// What overlayfs does with the file in its layer, in the course of an act on the overlay itself, comes directly after that; so do two steps of one mount
 const INNER: u64 = 1_000_000_000;
@@ -515,7 +517,11 @@ impl Watch {
     pub(crate) fn resumed(&mut self) {
         let (at, clock) = (starts::now(), nanos(now_s()));
         let restored = self.table.resumed(at, clock);
+        let before = self.found.len();
         self.runs_already(&restored, at, clock, "restored");
+        // these have been there for longer than that already
+        let settled = Instant::now().checked_sub(SETTLES);
+        self.found.iter_mut().skip(before).for_each(|f| f.4 = settled.unwrap_or(f.4));
         if self.found.is_empty() || self.told_at.map_or(false, |t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
@@ -524,9 +530,20 @@ impl Watch {
         few.into_iter().for_each(|f| self.found(f, at));
     }
 
-    fn found(&mut self, (k, pid, is, why, since): Found, at: u64) {
+    fn found(&mut self, (k, pid, mut is, why, since): Found, at: u64) {
         // it has ended by now
-        let Some(c) = self.table.containers.get(&k).filter(|c| c.started.is_some()) else { return };
+        let Some(c) = self.table.containers.get_mut(&k).filter(|c| c.started.is_some()) else { return };
+        // criu(8) puts the filter back and takes the rights away as the last thing (restore_seccomp(), restore_creds(),
+        // https://github.com/checkpoint-restore/criu/blob/v4.1/criu/pie/restorer.c). Until then every container looks like one that may do everything: so of such a one it is read again
+        if why == "restored" && self.all != 0 && is.bound & self.all == self.all {
+            if since.elapsed() < SETTLES {
+                return self.found.push_back((k, pid, is, why, since));
+            }
+            if mnt_of(pid) == is.spaces.mnt {
+                is = is_now(pid, c.root);
+                c.bound = is.bound;
+            }
+        }
         // Its first program is still to come, it seems, and that is told then. When none comes, it was none that waits: after chroot(2) one looks the same.
         if c.waits && since.elapsed() < WAITS {
             return self.found.push_back((k, pid, is, why, since));
@@ -537,7 +554,7 @@ impl Watch {
         self.begun(k, &is, given.as_deref().unwrap_or_default(), Some(why), &p);
     }
 
-    /// One that was restored is told before what it does.
+    /// One that was restored is told before what it does; one that may do everything as soon as it is sure.
     fn restored(&mut self, found: Option<(Key, i32)>, at: u64, clock: i64) {
         self.runs_already(found.as_slice(), at, clock, "restored");
         if self.found.back().is_some_and(|f| found.is_some_and(|x| x.0 == f.0)) {
@@ -1908,10 +1925,24 @@ mod tests {
         };
         let to_host = || What::Spaces { from: Box::new(is(11, there).spaces), to: Box::new(HOST), root: (1, 2) };
         let start = |l: &[String]| l.first().is_some_and(|l| l.starts_with("START kind=restored "));
+        // criu may not have taken the rights away yet: these are read again, and it is told then
+        let settled = |t: &mut Try| {
+            t.w.resumed();
+            assert_eq!((t.told(), t.w.found.len()), (none(), 1));
+            t.w.found[0].4 = Instant::now().checked_sub(SETTLES).unwrap();
+            t.w.found[0].2.bound = u64::MAX;
+            t.w.table.containers.values_mut().for_each(|c| c.bound = u64::MAX);
+            t.w.told_at = None;
+            t.w.resumed();
+            let l = t.told();
+            assert!(l.len() == 1 && start(&l) && t.w.found.is_empty(), "{:?}", l);
+            assert!(t.w.table.containers.values().all(|c| c.bound == bits(first, "CapBnd:")));
+        };
         for by in [first, second] {
             let mut t = made();
             let l = t.does(by, to_host());
-            assert!(l.len() == 2 && start(&l) && l[1].starts_with("ESCAPE sign=host_namespace "), "{:?}", l);
+            assert!(l.len() == 1 && l[0].starts_with("ESCAPE sign=host_namespace "), "{:?}", l);
+            settled(&mut t);
             // the others are the container's too, and it is told once
             assert_eq!([first, second].map(|p| t.w.table.task(p).map(|t| (t.enters, t.joined))), [Some((false, false)); 2]);
             t.w.table.arrived_now();
@@ -1924,7 +1955,8 @@ mod tests {
             let maker = if joins { P - 5 } else { second };
             t.does(maker, What::Born { new: P + 7, maker, flags: 0, group: 11, mnt: there });
             let l = t.runs(P + 7, maker, "/bin/x", "x", 50, is(11, there));
-            assert!(start(&l) && l.len() == 1 + joins as usize && (!joins || l[1].starts_with("JOIN way=engine ")), "{:?}", l);
+            assert!(l.len() == joins as usize && (!joins || l[0].starts_with("JOIN way=engine ")), "{:?}", l);
+            settled(&mut t);
             assert_eq!(t.does(P + 7, What::Way { of: 4711 << 10, name: "root".into(), error: Some(0) }).len(), 1);
         }
         // an ordinary one, whose program has started by now and has made others, while what its runtime did before is still to be heard of
@@ -1954,7 +1986,8 @@ mod tests {
             t.does(shell, What::Born { new: pid, maker: shell, flags: 0, group: 11, mnt: there });
             t.runs(pid, shell, "/bin/x", "x", 50, is(11, there))
         });
-        assert!(start(&l[0]) && l[0].len() == 1 && l[1].is_empty() && t.does(shell, to_host()).len() == 1, "{:?}", l);
+        assert!(l.iter().all(Vec::is_empty) && t.does(shell, to_host()).len() == 1, "{:?}", l);
+        settled(&mut t);
         // the engine is a service with mounts of its own, and what it has made for the container is still in these; `ran`: who was the first there that was heard of
         let mounts = Spaces { mnt: there, ..HOST };
         let in_group = |ran: i32, moved: i32| {
@@ -1982,7 +2015,8 @@ mod tests {
         let mut t = in_group(shell, shell);
         t.does(shell, What::Born { new: P + 7, maker: shell, flags: 0, group: 11, mnt: there });
         let l = t.runs(P + 7, shell, "/bin/x", "x", 50, Is { root: (7, 9), ..is(11, there) });
-        assert!(start(&l) && l.len() == 1 && t.does(shell, to_host()).len() == 1, "{:?}", l);
+        assert!(l.is_empty() && t.does(shell, to_host()).len() == 1, "{:?}", l);
+        settled(&mut t);
         drop(sh.stdin.take());
         sh.wait().unwrap();
     }
